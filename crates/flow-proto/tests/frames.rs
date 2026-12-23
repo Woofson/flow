@@ -113,6 +113,24 @@ fn a_keyframe_does_not_wait() {
 }
 
 #[test]
+fn a_damaged_last_frame_is_noticed() {
+    let mut assembler = Assembler::new(1, PATIENCE);
+    add(&mut assembler, &packets(0, true, 5000, 0), ms(0));
+    check(assembler.next_frame(ms(0)), 0, 5000, 0);
+    assert_eq!(assembler.incomplete_since(), None);
+    let last = packets(1, false, 5000, 0);
+    add(&mut assembler, &last[1..2], ms(8));
+    add(&mut assembler, &last[2..], ms(9));
+    assert_eq!(assembler.next_frame(ms(10_000)), None);
+    assert_eq!(assembler.incomplete_since(), Some(ms(8)));
+
+    // The keyframe that was asked for replaces it.
+    add(&mut assembler, &packets(2, true, 5000, 0), ms(10_000));
+    check(assembler.next_frame(ms(10_000)), 2, 5000, 1);
+    assert_eq!(assembler.incomplete_since(), None);
+}
+
+#[test]
 fn a_flood_of_unfinished_frames_pushes_out_the_oldest() {
     let mut assembler = Assembler::new(1, PATIENCE);
     add(&mut assembler, &packets(0, true, 100, 0), ms(0));

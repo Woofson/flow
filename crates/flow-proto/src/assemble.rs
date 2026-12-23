@@ -34,6 +34,8 @@ struct Pending {
     layout: Layout,
     pieces: Vec<Option<Box<[u8]>>>,
     received: usize,
+    /// When its first packet came.
+    since: Duration,
     /// The frame and when it was complete.
     whole: Option<(Vec<u8>, Duration)>,
 }
@@ -89,7 +91,7 @@ impl Assembler {
             return;
         };
         if at == self.pending.len() || self.pending[at].info.number != packet.info.number {
-            self.pending.insert(at, Pending::new(packet));
+            self.pending.insert(at, Pending::new(packet, now));
         }
         let frame = &mut self.pending[at];
         if frame.info != packet.info || frame.layout != packet.layout {
@@ -180,6 +182,18 @@ impl Assembler {
         })
     }
 
+    /// When the first packet came of the frame that has been incomplete the longest.
+    ///
+    /// If the picture stops changing, no newer frame shows that this one is lost. The
+    /// caller has to ask for a new one when this is too long ago.
+    pub fn incomplete_since(&self) -> Option<Duration> {
+        self.pending
+            .iter()
+            .filter(|p| p.whole.is_none())
+            .map(|p| p.since)
+            .min()
+    }
+
     /// When to call `next_frame` again even if no packet arrives.
     pub fn deadline(&self) -> Option<Duration> {
         let (_, since) = self.pending.iter().find_map(|p| p.whole.as_ref())?;
@@ -188,7 +202,7 @@ impl Assembler {
 }
 
 impl Pending {
-    fn new(packet: &Packet<'_>) -> Self {
+    fn new(packet: &Packet<'_>, since: Duration) -> Self {
         let Packet { info, layout, .. } = *packet;
         let pieces = vec![None; layout.data + layout.extra];
         Self {
@@ -196,6 +210,7 @@ impl Pending {
             layout,
             pieces,
             received: 0,
+            since,
             whole: None,
         }
     }
