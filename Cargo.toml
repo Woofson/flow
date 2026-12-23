@@ -22,14 +22,19 @@ flow-encode = { path = "crates/flow-encode" }
 flow-platform-linux = { path = "crates/flow-platform-linux" }
 flow-platform-windows = { path = "crates/flow-platform-windows" }
 flow-proto = { path = "crates/flow-proto" }
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
 gbm = { version = "0.18", default-features = false }
 libloading = "0.8"
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
+quinn-proto = { version = "0.11.19", default-features = false }
 reed-solomon-simd = "3.1"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
 rustix = { version = "1", features = ["event", "fs", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }

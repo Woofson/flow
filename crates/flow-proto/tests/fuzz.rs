@@ -66,7 +66,14 @@ fn control_messages() {
     let (mut random, rounds) = start();
     for _ in 0..rounds {
         let capabilities = (0..random.below(9)).map(|n| Capability(n as u16)).collect();
-        let mut data = match random.below(3) {
+        let mut data = match random.below(4) {
+            3 => Message::Pong {
+                sent: 1,
+                received: 2,
+                replied: 3,
+            }
+            .to_bytes()
+            .unwrap(),
             0 => Message::Hello {
                 version: VERSION,
                 capabilities,
@@ -91,6 +98,7 @@ fn control_messages() {
                     assert!(capabilities.len() <= MAX_CAPABILITIES);
                 }
                 Message::Refused { reason } => assert!(reason.len() <= MAX_TEXT),
+                Message::Ping { .. } | Message::Pong { .. } => {}
                 Message::Unknown(_) => continue,
             }
             let written = message.to_bytes().unwrap();

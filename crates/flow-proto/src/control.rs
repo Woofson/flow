@@ -14,6 +14,8 @@ pub const MAX_TEXT: usize = 1024;
 const HEADER_LEN: usize = 6;
 const HELLO: u16 = 1;
 const REFUSED: u16 = 2;
+const PING: u16 = 3;
+const PONG: u16 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {
@@ -49,6 +51,15 @@ pub enum Message {
     },
     /// The connection ends, for a reason that can be shown to the user.
     Refused { reason: String },
+    /// Asks for a `Pong` at once, to compare the clocks. All times are microseconds on
+    /// the clock of the side that writes them.
+    Ping { sent: u64 },
+    /// Repeats the time from the `Ping`, and says when it came and when this left.
+    Pong {
+        sent: u64,
+        received: u64,
+        replied: u64,
+    },
     /// A type that this version does not know. To be skipped.
     Unknown(u16),
 }
@@ -76,6 +87,20 @@ impl Message {
                 body.extend((reason.len() as u16).to_be_bytes());
                 body.extend(reason.as_bytes());
                 REFUSED
+            }
+            Self::Ping { sent } => {
+                body.extend(sent.to_be_bytes());
+                PING
+            }
+            Self::Pong {
+                sent,
+                received,
+                replied,
+            } => {
+                for time in [sent, received, replied] {
+                    body.extend(time.to_be_bytes());
+                }
+                PONG
             }
             Self::Unknown(_) => return Err(Error::Invalid("message type")),
         };
@@ -128,6 +153,12 @@ impl Message {
                     reason: reason.into(),
                 }
             }
+            PING => Self::Ping { sent: body.u64()? },
+            PONG => Self::Pong {
+                sent: body.u64()?,
+                received: body.u64()?,
+                replied: body.u64()?,
+            },
             other => Self::Unknown(other),
         };
         Ok(Some((message, HEADER_LEN + len)))

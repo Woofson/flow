@@ -101,6 +101,26 @@ fn control_messages() {
 }
 
 #[test]
+fn clock_messages() {
+    let ping = (
+        Message::Ping {
+            sent: 0x0102_0304_0506_0708,
+        },
+        include_str!("samples/ping.hex"),
+    );
+    let pong = Message::Pong {
+        sent: 1,
+        received: 2,
+        replied: 0xffff_ffff_ffff_ffff,
+    };
+    for (message, sample) in [ping, (pong, include_str!("samples/pong.hex"))] {
+        let sample = bytes(sample);
+        assert_eq!(message.to_bytes().unwrap(), sample);
+        assert_eq!(Message::parse(&sample), Ok(Some((message, sample.len()))));
+    }
+}
+
+#[test]
 fn fields_added_by_a_newer_minor_version_are_not_read() {
     let newer = bytes(include_str!("samples/hello-newer.hex"));
     let message = Message::Hello {

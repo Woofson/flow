@@ -1,0 +1,624 @@
+//! The encrypted connection between a host and a client, over QUIC.
+//!
+//! Both sides prove who they are with their key while the connection is set up. A
+//! client that the host has not approved is turned away before it can send or receive
+//! anything, and a client does not talk to a host with another key than expected.
+
+use std::{
+    fmt, io,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+
+use flow_proto::control::{Capability, Message, VERSION, Version};
+use quinn::{
+    ConnectionError, Endpoint, SendDatagramError, TransportConfig, TransportErrorCode, VarInt,
+    crypto::rustls::{QuicClientConfig, QuicServerConfig},
+};
+use rustls::{
+    AlertDescription, CertificateError, DigitallySignedStruct, DistinguishedName, SignatureScheme,
+    client::{
+        AlwaysResolvesClientRawPublicKeys, Resumption,
+        danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    },
+    crypto::{CryptoProvider, aws_lc_rs, verify_tls13_signature_with_raw_key},
+    pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, UnixTime},
+    server::{
+        AlwaysResolvesServerRawPublicKeys, NoServerSessionStorage,
+        danger::{ClientCertVerified, ClientCertVerifier},
+    },
+    version::TLS13,
+};
+use tokio::time::timeout;
+
+use crate::{
+    congestion,
+    identity::{Identity, PublicKey},
+};
+
+const PROTOCOL: &[u8] = b"flow";
+/// From the first packet until both sides have said hello.
+const SETUP_LIMIT: Duration = Duration::from_secs(5);
+/// Without any sign of life for this long, the connection is over.
+const SILENCE_LIMIT: Duration = Duration::from_secs(5);
+const KEEP_ALIVE: Duration = Duration::from_secs(1);
+/// Connections that can be waiting for `Host::next` at once.
+const MAX_WAITING: usize = 64;
+
+#[derive(Debug)]
+pub enum Error {
+    /// The address cannot be used on this computer.
+    Address(io::Error),
+    /// The other side did not answer in time.
+    TimedOut,
+    /// Seen by a client: the host has not approved this client.
+    NotApproved,
+    /// Seen by a host: this client is not approved. It claims to have this key, and
+    /// was turned away before it had to prove that.
+    UnknownClient(PublicKey),
+    /// The computer that answered has another key than the host should have.
+    WrongHost(PublicKey),
+    /// The other side ended the connection and says why.
+    Refused(String),
+    /// The other side runs a version that this one does not understand.
+    Version(Version),
+    /// The other side sent something that is not allowed.
+    Protocol(&'static str),
+    /// The connection broke or was closed.
+    Lost(ConnectionError),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Address(error) => write!(f, "cannot use this address: {error}"),
+            Self::TimedOut => write!(f, "the other computer did not answer in time"),
+            Self::NotApproved => write!(f, "the host has not approved this computer"),
+            Self::UnknownClient(key) => write!(f, "a client that is not approved, key {key}"),
+            Self::WrongHost(key) => write!(f, "this is another host than expected, key {key}"),
+            Self::Refused(reason) => write!(f, "refused: {reason}"),
+            Self::Version(v) => {
+                write!(
+                    f,
+                    "the other computer runs version {}.{}, ",
+                    v.major, v.minor
+                )?;
+                write!(
+                    f,
+                    "which does not work with {}.{}",
+                    VERSION.major, VERSION.minor
+                )
+            }
+            Self::Protocol(what) => write!(f, "unexpected data: {what}"),
+            Self::Lost(error) => write!(f, "the connection ended: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<ConnectionError> for Error {
+    fn from(error: ConnectionError) -> Self {
+        let denied = TransportErrorCode::crypto(AlertDescription::AccessDenied.into());
+        match error {
+            ConnectionError::TimedOut => Self::TimedOut,
+            ConnectionError::ConnectionClosed(close) if close.error_code == denied => {
+                Self::NotApproved
+            }
+            error => Self::Lost(error),
+        }
+    }
+}
+
+/// What this side tells the other one about itself.
+#[derive(Clone, Debug)]
+pub struct Offer {
+    pub version: Version,
+    pub capabilities: Vec<Capability>,
+}
+
+impl Offer {
+    pub fn new(capabilities: Vec<Capability>) -> Self {
+        Self {
+            version: VERSION,
+            capabilities,
+        }
+    }
+
+    fn hello(&self) -> Message {
+        Message::Hello {
+            version: self.version,
+            capabilities: self.capabilities.clone(),
+        }
+    }
+}
+
+/// The other side of a connection.
+#[derive(Clone, Debug)]
+pub struct Peer {
+    pub key: PublicKey,
+    pub address: SocketAddr,
+    pub version: Version,
+    pub capabilities: Vec<Capability>,
+}
+
+/// A connection on which both sides have said hello.
+pub struct Session {
+    pub peer: Peer,
+    pub sender: Sender,
+    pub receiver: Receiver,
+    pub datagrams: Datagrams,
+}
+
+type Approved = dyn Fn(&PublicKey) -> bool + Send + Sync;
+
+/// Waits for clients.
+pub struct Host {
+    endpoint: Endpoint,
+    identity: Identity,
+    offer: Offer,
+    approved: Arc<Approved>,
+}
+
+impl Host {
+    /// Listens on `address` only. `approved` is asked again for every connection. Has
+    /// to be called within a Tokio runtime.
+    pub fn listen(
+        address: SocketAddr,
+        identity: Identity,
+        offer: Offer,
+        approved: impl Fn(&PublicKey) -> bool + Send + Sync + 'static,
+    ) -> Result<Self, Error> {
+        let approved: Arc<Approved> = Arc::new(approved);
+        let (config, _) = host_config(&identity, &approved);
+        let endpoint = Endpoint::server(config, address).map_err(Error::Address)?;
+        Ok(Self {
+            endpoint,
+            identity,
+            offer,
+            approved,
+        })
+    }
+
+    pub fn address(&self) -> Result<SocketAddr, Error> {
+        self.endpoint.local_addr().map_err(Error::Address)
+    }
+
+    /// The next computer that tries to connect. `None` after `close`.
+    pub async fn next(&self) -> Option<Attempt> {
+        let incoming = self.endpoint.accept().await?;
+        let (config, claimed) = host_config(&self.identity, &self.approved);
+        Some(Attempt {
+            incoming,
+            config,
+            claimed,
+            offer: self.offer.clone(),
+        })
+    }
+
+    /// Ends all connections.
+    pub fn close(&self) {
+        self.endpoint
+            .close(VarInt::from_u32(0), b"the host stopped");
+    }
+}
+
+/// Somebody who wants to connect, and has not shown yet who they are.
+pub struct Attempt {
+    incoming: quinn::Incoming,
+    config: quinn::ServerConfig,
+    claimed: Rejected,
+    offer: Offer,
+}
+
+impl Attempt {
+    pub fn address(&self) -> SocketAddr {
+        self.incoming.remote_address()
+    }
+
+    /// Lets the client in if it is approved. Run this in a task of its own: a client
+    /// can take its time, and must not hold up others.
+    pub async fn finish(self) -> Result<Session, Error> {
+        let Self {
+            incoming,
+            config,
+            claimed,
+            offer,
+        } = self;
+        let setup = async {
+            let connection = incoming.accept_with(Arc::new(config))?.await?;
+            let (send, receive) = connection.accept_bi().await?;
+            let (mut sender, mut receiver) = (Sender(send), Receiver::new(receive));
+            let (version, capabilities) = receiver.hello().await?;
+            if !offer.version.works_with(version) {
+                let Version { major, minor } = offer.version;
+                let reason = format!(
+                    "the host runs version {major}.{minor} and the client {}.{}",
+                    version.major, version.minor
+                );
+                sender.send(&Message::Refused { reason }).await?;
+                let _ = sender.0.finish();
+                // The client hangs up when it has read this.
+                connection.closed().await;
+                return Err(Error::Version(version));
+            }
+            sender.send(&offer.hello()).await?;
+            Session::new(connection, sender, receiver, version, capabilities)
+        };
+        let result = timeout(SETUP_LIMIT, setup)
+            .await
+            .unwrap_or(Err(Error::TimedOut));
+        result.map_err(|error| claimed.take().map_or(error, Error::UnknownClient))
+    }
+}
+
+/// Connects to the host at `address`, which must have the key `host`. Has to be called
+/// within a Tokio runtime.
+pub async fn connect(
+    address: SocketAddr,
+    host: PublicKey,
+    identity: &Identity,
+    offer: &Offer,
+) -> Result<Session, Error> {
+    let any = match address {
+        SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
+        SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
+    };
+    let endpoint = Endpoint::client(any).map_err(Error::Address)?;
+    let (config, other) = client_config(identity, host);
+    let setup = async {
+        // The name is not used, because the key says who the host is.
+        let connecting = endpoint.connect_with(config, address, "flow");
+        let connecting = connecting.map_err(|_| Error::Protocol("address"))?;
+        let connection = connecting.await?;
+        let (send, receive) = connection.open_bi().await?;
+        let (mut sender, mut receiver) = (Sender(send), Receiver::new(receive));
+        sender.send(&offer.hello()).await?;
+        // The host decides after the connection looks ready to us, so only its answer
+        // shows that we are in.
+        let (version, capabilities) = receiver.hello().await?;
+        if !offer.version.works_with(version) {
+            return Err(Error::Version(version));
+        }
+        Session::new(connection, sender, receiver, version, capabilities)
+    };
+    let result = timeout(SETUP_LIMIT, setup)
+        .await
+        .unwrap_or(Err(Error::TimedOut));
+    result.map_err(|error| other.take().map_or(error, Error::WrongHost))
+}
+
+impl Session {
+    fn new(
+        connection: quinn::Connection,
+        sender: Sender,
+        receiver: Receiver,
+        version: Version,
+        capabilities: Vec<Capability>,
+    ) -> Result<Self, Error> {
+        let identity = connection.peer_identity();
+        let keys = identity.and_then(|i| i.downcast::<Vec<CertificateDer<'static>>>().ok());
+        let key = keys.and_then(|keys| PublicKey::from_der(keys.first()?));
+        let key = key.ok_or(Error::Protocol("key"))?;
+        let peer = Peer {
+            key,
+            address: connection.remote_address(),
+            version,
+            capabilities,
+        };
+        Ok(Self {
+            peer,
+            sender,
+            receiver,
+            datagrams: Datagrams(connection),
+        })
+    }
+}
+
+/// Sends control messages, which arrive in order and without gaps.
+pub struct Sender(quinn::SendStream);
+
+impl Sender {
+    pub async fn send(&mut self, message: &Message) -> Result<(), Error> {
+        let bytes = message
+            .to_bytes()
+            .map_err(|_| Error::Protocol("own message"))?;
+        self.0.write_all(&bytes).await.map_err(|error| match error {
+            quinn::WriteError::ConnectionLost(error) => error.into(),
+            _ => Error::Protocol("the control stream was stopped"),
+        })
+    }
+}
+
+/// Receives control messages.
+pub struct Receiver {
+    stream: quinn::RecvStream,
+    /// At most one message and one read more.
+    buffer: Vec<u8>,
+}
+
+impl Receiver {
+    fn new(stream: quinn::RecvStream) -> Self {
+        Self {
+            stream,
+            buffer: Vec::new(),
+        }
+    }
+
+    /// The next message that this version knows. Nothing is lost if this is cancelled,
+    /// for example in `select!`.
+    pub async fn next(&mut self) -> Result<Message, Error> {
+        loop {
+            match Message::parse(&self.buffer) {
+                Ok(Some((message, len))) => {
+                    self.buffer.drain(..len);
+                    if !matches!(message, Message::Unknown(_)) {
+                        return Ok(message);
+                    }
+                }
+                Ok(None) => {
+                    let mut data = [0; 4096];
+                    let count = self
+                        .stream
+                        .read(&mut data)
+                        .await
+                        .map_err(|error| match error {
+                            quinn::ReadError::ConnectionLost(error) => error.into(),
+                            _ => Error::Protocol("the control stream was reset"),
+                        })?;
+                    let count = count.ok_or(Error::Protocol("the control stream ended"))?;
+                    self.buffer.extend_from_slice(&data[..count]);
+                }
+                Err(_) => return Err(Error::Protocol("control message")),
+            }
+        }
+    }
+
+    async fn hello(&mut self) -> Result<(Version, Vec<Capability>), Error> {
+        match self.next().await? {
+            Message::Hello {
+                version,
+                capabilities,
+            } => Ok((version, capabilities)),
+            Message::Refused { reason } => Err(Error::Refused(reason)),
+            _ => Err(Error::Protocol("something else than hello")),
+        }
+    }
+}
+
+/// Sends and receives single packets, which can get lost.
+#[derive(Clone)]
+pub struct Datagrams(quinn::Connection);
+
+impl Datagrams {
+    /// Never waits. If the network cannot keep up, the oldest unsent ones are dropped.
+    pub fn send(&self, datagram: Vec<u8>) -> Result<(), Error> {
+        self.0
+            .send_datagram(datagram.into())
+            .map_err(|error| match error {
+                SendDatagramError::ConnectionLost(error) => error.into(),
+                SendDatagramError::TooLarge => Error::Protocol("own datagram is too large"),
+                _ => Error::Protocol("the other side takes no datagrams"),
+            })
+    }
+
+    /// Nothing is lost if this is cancelled.
+    pub async fn receive(&self) -> Result<impl AsRef<[u8]> + use<>, Error> {
+        Ok(self.0.read_datagram().await?)
+    }
+
+    /// The largest datagram that fits now. It can change while connected.
+    pub fn max_len(&self) -> usize {
+        self.0.max_datagram_size().unwrap_or(0)
+    }
+
+    /// Ends the connection.
+    pub fn close(&self) {
+        self.0.close(VarInt::from_u32(0), b"");
+    }
+
+    /// Returns when the connection has ended, and why.
+    pub async fn closed(&self) -> Error {
+        self.0.closed().await.into()
+    }
+}
+
+fn transport() -> Arc<TransportConfig> {
+    let mut config = TransportConfig::default();
+    config.congestion_controller_factory(Arc::new(congestion::Config));
+    config.max_concurrent_bidi_streams(VarInt::from_u32(1));
+    config.max_concurrent_uni_streams(VarInt::from_u32(0));
+    config.keep_alive_interval(Some(KEEP_ALIVE));
+    config.max_idle_timeout(Some(SILENCE_LIMIT.try_into().expect("a few seconds fit")));
+    Arc::new(config)
+}
+
+/// Its first key exchange also protects recorded sessions against quantum computers.
+fn provider() -> Arc<CryptoProvider> {
+    Arc::new(aws_lc_rs::default_provider())
+}
+
+/// A new one for every connection, so that each can tell which key it turned away.
+fn host_config(identity: &Identity, approved: &Arc<Approved>) -> (quinn::ServerConfig, Rejected) {
+    let rejected = Rejected::default();
+    let approved = Arc::clone(approved);
+    let check = Check {
+        accept: Box::new(move |key| approved(key)),
+        rejected: rejected.clone(),
+    };
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&TLS13])
+        .expect("the provider supports TLS 1.3")
+        .with_client_cert_verifier(Arc::new(check))
+        .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(
+            identity.key.clone(),
+        )));
+    tls.alpn_protocols = vec![PROTOCOL.to_vec()];
+    // A resumed session would skip the check, and let a removed client in again.
+    tls.send_tls13_tickets = 0;
+    tls.session_storage = Arc::new(NoServerSessionStorage {});
+    let tls = QuicServerConfig::try_from(tls).expect("the provider has the first cipher");
+    let mut config = quinn::ServerConfig::with_crypto(Arc::new(tls));
+    config
+        .transport_config(transport())
+        .max_incoming(MAX_WAITING);
+    (config, rejected)
+}
+
+fn client_config(identity: &Identity, host: PublicKey) -> (quinn::ClientConfig, Rejected) {
+    let rejected = Rejected::default();
+    let check = Check {
+        accept: Box::new(move |key| *key == host),
+        rejected: rejected.clone(),
+    };
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&TLS13])
+        .expect("the provider supports TLS 1.3")
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(check))
+        .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(
+            identity.key.clone(),
+        )));
+    tls.alpn_protocols = vec![PROTOCOL.to_vec()];
+    tls.resumption = Resumption::disabled();
+    let tls = QuicClientConfig::try_from(tls).expect("the provider has the first cipher");
+    let mut config = quinn::ClientConfig::new(Arc::new(tls));
+    config.transport_config(transport());
+    (config, rejected)
+}
+
+/// The key that was turned away, if that is why a connection failed.
+#[derive(Clone, Debug, Default)]
+struct Rejected(Arc<Mutex<Option<PublicKey>>>);
+
+impl Rejected {
+    fn set(&self, key: PublicKey) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(key);
+    }
+
+    fn take(&self) -> Option<PublicKey> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+/// Decides by the key alone who the other side is. That it really has the secret part
+/// is checked by the signature, which rustls verifies for us.
+struct Check {
+    accept: Box<dyn Fn(&PublicKey) -> bool + Send + Sync>,
+    rejected: Rejected,
+}
+
+impl fmt::Debug for Check {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Check")
+    }
+}
+
+impl Check {
+    fn key(&self, der: &CertificateDer<'_>) -> Result<(), rustls::Error> {
+        let key = PublicKey::from_der(der).ok_or(CertificateError::BadEncoding)?;
+        if (self.accept)(&key) {
+            return Ok(());
+        }
+        self.rejected.set(key);
+        Err(CertificateError::ApplicationVerificationFailure.into())
+    }
+}
+
+fn verify_signature(
+    message: &[u8],
+    key: &CertificateDer<'_>,
+    signature: &DigitallySignedStruct,
+) -> Result<HandshakeSignatureValid, rustls::Error> {
+    let algorithms = aws_lc_rs::default_provider().signature_verification_algorithms;
+    let key = SubjectPublicKeyInfoDer::from(key.as_ref());
+    verify_tls13_signature_with_raw_key(message, &key, signature, &algorithms)
+}
+
+/// Only TLS 1.3 is switched on, so this is never used.
+fn no_tls12() -> Result<HandshakeSignatureValid, rustls::Error> {
+    Err(rustls::Error::General("TLS 1.2 is not supported".into()))
+}
+
+impl ServerCertVerifier for Check {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        self.key(end_entity)
+            .map(|()| ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        no_tls12()
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        vec![SignatureScheme::ED25519]
+    }
+
+    fn requires_raw_public_keys(&self) -> bool {
+        true
+    }
+}
+
+impl ClientCertVerifier for Check {
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        &[]
+    }
+
+    fn verify_client_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: UnixTime,
+    ) -> Result<ClientCertVerified, rustls::Error> {
+        self.key(end_entity)
+            .map(|()| ClientCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        no_tls12()
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        vec![SignatureScheme::ED25519]
+    }
+
+    fn requires_raw_public_keys(&self) -> bool {
+        true
+    }
+}
