@@ -4,7 +4,10 @@
 //! with the encoder. Its buffer can then go back to the capture. See
 //! `docs/adr/0002`.
 
-use std::{thread, time::Instant};
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
 
 use flow_core::encode::{Encoded, Encoder, EncoderConfig};
 use flow_platform_windows::gpu::Gpu;
@@ -148,6 +151,22 @@ impl Encoder for NvencEncoder {
             import_time: copied - start,
             encode_time: copied.elapsed(),
         })
+    }
+
+    fn repeat(&mut self, force_key: bool) -> Result<Encoded<'_>, Error> {
+        // The last image is still in the encoder's memory.
+        let start = Instant::now();
+        let (data, key) = self.session.encode(force_key)?;
+        Ok(Encoded {
+            data,
+            key,
+            import_time: Duration::ZERO,
+            encode_time: start.elapsed(),
+        })
+    }
+
+    fn set_bitrate(&mut self, bits_per_second: u32) -> Result<(), Error> {
+        self.session.set_bitrate(bits_per_second)
     }
 }
 

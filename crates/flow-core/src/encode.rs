@@ -33,4 +33,11 @@ pub trait Encoder {
     /// Encodes an image. The first frame is always a key frame; later ones are
     /// only if `force_key` asks for it.
     fn encode(&mut self, image: &Self::Image, force_key: bool) -> Result<Encoded<'_>, Self::Error>;
+
+    /// Encodes the last image once more, which needs no new image. Only allowed after
+    /// `encode`.
+    fn repeat(&mut self, force_key: bool) -> Result<Encoded<'_>, Self::Error>;
+
+    /// Changes the bitrate from the next frame on, without a new keyframe.
+    fn set_bitrate(&mut self, bits_per_second: u32) -> Result<(), Self::Error>;
 }

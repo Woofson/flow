@@ -8,7 +8,7 @@ use std::{env, time::Duration};
 
 use flow_proto::{
     assemble::{Assembler, MAX_PENDING},
-    control::{Capability, MAX_CAPABILITIES, MAX_TEXT, Message, VERSION},
+    control::{Capability, MAX_CAPABILITIES, MAX_TEXT, Message, Mode, VERSION},
     video::{FrameInfo, MAX_FRAME, MAX_PACKETS, MAX_PIECE, Packet, Packetizer, Profile},
 };
 
@@ -66,7 +66,23 @@ fn control_messages() {
     let (mut random, rounds) = start();
     for _ in 0..rounds {
         let capabilities = (0..random.below(9)).map(|n| Capability(n as u16)).collect();
-        let mut data = match random.below(4) {
+        let mode = Mode {
+            width: random.next() as u16,
+            height: random.next() as u16,
+            refresh_hz: random.next() as u16,
+        };
+        let number = random.next() as u32;
+        let mut data = match random.below(8) {
+            4 => Message::Start { mode }.to_bytes().unwrap(),
+            5 => Message::Started {
+                stream: 1,
+                codec: Capability::HEVC,
+                mode,
+            }
+            .to_bytes()
+            .unwrap(),
+            6 => Message::Newest { stream: 1, number }.to_bytes().unwrap(),
+            7 => Message::Recover { stream: 1, number }.to_bytes().unwrap(),
             3 => Message::Pong {
                 sent: 1,
                 received: 2,
@@ -98,7 +114,12 @@ fn control_messages() {
                     assert!(capabilities.len() <= MAX_CAPABILITIES);
                 }
                 Message::Refused { reason } => assert!(reason.len() <= MAX_TEXT),
-                Message::Ping { .. } | Message::Pong { .. } => {}
+                Message::Ping { .. }
+                | Message::Pong { .. }
+                | Message::Start { .. }
+                | Message::Started { .. }
+                | Message::Newest { .. }
+                | Message::Recover { .. } => {}
                 Message::Unknown(_) => continue,
             }
             let written = message.to_bytes().unwrap();

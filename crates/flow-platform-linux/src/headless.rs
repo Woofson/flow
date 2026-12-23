@@ -13,7 +13,10 @@ use std::{
 
 use flow_core::display::{DisplayBackend, DisplayMode, VirtualDisplay};
 
-use crate::hyprland::{Error, Hyprland, Monitor, Point, runtime_dir};
+use crate::{
+    guard,
+    hyprland::{Error, Hyprland, Monitor, Point, runtime_dir},
+};
 
 const PREFIX: &str = "FLOW-";
 const MAX_DISPLAYS: u32 = 16;
@@ -33,6 +36,21 @@ impl HeadlessBackend {
     fn new(hyprland: Hyprland, lock_dir: PathBuf) -> Result<Self, Error> {
         fs::create_dir_all(&lock_dir)?;
         Ok(Self { hyprland, lock_dir })
+    }
+
+    /// Runs in the helper process of [`guard::Guard`]: waits until the host that started
+    /// it is gone, and removes what it left behind.
+    pub fn guard(&self) -> Result<(), Error> {
+        guard::wait_for_host();
+        // The kernel can take a moment to release the lock.
+        let start = Instant::now();
+        loop {
+            let result = self.remove_leftovers();
+            if start.elapsed() > WAIT {
+                return result.map(|_| ());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// Takes the lock for a name, or returns `None` if a running program has it.

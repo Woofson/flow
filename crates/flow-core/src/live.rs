@@ -1,0 +1,403 @@
+//! The host's side of a video stream, from the client's request to its end.
+
+use std::{
+    error::Error as StdError,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use flow_proto::{
+    control::{Capability, Message, Mode},
+    video::{DEFAULT_PIECE, FrameInfo, HEADER_LEN, Packetizer, Profile},
+};
+use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle, time::timeout};
+
+use crate::{
+    bitrate::Bitrate,
+    capture::{Capture, CapturedFrame},
+    connection::{Datagrams, Error, Peer, Receiver, Sender, Session},
+    display::DisplayMode,
+    encode::{Encoded, Encoder},
+    picture::is_after,
+    stats::Times,
+};
+
+const STREAM: u16 = 1;
+/// Extra packets per 100 data packets, which replace lost ones.
+const EXTRA_PERCENT: usize = 20;
+/// How long a client may take to say what it wants.
+const START_LIMIT: Duration = Duration::from_secs(5);
+/// Without a new frame for this long, the picture counts as still.
+const STILL: Duration = Duration::from_millis(30);
+/// Packets that wait this long to leave show that the bitrate is too high.
+const STUCK: Duration = Duration::from_millis(50);
+/// Fewer waiting bytes than this are normal.
+const SMALL: usize = 16 * 1024;
+const NOTHING: u64 = u64::MAX;
+
+/// Reads the clock that the capture uses for its times.
+pub type Now = fn() -> Duration;
+
+enum Order {
+    Say(Message),
+    End(String),
+}
+
+/// A client that has asked for video. Dropping it ends the connection.
+pub struct Live {
+    pub peer: Peer,
+    pub mode: DisplayMode,
+    datagrams: Datagrams,
+    orders: mpsc::Sender<Order>,
+    control: JoinHandle<()>,
+    runtime: Handle,
+    now: Now,
+    /// The number from the client's last `Recover`, or `NOTHING`.
+    asked: Arc<AtomicU64>,
+    packetizer: Packetizer,
+    next: u32,
+    last_key: Option<u32>,
+    last_sent: Duration,
+    told_still: bool,
+    wants_key: bool,
+    busy_since: Option<Duration>,
+    bitrate: Bitrate,
+}
+
+impl Live {
+    /// Waits until the client says what it wants. `max` is the highest bitrate in bits
+    /// per second. A client that asks for something impossible is told so.
+    pub async fn begin(mut session: Session, max: u32, now: Now) -> Result<Self, Error> {
+        if !session.peer.capabilities.contains(&Capability::HEVC) {
+            session
+                .refuse("this host sends HEVC, which the client cannot show")
+                .await;
+            return Err(Error::Protocol("a client without HEVC"));
+        }
+        let start = async {
+            loop {
+                match session.receiver.next().await? {
+                    Message::Start { mode } => return Ok(mode),
+                    Message::Ping { sent } => pong(&mut session.sender, sent, now).await?,
+                    _ => {}
+                }
+            }
+        };
+        let wanted = timeout(START_LIMIT, start)
+            .await
+            .unwrap_or(Err(Error::TimedOut))?;
+        let [width, height, hz] = [wanted.width, wanted.height, wanted.refresh_hz].map(u32::from);
+        let mode = match DisplayMode::new(width, height, hz) {
+            Ok(mode) => mode,
+            Err(why) => {
+                session.refuse(&why.to_string()).await;
+                return Err(Error::Protocol("display mode"));
+            }
+        };
+        let Session {
+            peer,
+            sender,
+            receiver,
+            datagrams,
+        } = session;
+        let asked = Arc::new(AtomicU64::new(NOTHING));
+        let (orders, inbox) = mpsc::channel(8);
+        let control = control(
+            sender,
+            receiver,
+            datagrams.clone(),
+            inbox,
+            asked.clone(),
+            now,
+        );
+        Ok(Self {
+            peer,
+            mode,
+            datagrams,
+            orders,
+            control: tokio::spawn(control),
+            runtime: Handle::current(),
+            now,
+            asked,
+            packetizer: Packetizer::default(),
+            next: 0,
+            last_key: None,
+            last_sent: now(),
+            told_still: true,
+            wants_key: false,
+            busy_since: None,
+            bitrate: Bitrate::new(max, now()),
+        })
+    }
+
+    /// The bitrate to start the encoder with, in bits per second.
+    pub fn bits_per_second(&self) -> u32 {
+        self.bitrate.current()
+    }
+
+    /// Why the client is gone, if it is.
+    pub fn end_reason(&self) -> Option<Error> {
+        self.datagrams.end_reason()
+    }
+
+    /// Tells the client why this ends, and waits a moment until it has read that. Not
+    /// for use in async code.
+    pub fn end(mut self, reason: &str) {
+        if self.orders.try_send(Order::End(reason.to_owned())).is_ok() {
+            let limit = Duration::from_secs(2);
+            let _ = self
+                .runtime
+                .block_on(async { timeout(limit, &mut self.control).await });
+        }
+    }
+
+    fn say(&self, message: Message) {
+        // This fails if the client is gone, or if it has not read anything for so long
+        // that the messages pile up.
+        let _ = self.orders.try_send(Order::Say(message));
+    }
+
+    /// Whether the last frames are still waiting to leave this computer.
+    fn is_busy(&mut self, now: Duration) -> bool {
+        let frame = self.bitrate.current() / 8 / self.mode.refresh_hz();
+        let busy = self.datagrams.unsent() > SMALL.max(frame as usize);
+        self.busy_since = busy.then(|| self.busy_since.unwrap_or(now));
+        busy
+    }
+
+    fn new_bitrate(&mut self, now: Duration) -> Option<u32> {
+        let stuck = self
+            .busy_since
+            .is_some_and(|since| now.saturating_sub(since) > STUCK);
+        self.bitrate.step(now, self.datagrams.path(), stuck)
+    }
+
+    /// Whether the client needs a keyframe that is not on its way yet.
+    fn needs_key(&mut self) -> bool {
+        let asked = self.asked.swap(NOTHING, Ordering::Relaxed);
+        if let Ok(number) = u32::try_from(asked) {
+            self.wants_key |= self.last_key.is_none_or(|key| !is_after(key, number));
+        }
+        self.wants_key
+    }
+
+    fn send(&mut self, frame: &Encoded<'_>, captured: Duration) -> Result<(), Error> {
+        let info = FrameInfo {
+            stream: STREAM,
+            number: self.next,
+            keyframe: frame.key,
+            profile: Profile::Game,
+            captured: micros(captured),
+        };
+        // An even number, as the error correction needs.
+        let piece = self.datagrams.max_len().saturating_sub(HEADER_LEN) & !1;
+        let packets = self
+            .packetizer
+            .split(&info, frame.data, piece.min(DEFAULT_PIECE), EXTRA_PERCENT)
+            .map_err(|_| Error::Protocol("own frame"))?;
+        for packet in packets {
+            self.datagrams.send(packet)?;
+        }
+        self.bitrate.sent(frame.data.len());
+        if frame.key {
+            self.last_key = Some(self.next);
+            self.wants_key = false;
+        }
+        self.next = self.next.wrapping_add(1);
+        self.last_sent = (self.now)();
+        self.told_still = false;
+        Ok(())
+    }
+
+    /// Tells the client once when the picture has stopped changing.
+    fn is_still(&mut self, now: Duration) {
+        if !self.told_still && now.saturating_sub(self.last_sent) >= STILL {
+            self.told_still = true;
+            self.say(Message::Newest {
+                stream: STREAM,
+                number: self.next.wrapping_sub(1),
+            });
+        }
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.datagrams.close();
+    }
+}
+
+fn micros(time: Duration) -> u64 {
+    time.as_micros() as u64
+}
+
+async fn pong(sender: &mut Sender, sent: u64, now: Now) -> Result<(), Error> {
+    let time = micros(now());
+    let pong = Message::Pong {
+        sent,
+        received: time,
+        replied: time,
+    };
+    sender.send(&pong).await
+}
+
+/// Reads and writes the control messages while the video runs.
+async fn control(
+    mut sender: Sender,
+    mut receiver: Receiver,
+    datagrams: Datagrams,
+    mut orders: mpsc::Receiver<Order>,
+    asked: Arc<AtomicU64>,
+    now: Now,
+) {
+    loop {
+        let done = tokio::select! {
+            message = receiver.next() => match message {
+                Ok(Message::Ping { sent }) => pong(&mut sender, sent, now).await,
+                Ok(Message::Recover { stream: STREAM, number }) => {
+                    asked.store(number.into(), Ordering::Relaxed);
+                    Ok(())
+                }
+                Ok(_) => Ok(()),
+                Err(error) => Err(error),
+            },
+            order = orders.recv() => match order {
+                Some(Order::Say(message)) => sender.send(&message).await,
+                Some(Order::End(reason)) => {
+                    sender.refuse(&reason, &datagrams).await;
+                    return;
+                }
+                None => return,
+            },
+        };
+        if done.is_err() {
+            datagrams.close();
+            return;
+        }
+    }
+}
+
+/// Why a stream ended without an error on this side.
+#[derive(Debug)]
+pub enum End {
+    /// The client left, or its connection broke.
+    Gone(Error),
+    /// `stop` said so.
+    Stopped,
+}
+
+/// What happened during a stream.
+#[derive(Default)]
+pub struct Report {
+    pub frames: u64,
+    pub keyframes: u64,
+    /// Not sent because the network was busy and a newer one came.
+    pub skipped: u64,
+    pub bytes: u64,
+    /// The lowest and the last bitrate, in bits per second.
+    pub lowest: u32,
+    pub last: u32,
+    /// From being shown until we were told, for screens that tell when that was.
+    pub capture: Times,
+    /// From being captured until we started to encode it.
+    pub wait: Times,
+    pub copy: Times,
+    pub encode: Times,
+    /// Cutting it into packets and handing them to the network.
+    pub send: Times,
+    /// From being shown or captured, whichever was first, until it was handed to the
+    /// network.
+    pub total: Times,
+}
+
+/// Sends what `capture` sees until the client leaves or `stop` returns true. The encoder
+/// must have been made with the bitrate from `Live::bits_per_second`.
+///
+/// Late frames are never queued. While the last ones are still waiting to leave, only
+/// the newest picture is kept, and it is not encoded before there is room.
+pub fn stream<C, E>(
+    live: &mut Live,
+    capture: &mut C,
+    encoder: &mut E,
+    mut stop: impl FnMut() -> bool,
+    report: &mut Report,
+) -> Result<End, Box<dyn StdError>>
+where
+    C: Capture<Error: 'static>,
+    E: Encoder<Image = <C::Frame as CapturedFrame>::Image, Error: 'static>,
+{
+    let now = live.now;
+    let mode = |v: u32| v as u16;
+    live.say(Message::Started {
+        stream: STREAM,
+        codec: Capability::HEVC,
+        mode: Mode {
+            width: mode(live.mode.width()),
+            height: mode(live.mode.height()),
+            refresh_hz: mode(live.mode.refresh_hz()),
+        },
+    });
+    report.lowest = live.bits_per_second();
+    report.last = report.lowest;
+    let mut newest: Option<C::Frame> = None;
+    loop {
+        if stop() {
+            return Ok(End::Stopped);
+        }
+        if let Some(reason) = live.end_reason() {
+            return Ok(End::Gone(reason));
+        }
+        let wait = if newest.is_some() { 1 } else { 10 };
+        if let Some(frame) = capture.next_frame(Duration::from_millis(wait))? {
+            report.skipped += u64::from(newest.is_some());
+            newest = Some(frame);
+        }
+        let start = now();
+        let busy = live.is_busy(start);
+        if let Some(bits) = live.new_bitrate(start) {
+            encoder.set_bitrate(bits)?;
+            report.lowest = report.lowest.min(bits);
+            report.last = bits;
+        }
+        if busy {
+            continue;
+        }
+        let key = live.needs_key();
+        let frame = newest.take();
+        let (encoded, shown) = match &frame {
+            Some(frame) => {
+                let info = frame.info();
+                if let Some(time) = info.presented.and_then(|p| info.ready.checked_sub(p)) {
+                    report.capture.add(time);
+                }
+                report.wait.add(start.saturating_sub(info.ready));
+                let shown = info.presented.map_or(info.ready, |p| p.min(info.ready));
+                (encoder.encode(frame.image(), key)?, shown)
+            }
+            // The picture is still, but the client has lost it.
+            None if key && live.last_key.is_some() => (encoder.repeat(true)?, start),
+            None => {
+                live.is_still(start);
+                continue;
+            }
+        };
+        let done = now();
+        if let Err(error) = live.send(&encoded, shown) {
+            return live
+                .end_reason()
+                .map(|reason| Ok(End::Gone(reason)))
+                .unwrap_or(Err(error.into()));
+        }
+        let sent = now();
+        report.frames += 1;
+        report.keyframes += u64::from(encoded.key);
+        report.bytes += encoded.data.len() as u64;
+        report.copy.add(encoded.import_time);
+        report.encode.add(encoded.encode_time);
+        report.send.add(sent.saturating_sub(done));
+        report.total.add(sent.saturating_sub(shown));
+    }
+}

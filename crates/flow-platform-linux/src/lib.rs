@@ -2,6 +2,7 @@
 #![cfg(target_os = "linux")]
 
 pub mod capture;
+pub mod guard;
 pub mod headless;
 pub mod hyprland;
 pub mod test_picture;

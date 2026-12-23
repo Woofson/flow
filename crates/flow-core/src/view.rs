@@ -1,0 +1,133 @@
+//! The client's side of a session: asks for video, receives it, and keeps it going.
+
+use std::time::Duration;
+
+use flow_proto::{
+    assemble::Frame,
+    control::{Capability, Message, Mode},
+};
+use tokio::time;
+
+use crate::{
+    clock::Clock,
+    connection::{Error, Receiver, Session},
+    live::Now,
+    picture::Picture,
+};
+
+/// How often the clocks are compared.
+const PING: Duration = Duration::from_millis(200);
+
+pub enum Event {
+    /// Video in this format follows.
+    Started { codec: Capability, mode: Mode },
+    /// A frame that can be decoded.
+    Frame {
+        frame: Frame,
+        /// From being shown on the host until now, once the clocks are compared.
+        delay: Option<Duration>,
+    },
+}
+
+/// Runs until the connection ends, and returns why. `event` must return quickly, because
+/// packets wait meanwhile.
+pub async fn view(session: Session, mode: Mode, now: Now, mut event: impl FnMut(Event)) -> Error {
+    let Session {
+        mut sender,
+        mut receiver,
+        datagrams,
+        ..
+    } = session;
+    let mut picture: Option<(u16, Picture)> = None;
+    let mut clock = Clock::default();
+    let mut ping = time::interval(PING);
+    if let Err(error) = sender.send(&Message::Start { mode }).await {
+        return last_words(&mut receiver, error).await;
+    }
+    loop {
+        let wake = picture.as_ref().and_then(|(_, picture)| picture.wake());
+        let wait = wake.map(|wake| wake.saturating_sub(now()));
+        let result = tokio::select! {
+            datagram = datagrams.receive() => datagram.map(|datagram| {
+                // Before `Started`, it is not known what this belongs to. If something
+                // is missing then, the host is asked for it later. A bad packet is lost.
+                if let Some((_, picture)) = &mut picture {
+                    let _ = picture.packet(datagram.as_ref(), now());
+                }
+            }),
+            message = receiver.next() => match message {
+                Ok(Message::Started { stream, codec, mode }) => {
+                    picture = Some((stream, Picture::new(stream)));
+                    event(Event::Started { codec, mode });
+                    Ok(())
+                }
+                Ok(Message::Newest { stream, number }) => {
+                    if let Some((ours, picture)) = &mut picture && *ours == stream {
+                        picture.newest(number, now());
+                    }
+                    Ok(())
+                }
+                Ok(Message::Pong { sent, received, replied }) => {
+                    clock.add(sent, received, replied, now().as_micros() as u64);
+                    Ok(())
+                }
+                Ok(Message::Refused { reason }) => Err(Error::Refused(reason)),
+                Ok(_) => Ok(()),
+                Err(error) => Err(error),
+            },
+            _ = ping.tick() => {
+                sender.send(&Message::Ping { sent: now().as_micros() as u64 }).await
+            }
+            () = time::sleep(wait.unwrap_or_default()), if wait.is_some() => Ok(()),
+        };
+        if let Err(error) = result {
+            let error = last_words(&mut receiver, error).await;
+            datagrams.close();
+            return error;
+        }
+        let Some((stream, picture)) = &mut picture else {
+            continue;
+        };
+        while let Some(frame) = picture.next_frame(now()) {
+            let delay = clock.offset().map(|offset| {
+                let here = i128::from(offset.micros) + now().as_micros() as i128;
+                let micros = here - i128::from(frame.info.captured);
+                Duration::from_micros(micros.clamp(0, u64::MAX.into()) as u64)
+            });
+            event(Event::Frame { frame, delay });
+        }
+        if let Some(number) = picture.recover(now()) {
+            let recover = Message::Recover {
+                stream: *stream,
+                number,
+            };
+            if let Err(error) = sender.send(&recover).await {
+                let error = last_words(&mut receiver, error).await;
+                datagrams.close();
+                return error;
+            }
+        }
+    }
+}
+
+/// The host may have said why it ends the connection, in a message that arrived just
+/// before the end and was not read yet.
+async fn last_words(receiver: &mut Receiver, error: Error) -> Error {
+    if matches!(error, Error::Refused(_)) {
+        return error;
+    }
+    let read = async {
+        loop {
+            match receiver.next().await {
+                Ok(Message::Refused { reason }) => return Some(reason),
+                Ok(_) => {}
+                Err(_) => return None,
+            }
+        }
+    };
+    // Reading ends at once when the connection is over. The limit is for other errors.
+    match time::timeout(Duration::from_millis(100), read).await {
+        Ok(Some(reason)) => Error::Refused(reason),
+        _ => error,
+    }
+}

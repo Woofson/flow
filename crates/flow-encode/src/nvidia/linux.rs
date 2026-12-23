@@ -4,7 +4,11 @@
 //! copies, both on the GPU: OpenGL copies it into a plain texture, and CUDA
 //! copies that into linear memory for NVENC. See `docs/adr/0001`.
 
-use std::{ffi::c_void, sync::Arc, time::Instant};
+use std::{
+    ffi::c_void,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use flow_core::encode::{Encoded, Encoder, EncoderConfig};
 use flow_platform_linux::capture::DmaBuf;
@@ -82,5 +86,21 @@ impl Encoder for NvencEncoder {
             import_time: copied - start,
             encode_time: copied.elapsed(),
         })
+    }
+
+    fn repeat(&mut self, force_key: bool) -> Result<Encoded<'_>, Error> {
+        // The last image is still in the encoder's memory.
+        let start = Instant::now();
+        let (data, key) = self.session.encode(force_key)?;
+        Ok(Encoded {
+            data,
+            key,
+            import_time: Duration::ZERO,
+            encode_time: start.elapsed(),
+        })
+    }
+
+    fn set_bitrate(&mut self, bits_per_second: u32) -> Result<(), Error> {
+        self.session.set_bitrate(bits_per_second)
     }
 }

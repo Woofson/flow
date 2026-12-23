@@ -27,8 +27,11 @@ const FORGET: Duration = Duration::from_secs(10);
 /// If slowing down this many times in a row does not shorten the travel time, it is the
 /// route that got longer and not a queue.
 const PATIENCE: u32 = 8;
-/// So that a single lost packet is not a large share.
+/// A round has at least this many bytes, so that its travel time means something.
 const ENOUGH: u64 = 20 * 1200;
+/// Loss is judged over this many bytes. With fewer, a few packets that are lost by chance
+/// would look like a full network.
+const ENOUGH_FOR_LOSS: u64 = 100 * 1200;
 
 #[derive(Debug, Default)]
 pub(crate) struct Config;
@@ -44,7 +47,6 @@ impl ControllerFactory for Config {
 struct Round {
     start: Instant,
     acked: u64,
-    lost: u64,
     shortest: Duration,
     most_in_flight: u64,
 }
@@ -54,7 +56,6 @@ impl Round {
         Self {
             start,
             acked: 0,
-            lost: 0,
             shortest: Duration::MAX,
             most_in_flight: 0,
         }
@@ -65,6 +66,9 @@ impl Round {
 struct Steady {
     window: u64,
     round: Round,
+    /// Bytes that arrived and that were lost since loss was last judged.
+    arrived: u64,
+    lost: u64,
     /// The shortest travel times in this period and the one before.
     shortest: [Duration; 2],
     period: Instant,
@@ -77,6 +81,8 @@ impl Steady {
         Self {
             window: START,
             round: Round::new(now),
+            arrived: 0,
+            lost: 0,
             shortest: [Duration::MAX; 2],
             period: now,
             queued: 0,
@@ -85,6 +91,7 @@ impl Steady {
 
     fn acked(&mut self, now: Instant, travel: Duration, bytes: u64) {
         self.round.acked += bytes;
+        self.arrived += bytes;
         self.round.shortest = self.round.shortest.min(travel);
         if now.saturating_duration_since(self.period) > FORGET {
             self.shortest = [Duration::MAX, self.shortest[0]];
@@ -96,9 +103,11 @@ impl Steady {
     fn end_round(&mut self, now: Instant, in_flight: u64) {
         self.round.most_in_flight = self.round.most_in_flight.max(in_flight + self.round.acked);
         let shortest = self.shortest[0].min(self.shortest[1]);
-        let total = self.round.acked + self.round.lost;
         let long_enough = now.saturating_duration_since(self.round.start) >= shortest;
-        if !long_enough || total < ENOUGH {
+        let total = self.arrived + self.lost;
+        let suspicious = self.lost * 100 > total * LOSS;
+        let lossy = suspicious && total >= ENOUGH_FOR_LOSS;
+        if !lossy && (!long_enough || self.round.acked < ENOUGH) {
             return;
         }
         let queue = self.round.shortest.saturating_sub(shortest);
@@ -109,12 +118,15 @@ impl Steady {
             self.shortest = [self.round.shortest, Duration::MAX];
             self.period = now;
             self.queued = 0;
-        } else if queuing || self.round.lost * 100 > total * LOSS {
+        } else if queuing || lossy {
             self.window = (used * 4 / 5).max(MIN);
-        } else if used >= self.window / 2 {
+        } else if used >= self.window / 2 && !suspicious {
             self.window = (self.window * 3 / 2).min(MAX);
         }
         self.round = Round::new(now);
+        if total >= ENOUGH_FOR_LOSS {
+            (self.arrived, self.lost) = (0, 0);
+        }
     }
 }
 
@@ -128,7 +140,7 @@ impl Controller for Steady {
     }
 
     fn on_congestion_event(&mut self, _: Instant, _: Instant, persistent: bool, lost: u64) {
-        self.round.lost += lost;
+        self.lost += lost;
         if persistent {
             self.window = MIN;
         }
@@ -169,7 +181,7 @@ mod tests {
         for _ in 0..rounds {
             *now += Duration::from_millis(10);
             steady.acked(*now, Duration::from_millis(travel), bytes);
-            steady.round.lost += lost;
+            steady.lost += lost;
             steady.end_round(*now, 0);
         }
     }
@@ -201,10 +213,11 @@ mod tests {
         run(&mut steady, &mut now, 1, 10, 50_000, 0);
         run(&mut steady, &mut now, 1, 25, 50_000, 0);
         assert_eq!(steady.window, 40_000);
-        run(&mut steady, &mut now, 1, 10, 40_000, 8000);
-        assert_eq!(steady.window, 32_000);
-        run(&mut steady, &mut now, 3, 10, 30_000, 20_000);
-        assert_eq!(steady.window, MIN);
+        // This much loss is still normal.
+        run(&mut steady, &mut now, 1, 10, 24_000, 8000);
+        assert_eq!(steady.window, 60_000);
+        run(&mut steady, &mut now, 20, 10, 30_000, 20_000);
+        assert!(steady.window < 30_000, "{}", steady.window);
     }
 
     #[test]

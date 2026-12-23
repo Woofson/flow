@@ -305,7 +305,9 @@ dependencies = [
  "flow-encode",
  "flow-platform-linux",
  "flow-platform-windows",
+ "flow-proto",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

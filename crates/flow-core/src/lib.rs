@@ -1,5 +1,6 @@
 //! Parts of Remote Flow that are the same on every operating system.
 
+pub mod bitrate;
 pub mod capture;
 pub mod clock;
 mod congestion;
@@ -8,4 +9,7 @@ pub mod display;
 pub mod encode;
 pub mod identity;
 pub mod latest;
+pub mod live;
+pub mod picture;
 pub mod stats;
+pub mod view;

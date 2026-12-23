@@ -19,6 +19,10 @@ use flow_proto::{
 };
 use tokio::{net::UdpSocket, time};
 
+mod network;
+
+use network::bad_network;
+
 const LOCAL: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
 fn identity() -> Identity {
@@ -225,66 +229,6 @@ async fn a_missing_host_is_noticed() {
     assert!(start.elapsed() < Duration::from_secs(6));
 }
 
-/// A network between host and client that loses 2% of the packets, doubles 1%, and
-/// delays each by 5 ms and some by up to 4 ms more, which changes their order. Packets
-/// queue up if more than `rate` bytes per second come, and are lost after 100 ms.
-async fn bad_network(host: SocketAddr, rate: f64) -> SocketAddr {
-    let outside = Arc::new(UdpSocket::bind(LOCAL).await.unwrap());
-    let inside = Arc::new(UdpSocket::bind(LOCAL).await.unwrap());
-    let address = outside.local_addr().unwrap();
-    let client = Arc::new(Mutex::new(None));
-    for to_host in [true, false] {
-        let (from, to) = if to_host {
-            (&outside, &inside)
-        } else {
-            (&inside, &outside)
-        };
-        let (from, to, client) = (from.clone(), to.clone(), client.clone());
-        tokio::spawn(async move {
-            let mut random = 0x9e37_79b9_7f4a_7c15_u64;
-            let mut free = time::Instant::now();
-            let mut data = [0; 2000];
-            while let Ok((len, sender)) = from.recv_from(&mut data).await {
-                if to_host {
-                    *client.lock().unwrap() = Some(sender);
-                }
-                let target = if to_host {
-                    Some(host)
-                } else {
-                    *client.lock().unwrap()
-                };
-                let target = target.expect("the client speaks first");
-                random ^= random << 13;
-                random ^= random >> 7;
-                random ^= random << 17;
-                let copies = match (random >> 20) % 100 {
-                    0 | 1 => 0,
-                    2 => 2,
-                    _ => 1,
-                };
-                let extra = if (random >> 40).is_multiple_of(16) {
-                    (random >> 50) % 4000
-                } else {
-                    0
-                };
-                let now = time::Instant::now();
-                if free > now + Duration::from_millis(100) {
-                    continue;
-                }
-                free = free.max(now) + Duration::from_secs_f64(len as f64 / rate);
-                for _ in 0..copies {
-                    let (to, data) = (to.clone(), data[..len].to_vec());
-                    tokio::spawn(async move {
-                        time::sleep_until(free + Duration::from_micros(5000 + extra)).await;
-                        let _ = to.send_to(&data, target).await;
-                    });
-                }
-            }
-        });
-    }
-    address
-}
-
 fn picture(number: u32) -> Vec<u8> {
     (0..20_000_u32)
         .map(|i| (i.wrapping_mul(number + 3) >> 3) as u8)
@@ -312,7 +256,7 @@ async fn stream(rate: f64) {
     let (host_id, client_id) = (identity(), identity());
     let (host, address) = listen(&host_id, &[client_id.fingerprint()]);
     let offer = offer();
-    let address = bad_network(address, rate).await;
+    let address = bad_network(address, rate).await.address;
     let (at_host, at_client) = both(
         &host,
         connect(address, host_id.fingerprint(), &client_id, &offer),

@@ -1,15 +1,18 @@
-//! Remote Flow host agent. For now it records a virtual display to a file.
+//! Remote Flow host agent: streams a virtual display to a client, or records it to a file.
 
-use std::process::ExitCode;
+use std::{error::Error, net::SocketAddr, path::PathBuf, process::ExitCode};
 
 use clap::{Args, Parser, Subcommand};
-use flow_core::display::DisplayMode;
+use flow_core::{display::DisplayMode, identity::Fingerprint};
+use keys::Keys;
 
 mod display;
+mod keys;
 #[cfg(target_os = "linux")]
 mod linux;
 mod record;
 mod recording;
+mod serve;
 #[cfg(windows)]
 mod windows;
 
@@ -22,14 +25,74 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Wait for approved clients, and stream a new virtual display to them.
+    Serve(ServeArgs),
+    /// Show the key of this host, which its clients need.
+    Key(KeyArgs),
+    /// Let a client connect from now on.
+    Approve(ApproveArgs),
+    /// Do not let a client connect any more. A running session goes on.
+    Forget(ForgetArgs),
+    /// List the approved clients.
+    Clients(KeyArgs),
     /// Create a virtual display and keep it until Ctrl+C.
     Display(DisplayArgs),
     /// Capture a new virtual display, and report the timing.
     Capture(CaptureArgs),
     /// Started by the host itself: restores the screens if the host is killed.
-    #[cfg(windows)]
     #[command(hide = true)]
     Guard,
+}
+
+#[derive(Args)]
+struct KeyArgs {
+    /// Folder with the key and the list of clients, instead of the usual one.
+    #[arg(long)]
+    settings: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct ApproveArgs {
+    /// The key that the client shows, 64 digits and letters.
+    client: Fingerprint,
+    /// A name for it, such as "laptop".
+    #[arg(default_value = "")]
+    name: String,
+    #[command(flatten)]
+    keys: KeyArgs,
+}
+
+#[derive(Args)]
+struct ForgetArgs {
+    /// The key of the client.
+    client: Fingerprint,
+    #[command(flatten)]
+    keys: KeyArgs,
+}
+
+#[derive(Args)]
+struct ServeArgs {
+    /// Address and port to listen on. As it is, only this computer can connect.
+    #[arg(long, default_value = "127.0.0.1:47600")]
+    listen: SocketAddr,
+    /// The highest video bitrate in Mbit/s. The network can make it lower.
+    #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..=500))]
+    bitrate: u32,
+    /// Fill the display with a moving test picture.
+    #[arg(long)]
+    test_picture: bool,
+    #[command(flatten)]
+    keys: KeyArgs,
+}
+
+impl ServeArgs {
+    fn options(&self) -> serve::Options {
+        serve::Options {
+            listen: self.listen,
+            max_bits: self.bitrate * 1_000_000,
+            test_picture: self.test_picture,
+        }
+    }
 }
 
 #[derive(Args)]
@@ -52,7 +115,7 @@ struct CaptureArgs {
     /// Encode to this HEVC file, such as test.h265. The times of every frame
     /// go into a file with the same name that ends in .csv.
     #[arg(long)]
-    output: Option<std::path::PathBuf>,
+    output: Option<PathBuf>,
     /// Bitrate of the file in Mbit/s.
     #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=500))]
     bitrate: u32,
@@ -71,13 +134,46 @@ impl CaptureArgs {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse().command) {
+    let result = match Cli::parse().command {
+        Command::Key(args) => show_key(args),
+        Command::Approve(args) => approve(&args),
+        Command::Forget(args) => forget(&args),
+        Command::Clients(args) => list_clients(args),
+        command => run(command),
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             say(&format!("error: {e}"));
             ExitCode::FAILURE
         }
     }
+}
+
+fn show_key(args: KeyArgs) -> Result<(), Box<dyn Error>> {
+    println!("{}", Keys::new(args.settings)?.identity()?.fingerprint());
+    Ok(())
+}
+
+fn approve(args: &ApproveArgs) -> Result<(), Box<dyn Error>> {
+    Keys::new(args.keys.settings.clone())?.approve(args.client, &args.name)?;
+    say(&format!("{} may connect", args.client));
+    Ok(())
+}
+
+fn forget(args: &ForgetArgs) -> Result<(), Box<dyn Error>> {
+    if !Keys::new(args.keys.settings.clone())?.forget(args.client)? {
+        return Err("this client is not on the list".into());
+    }
+    say(&format!("{} may not connect any more", args.client));
+    Ok(())
+}
+
+fn list_clients(args: KeyArgs) -> Result<(), Box<dyn Error>> {
+    for client in Keys::new(args.settings)?.clients()? {
+        println!("{} {}", client.key, client.name);
+    }
+    Ok(())
 }
 
 /// Prints a line. Unlike `println!`, it does not panic when the terminal is gone.
@@ -87,9 +183,9 @@ fn say(line: &str) {
 }
 
 #[cfg(target_os = "linux")]
-use linux::run;
+use linux::{self as system, run};
 #[cfg(windows)]
-use windows::run;
+use windows::{self as system, run};
 
 #[cfg(not(any(target_os = "linux", windows)))]
 compile_error!("Remote Flow hosts run on Linux and Windows only");

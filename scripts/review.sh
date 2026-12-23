@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Review the current branch with local Ollama models, one after the other.
-# Talks to localhost only. Reviews are saved under reviews/ (git-ignored).
+# Talks to localhost only. Reviews are saved under reviews/ (git-ignored), and next to
+# them the raw answers. A model that gives no usable answer is asked once more.
 #
 #   scripts/review.sh            review committed changes against main
 #   scripts/review.sh develop    review against another base branch
@@ -75,21 +76,30 @@ for model in "${models[@]}"; do
     '{model: $model, prompt: $prompt, stream: false, keep_alive: 0,
       options: {num_ctx: $ctx, temperature: 0.2}}' >"$work/request"
 
-  # keep_alive 0 unloads the model afterwards and frees the GPU memory.
-  if ! curl --noproxy '*' -fsS --max-time 3600 -H 'Content-Type: application/json' \
-      --data-binary "@$work/request" "$api/generate" >"$work/reply" ||
-     ! jq -er '.response | select(length > 0)' "$work/reply" >"$work/answer"; then
-    echo "review: $model gave no usable answer" >&2
+  name="reviews/${stamp}-${commit}-${model//[^A-Za-z0-9._-]/_}"
+  answered=
+  for try in 1 2; do
+    raw="$name-raw-$try.json"
+    # keep_alive 0 unloads the model afterwards and frees the GPU memory.
+    if curl --noproxy '*' -fsS --max-time 3600 -H 'Content-Type: application/json' \
+        --data-binary "@$work/request" "$api/generate" >"$raw" &&
+       jq -er '.response | select(test("\\S"))' "$raw" >"$work/answer"; then
+      answered=1
+      break
+    fi
+    echo "review: $model gave no usable answer on try $try, see $raw" >&2
+  done
+  if [[ -z "$answered" ]]; then
     failed=1
     continue
   fi
 
-  out="reviews/${stamp}-${commit}-${model//[^A-Za-z0-9._-]/_}.md"
+  out="$name.md"
   {
     echo "# Review by $model"
     echo
     echo "Commit $commit against $base."
-    if [[ "$(jq -r '.done_reason // ""' "$work/reply")" == "length" ]]; then
+    if [[ "$(jq -r '.done_reason // ""' "$raw")" == "length" ]]; then
       echo
       echo "**Cut off: the model reached its output or context limit.**"
     fi

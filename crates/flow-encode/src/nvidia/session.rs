@@ -34,6 +34,9 @@ pub struct Session {
     registered: NV_ENC_REGISTERED_PTR,
     output: NV_ENC_OUTPUT_PTR,
     input: Input,
+    settings: NV_ENC_CONFIG,
+    /// Its pointer to the settings is only set during a call.
+    parameters: NV_ENC_INITIALIZE_PARAMS,
     frames: u32,
     data: Vec<u8>,
     // Last, so that the code stays loaded while the driver is shut down.
@@ -90,6 +93,8 @@ impl Session {
             registered: ptr::null_mut(),
             output: ptr::null_mut(),
             input,
+            settings: NV_ENC_CONFIG::default(),
+            parameters: NV_ENC_INITIALIZE_PARAMS::default(),
             frames: 0,
             data: Vec::new(),
             _library: library,
@@ -164,7 +169,8 @@ impl Session {
         // below. Driver 577.12 on Windows swaps the two numbers if they are set here.
 
         let (width, height) = (self.input.width, self.input.height);
-        let mut parameters = NV_ENC_INITIALIZE_PARAMS {
+        self.settings = settings;
+        self.parameters = NV_ENC_INITIALIZE_PARAMS {
             version: FLOW_NV_ENC_INITIALIZE_PARAMS_VER,
             encodeGUID: codec,
             presetGUID: preset,
@@ -175,9 +181,12 @@ impl Session {
             frameRateNum: refresh,
             frameRateDen: 1,
             enablePTD: 1,
-            encodeConfig: &mut settings,
             tuningInfo: tuning,
             ..Default::default()
+        };
+        let mut parameters = NV_ENC_INITIALIZE_PARAMS {
+            encodeConfig: &mut self.settings,
+            ..self.parameters
         };
         // SAFETY: the settings live until the call returns, and the driver copies them.
         let status = unsafe {
@@ -187,6 +196,23 @@ impl Session {
             )
         };
         self.check("use these settings", status)
+    }
+
+    /// Changes the bitrate from the next frame on. The stream goes on without a new key
+    /// frame.
+    pub fn set_bitrate(&mut self, bits_per_second: u32) -> Result<(), Error> {
+        self.settings.rcParams.averageBitRate = bits_per_second;
+        let mut change = NV_ENC_RECONFIGURE_PARAMS {
+            version: FLOW_NV_ENC_RECONFIGURE_PARAMS_VER,
+            reInitEncodeParams: NV_ENC_INITIALIZE_PARAMS {
+                encodeConfig: &mut self.settings,
+                ..self.parameters
+            },
+            ..Default::default()
+        };
+        // SAFETY: the session is set up, and both structs live until the call returns.
+        let status = unsafe { call!(self.api, nvEncReconfigureEncoder(self.encoder, &mut change)) };
+        self.check("change the bitrate", status)
     }
 
     fn create_buffers(&mut self) -> Result<(), Error> {

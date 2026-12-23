@@ -16,6 +16,10 @@ const HELLO: u16 = 1;
 const REFUSED: u16 = 2;
 const PING: u16 = 3;
 const PONG: u16 = 4;
+const START: u16 = 5;
+const STARTED: u16 = 6;
+const NEWEST: u16 = 7;
+const RECOVER: u16 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {
@@ -42,6 +46,15 @@ impl Capability {
     pub const AV1: Self = Self(4);
 }
 
+/// Size and refresh rate of a picture. Any numbers can come from the network, so check
+/// them before use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mode {
+    pub width: u16,
+    pub height: u16,
+    pub refresh_hz: u16,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
     /// The first message in both directions.
@@ -60,8 +73,38 @@ pub enum Message {
         received: u64,
         replied: u64,
     },
+    /// A client asks for video.
+    Start { mode: Mode },
+    /// The host sends video from now on.
+    Started {
+        stream: u16,
+        codec: Capability,
+        mode: Mode,
+    },
+    /// The picture has stopped changing, and this was its last frame. Without this, a
+    /// client could not know that a lost frame ever existed.
+    Newest { stream: u16, number: u32 },
+    /// The client cannot go on without a new keyframe. `number` is the newest frame it
+    /// knows of: a keyframe after that one is already on its way.
+    Recover { stream: u16, number: u32 },
     /// A type that this version does not know. To be skipped.
     Unknown(u16),
+}
+
+impl Mode {
+    fn to_bytes(self) -> impl Iterator<Item = u8> {
+        [self.width, self.height, self.refresh_hz]
+            .into_iter()
+            .flat_map(u16::to_be_bytes)
+    }
+
+    fn read(body: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            width: body.u16()?,
+            height: body.u16()?,
+            refresh_hz: body.u16()?,
+        })
+    }
 }
 
 impl Message {
@@ -101,6 +144,29 @@ impl Message {
                     body.extend(time.to_be_bytes());
                 }
                 PONG
+            }
+            Self::Start { mode } => {
+                body.extend(mode.to_bytes());
+                START
+            }
+            Self::Started {
+                stream,
+                codec,
+                mode,
+            } => {
+                body.extend(stream.to_be_bytes());
+                body.extend(codec.0.to_be_bytes());
+                body.extend(mode.to_bytes());
+                STARTED
+            }
+            Self::Newest { stream, number } | Self::Recover { stream, number } => {
+                body.extend(stream.to_be_bytes());
+                body.extend(number.to_be_bytes());
+                if matches!(self, Self::Newest { .. }) {
+                    NEWEST
+                } else {
+                    RECOVER
+                }
             }
             Self::Unknown(_) => return Err(Error::Invalid("message type")),
         };
@@ -158,6 +224,22 @@ impl Message {
                 sent: body.u64()?,
                 received: body.u64()?,
                 replied: body.u64()?,
+            },
+            START => Self::Start {
+                mode: Mode::read(&mut body)?,
+            },
+            STARTED => Self::Started {
+                stream: body.u16()?,
+                codec: Capability(body.u16()?),
+                mode: Mode::read(&mut body)?,
+            },
+            NEWEST => Self::Newest {
+                stream: body.u16()?,
+                number: body.u32()?,
+            },
+            RECOVER => Self::Recover {
+                stream: body.u16()?,
+                number: body.u32()?,
             },
             other => Self::Unknown(other),
         };

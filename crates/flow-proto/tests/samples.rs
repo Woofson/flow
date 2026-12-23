@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use flow_proto::{
     assemble::Assembler,
-    control::{Capability, Message, Version},
+    control::{Capability, Message, Mode, Version},
     video::{FrameInfo, Packet, Packetizer, Profile},
 };
 
@@ -114,6 +114,41 @@ fn clock_messages() {
         replied: 0xffff_ffff_ffff_ffff,
     };
     for (message, sample) in [ping, (pong, include_str!("samples/pong.hex"))] {
+        let sample = bytes(sample);
+        assert_eq!(message.to_bytes().unwrap(), sample);
+        assert_eq!(Message::parse(&sample), Ok(Some((message, sample.len()))));
+    }
+}
+
+#[test]
+fn stream_messages() {
+    let mode = |width, height, refresh_hz| Mode {
+        width,
+        height,
+        refresh_hz,
+    };
+    let start = Message::Start {
+        mode: mode(1920, 1080, 120),
+    };
+    let started = Message::Started {
+        stream: 1,
+        codec: Capability::HEVC,
+        mode: mode(5120, 1440, 240),
+    };
+    let newest = Message::Newest {
+        stream: 1,
+        number: 0x0102_0304,
+    };
+    let recover = Message::Recover {
+        stream: 1,
+        number: u32::MAX,
+    };
+    for (message, sample) in [
+        (start, include_str!("samples/start.hex")),
+        (started, include_str!("samples/started.hex")),
+        (newest, include_str!("samples/newest.hex")),
+        (recover, include_str!("samples/recover.hex")),
+    ] {
         let sample = bytes(sample);
         assert_eq!(message.to_bytes().unwrap(), sample);
         assert_eq!(Message::parse(&sample), Ok(Some((message, sample.len()))));

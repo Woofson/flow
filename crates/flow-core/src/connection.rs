@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use flow_proto::control::{Capability, Message, VERSION, Version};
+use flow_proto::control::{Capability, MAX_TEXT, Message, VERSION, Version};
 use quinn::{
     ConnectionError, Endpoint, SendDatagramError, TransportConfig, TransportErrorCode, VarInt,
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
@@ -37,6 +37,7 @@ use rustls::{
 use tokio::time::timeout;
 
 use crate::{
+    bitrate::Path,
     congestion,
     identity::{Fingerprint, Identity},
 };
@@ -46,9 +47,14 @@ const PROTOCOL: &[u8] = b"flow";
 const SETUP_LIMIT: Duration = Duration::from_secs(5);
 /// Without any sign of life for this long, the connection is over.
 const SILENCE_LIMIT: Duration = Duration::from_secs(5);
+/// A packet counts as lost when this many later ones have arrived.
+const REORDERED: u32 = 64;
+const FAREWELL_LIMIT: Duration = Duration::from_secs(1);
 const KEEP_ALIVE: Duration = Duration::from_secs(1);
 /// Connections that can be waiting for `Host::next` at once.
 const MAX_WAITING: usize = 64;
+/// Room for a very large frame. The sender has to stop long before this is full.
+const SEND_BUFFER: usize = 4 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum Error {
@@ -320,10 +326,33 @@ impl Session {
     }
 }
 
+impl Session {
+    /// Ends the connection and tells the other side why.
+    pub async fn refuse(mut self, reason: &str) {
+        self.sender.refuse(reason, &self.datagrams).await;
+    }
+}
+
 /// Sends control messages, which arrive in order and without gaps.
 pub struct Sender(quinn::SendStream);
 
 impl Sender {
+    /// Says why the connection ends, and ends it when the other side has read that or
+    /// takes too long.
+    pub async fn refuse(&mut self, reason: &str, datagrams: &Datagrams) {
+        let fits = |end: &usize| reason.is_char_boundary(*end);
+        let end = (0..=reason.len().min(MAX_TEXT)).rev().find(fits);
+        let reason = reason[..end.unwrap_or(0)].to_owned();
+        let farewell = async {
+            if self.send(&Message::Refused { reason }).await.is_ok() {
+                let _ = self.0.finish();
+                let _ = self.0.stopped().await;
+            }
+        };
+        let _ = timeout(FAREWELL_LIMIT, farewell).await;
+        datagrams.close();
+    }
+
     pub async fn send(&mut self, message: &Message) -> Result<(), Error> {
         let bytes = message
             .to_bytes()
@@ -417,6 +446,25 @@ impl Datagrams {
         self.0.max_datagram_size().unwrap_or(0)
     }
 
+    /// Bytes that were given to `send` and have not left this computer yet.
+    pub fn unsent(&self) -> usize {
+        SEND_BUFFER.saturating_sub(self.0.datagram_send_buffer_space())
+    }
+
+    /// What the network can take at the moment, as far as is known.
+    pub fn path(&self) -> Path {
+        let path = self.0.stats().path;
+        Path {
+            window: path.cwnd,
+            travel: path.rtt,
+        }
+    }
+
+    /// Why the connection has ended, if it has.
+    pub fn end_reason(&self) -> Option<Error> {
+        self.0.close_reason().map(Error::from)
+    }
+
     /// Ends the connection.
     pub fn close(&self) {
         self.0.close(VarInt::from_u32(0), b"");
@@ -431,6 +479,12 @@ impl Datagrams {
 fn transport() -> Arc<TransportConfig> {
     let mut config = TransportConfig::default();
     config.congestion_controller_factory(Arc::new(congestion::Config));
+    config.datagram_send_buffer_size(SEND_BUFFER);
+    // Packets that come in another order are not lost. By default, three later ones or an
+    // eighth of the travel time are enough to give a packet up, and that would make a
+    // slightly irregular network look like a full one.
+    config.packet_threshold(REORDERED);
+    config.time_threshold(1.5);
     config.max_concurrent_bidi_streams(VarInt::from_u32(1));
     config.max_concurrent_uni_streams(VarInt::from_u32(0));
     config.keep_alive_interval(Some(KEEP_ALIVE));

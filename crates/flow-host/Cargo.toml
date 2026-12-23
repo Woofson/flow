@@ -11,6 +11,8 @@ clap.workspace = true
 ctrlc.workspace = true
 flow-core.workspace = true
 flow-encode.workspace = true
+flow-proto.workspace = true
+tokio.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 flow-platform-linux.workspace = true
