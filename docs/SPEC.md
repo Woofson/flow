@@ -276,7 +276,7 @@ Milestones 0, 1 and 2 carry the most technical risk, so they come first.
 - [ ] Can the Z13's graphics chip decode HEVC 4:4:4 in hardware? If not, CAD there falls back to software decoding or 4:2:0.
 - [ ] Does Hawk stay on the Quadro P400, or should CAD move to a stronger GPU?
 - [ ] Which existing Windows gamepad driver is still maintained and signed?
-- [ ] Is it private, or open source, and under which licence?
+- [x] Is it private, or open source, and under which licence? Open source under AGPL-3.0, decided 2026-12-23.
 
 ## Sources
 

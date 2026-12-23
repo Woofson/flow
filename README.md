@@ -37,3 +37,13 @@ env FLOW_REVIEW_MODELS="first-tag second-tag" scripts/review.sh
 
 Use it on a LAN or an overlay network such as NetBird. Do not expose a host
 directly to the internet.
+
+## Licence
+
+Copyright (C) 2026 Bolt J Woofson. Licensed under the GNU Affero General Public
+License, version 3 only: see [LICENSE](LICENSE). You may use, change and share it,
+but if you pass it on, or let others use a changed version over a network, you must
+share the source code under the same licence. There is no warranty.
+
+`crates/flow-encode/src/nvidia/ffi.rs` is generated from NVIDIA and Khronos
+headers and keeps their notices.
