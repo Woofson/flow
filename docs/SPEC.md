@@ -87,7 +87,7 @@ The host is one Rust codebase with a shared core and a thin backend per platform
 | Mouse and keyboard | uinput | SendInput |
 | Gamepad | uinput | Existing signed virtual gamepad driver |
 | USB | Kernel USB/IP (`vhci_hcd`) | usbip-win2 |
-| Runs as | User service plus a small root helper | System service plus a helper in the user session |
+| Runs as | Normal user; full level adds a small root helper | Normal user; full level adds a small system service |
 
 **Requirements**
 
@@ -97,8 +97,24 @@ The host is one Rust codebase with a shared core and a thin backend per platform
 - On Windows, the virtual display is the only one during a session. A slower screen next to it would slow the capture down. Something outside the host process restores the old screens after a crash.
 - Hosts and clients work with NVIDIA, AMD and Intel graphics. Each one counts as supported only after a test on a real machine.
 - When the connection drops, all held keys and buttons are released.
-- On Windows, the UAC prompt and lock screen can be seen and controlled. That is why the host runs as a system service.
-- Privileged helpers do only what needs privilege: attach USB devices and create input devices.
+- On Windows, the UAC prompt and lock screen can be seen and controlled. That needs the full level below.
+
+**Two levels of rights**
+
+The host works without administrator or root rights, and does more if it is installed with them once.
+
+| | Simple | Full |
+| --- | --- | --- |
+| Setup | Start it as a normal user | Install once as administrator or root |
+| Streams | The screens that are there; on Hyprland also a virtual display | Also a virtual display on Windows |
+| Mouse and keyboard | Yes, except in Windows programs that run as administrator | Everywhere |
+| Lock screen and UAC prompt on Windows | No | Yes |
+| Gamepad and USB devices | No | Yes |
+
+- The part that talks to the network never has administrator or root rights, at either level.
+- A small helper does only what needs the rights: switch the virtual display, create input devices, attach USB devices, and reach the lock screen and UAC prompt. It takes a short list of fixed commands from the local host only, and checks each one.
+- The host says which level it runs at, and what is missing because of it.
+- Streaming a normal screen can be slower than a virtual display, for example if that screen does not run on the graphics card that encodes. The host says so.
 
 ## Clients
 
@@ -198,6 +214,7 @@ A paired client controls the whole machine, so every connection is encrypted and
 
 **Requirements**
 
+- The key exchange between hosts and native clients is quantum-resistant: X25519 combined with ML-KEM-768. A session that is recorded today stays secret even if a quantum computer breaks X25519 later. The keys that identify computers are Ed25519, which is not quantum-resistant; that matters only once such computers exist, and is replaced when the libraries support it.
 - Hosts linked to Remote hold only its public key, so a stolen host cannot create tokens.
 - Permissions are separate per user and host: view, input, clipboard, USB, and starting programs.
 - Pairing attempts are rate-limited, and the code expires after 2 minutes.
