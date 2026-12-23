@@ -10,7 +10,7 @@ use std::{
 use flow_core::{
     clock::Clock,
     connection::{Error, Host, Offer, Session, connect},
-    identity::{Identity, PublicKey},
+    identity::{Fingerprint, Identity},
 };
 use flow_proto::{
     assemble::Assembler,
@@ -29,7 +29,7 @@ fn offer() -> Offer {
     Offer::new(vec![Capability::HEVC])
 }
 
-fn listen(identity: &Identity, approved: &[PublicKey]) -> (Host, SocketAddr) {
+fn listen(identity: &Identity, approved: &[Fingerprint]) -> (Host, SocketAddr) {
     let approved: HashSet<_> = approved.iter().copied().collect();
     let host = Host::listen(LOCAL, identity.clone(), offer(), move |k| {
         approved.contains(k)
@@ -48,16 +48,16 @@ async fn both(host: &Host, client: impl Future<Output = Outcome>) -> (Outcome, O
 #[tokio::test]
 async fn an_approved_client_gets_in() {
     let (host_id, client_id) = (identity(), identity());
-    let (host, address) = listen(&host_id, &[client_id.public()]);
+    let (host, address) = listen(&host_id, &[client_id.fingerprint()]);
     let offer = offer();
     let (at_host, at_client) = both(
         &host,
-        connect(address, host_id.public(), &client_id, &offer),
+        connect(address, host_id.fingerprint(), &client_id, &offer),
     )
     .await;
     let (mut at_host, mut at_client) = (at_host.unwrap(), at_client.unwrap());
-    assert_eq!(at_host.peer.key, client_id.public());
-    assert_eq!(at_client.peer.key, host_id.public());
+    assert_eq!(at_host.peer.key, client_id.fingerprint());
+    assert_eq!(at_client.peer.key, host_id.fingerprint());
     assert_eq!(at_client.peer.capabilities, [Capability::HEVC]);
 
     // Messages of any size arrive in order, and the largest video packet fits.
@@ -87,11 +87,14 @@ async fn an_approved_client_gets_in() {
 #[tokio::test]
 async fn others_are_turned_away() {
     let (host_id, friend, stranger) = (identity(), identity(), identity());
-    let (host, address) = listen(&host_id, &[friend.public()]);
+    let (host, address) = listen(&host_id, &[friend.fingerprint()]);
     let offer = offer();
-    let (at_host, at_client) =
-        both(&host, connect(address, host_id.public(), &stranger, &offer)).await;
-    assert!(matches!(at_host, Err(Error::UnknownClient(key)) if key == stranger.public()));
+    let (at_host, at_client) = both(
+        &host,
+        connect(address, host_id.fingerprint(), &stranger, &offer),
+    )
+    .await;
+    assert!(matches!(at_host, Err(Error::UnknownClient(key)) if key == stranger.fingerprint()));
     assert!(
         matches!(at_client, Err(Error::NotApproved)),
         "{:?}",
@@ -112,14 +115,14 @@ async fn a_removed_client_does_not_get_in_again() {
     let offer = offer();
     let (at_host, at_client) = both(
         &host,
-        connect(address, host_id.public(), &client_id, &offer),
+        connect(address, host_id.fingerprint(), &client_id, &offer),
     )
     .await;
     assert!(at_host.is_ok() && at_client.is_ok());
     *approved.lock().unwrap() = false;
     let (at_host, at_client) = both(
         &host,
-        connect(address, host_id.public(), &client_id, &offer),
+        connect(address, host_id.fingerprint(), &client_id, &offer),
     )
     .await;
     assert!(matches!(at_host, Err(Error::UnknownClient(_))));
@@ -129,21 +132,21 @@ async fn a_removed_client_does_not_get_in_again() {
 #[tokio::test]
 async fn a_client_does_not_talk_to_another_host() {
     let (expected, other, client_id) = (identity(), identity(), identity());
-    let (host, address) = listen(&other, &[client_id.public()]);
+    let (host, address) = listen(&other, &[client_id.fingerprint()]);
     let offer = offer();
     let (at_host, at_client) = both(
         &host,
-        connect(address, expected.public(), &client_id, &offer),
+        connect(address, expected.fingerprint(), &client_id, &offer),
     )
     .await;
-    assert!(matches!(at_client, Err(Error::WrongHost(key)) if key == other.public()));
+    assert!(matches!(at_client, Err(Error::WrongHost(key)) if key == other.fingerprint()));
     assert!(at_host.is_err());
 }
 
 #[tokio::test]
 async fn another_major_version_is_refused_with_a_reason() {
     let (host_id, client_id) = (identity(), identity());
-    let (host, address) = listen(&host_id, &[client_id.public()]);
+    let (host, address) = listen(&host_id, &[client_id.fingerprint()]);
     let newer = Offer {
         version: Version {
             major: 99,
@@ -154,7 +157,7 @@ async fn another_major_version_is_refused_with_a_reason() {
     let start = Instant::now();
     let (at_host, at_client) = both(
         &host,
-        connect(address, host_id.public(), &client_id, &newer),
+        connect(address, host_id.fingerprint(), &client_id, &newer),
     )
     .await;
     assert!(matches!(
@@ -177,7 +180,7 @@ async fn another_major_version_is_refused_with_a_reason() {
 #[tokio::test]
 async fn others_cannot_block_the_host() {
     let (host_id, client_id) = (identity(), identity());
-    let (host, address) = listen(&host_id, &[client_id.public()]);
+    let (host, address) = listen(&host_id, &[client_id.fingerprint()]);
     let offer = offer();
     let noise = UdpSocket::bind(LOCAL).await.unwrap();
     for n in 0..200_usize {
@@ -188,7 +191,7 @@ async fn others_cannot_block_the_host() {
     let silent = UdpSocket::bind(LOCAL).await.unwrap();
     let halfway = connect(
         silent.local_addr().unwrap(),
-        host_id.public(),
+        host_id.fingerprint(),
         &client_id,
         &offer,
     );
@@ -205,7 +208,7 @@ async fn others_cannot_block_the_host() {
     let stuck = tokio::spawn(stuck.finish());
     let good = both(
         &host,
-        connect(address, host_id.public(), &client_id, &offer),
+        connect(address, host_id.fingerprint(), &client_id, &offer),
     )
     .await;
     assert!(good.0.is_ok() && good.1.is_ok());
@@ -217,7 +220,7 @@ async fn others_cannot_block_the_host() {
 async fn a_missing_host_is_noticed() {
     let nobody = UdpSocket::bind(LOCAL).await.unwrap().local_addr().unwrap();
     let start = Instant::now();
-    let result = connect(nobody, identity().public(), &identity(), &offer()).await;
+    let result = connect(nobody, identity().fingerprint(), &identity(), &offer()).await;
     assert!(matches!(result, Err(Error::TimedOut)));
     assert!(start.elapsed() < Duration::from_secs(6));
 }
@@ -307,12 +310,12 @@ async fn stream(rate: f64) {
     let now = move || start.elapsed().as_micros() as u64;
 
     let (host_id, client_id) = (identity(), identity());
-    let (host, address) = listen(&host_id, &[client_id.public()]);
+    let (host, address) = listen(&host_id, &[client_id.fingerprint()]);
     let offer = offer();
     let address = bad_network(address, rate).await;
     let (at_host, at_client) = both(
         &host,
-        connect(address, host_id.public(), &client_id, &offer),
+        connect(address, host_id.fingerprint(), &client_id, &offer),
     )
     .await;
     let (at_host, at_client) = (at_host.unwrap(), at_client.unwrap());

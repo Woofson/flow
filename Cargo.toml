@@ -22,7 +22,7 @@ flow-encode = { path = "crates/flow-encode" }
 flow-platform-linux = { path = "crates/flow-platform-linux" }
 flow-platform-windows = { path = "crates/flow-platform-windows" }
 flow-proto = { path = "crates/flow-proto" }
-aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys"] }
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
 gbm = { version = "0.18", default-features = false }

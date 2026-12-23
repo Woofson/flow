@@ -22,7 +22,11 @@ use rustls::{
         AlwaysResolvesClientRawPublicKeys, Resumption,
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     },
-    crypto::{CryptoProvider, aws_lc_rs, verify_tls13_signature_with_raw_key},
+    crypto::{
+        CryptoProvider,
+        aws_lc_rs::{self, kx_group::X25519MLKEM768},
+        verify_tls13_signature_with_raw_key,
+    },
     pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, UnixTime},
     server::{
         AlwaysResolvesServerRawPublicKeys, NoServerSessionStorage,
@@ -34,7 +38,7 @@ use tokio::time::timeout;
 
 use crate::{
     congestion,
-    identity::{Identity, PublicKey},
+    identity::{Fingerprint, Identity},
 };
 
 const PROTOCOL: &[u8] = b"flow";
@@ -56,9 +60,9 @@ pub enum Error {
     NotApproved,
     /// Seen by a host: this client is not approved. It claims to have this key, and
     /// was turned away before it had to prove that.
-    UnknownClient(PublicKey),
+    UnknownClient(Fingerprint),
     /// The computer that answered has another key than the host should have.
-    WrongHost(PublicKey),
+    WrongHost(Fingerprint),
     /// The other side ended the connection and says why.
     Refused(String),
     /// The other side runs a version that this one does not understand.
@@ -137,7 +141,7 @@ impl Offer {
 /// The other side of a connection.
 #[derive(Clone, Debug)]
 pub struct Peer {
-    pub key: PublicKey,
+    pub key: Fingerprint,
     pub address: SocketAddr,
     pub version: Version,
     pub capabilities: Vec<Capability>,
@@ -151,7 +155,7 @@ pub struct Session {
     pub datagrams: Datagrams,
 }
 
-type Approved = dyn Fn(&PublicKey) -> bool + Send + Sync;
+type Approved = dyn Fn(&Fingerprint) -> bool + Send + Sync;
 
 /// Waits for clients.
 pub struct Host {
@@ -168,7 +172,7 @@ impl Host {
         address: SocketAddr,
         identity: Identity,
         offer: Offer,
-        approved: impl Fn(&PublicKey) -> bool + Send + Sync + 'static,
+        approved: impl Fn(&Fingerprint) -> bool + Send + Sync + 'static,
     ) -> Result<Self, Error> {
         let approved: Arc<Approved> = Arc::new(approved);
         let (config, _) = host_config(&identity, &approved);
@@ -257,7 +261,7 @@ impl Attempt {
 /// within a Tokio runtime.
 pub async fn connect(
     address: SocketAddr,
-    host: PublicKey,
+    host: Fingerprint,
     identity: &Identity,
     offer: &Offer,
 ) -> Result<Session, Error> {
@@ -266,7 +270,7 @@ pub async fn connect(
         SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
     };
     let endpoint = Endpoint::client(any).map_err(Error::Address)?;
-    let (config, other) = client_config(identity, host);
+    let (config, other) = client_config(identity, host, provider());
     let setup = async {
         // The name is not used, because the key says who the host is.
         let connecting = endpoint.connect_with(config, address, "flow");
@@ -299,7 +303,7 @@ impl Session {
     ) -> Result<Self, Error> {
         let identity = connection.peer_identity();
         let keys = identity.and_then(|i| i.downcast::<Vec<CertificateDer<'static>>>().ok());
-        let key = keys.and_then(|keys| PublicKey::from_der(keys.first()?));
+        let key = keys.and_then(|keys| Fingerprint::from_der(keys.first()?));
         let key = key.ok_or(Error::Protocol("key"))?;
         let peer = Peer {
             key,
@@ -434,9 +438,13 @@ fn transport() -> Arc<TransportConfig> {
     Arc::new(config)
 }
 
-/// Its first key exchange also protects recorded sessions against quantum computers.
-fn provider() -> Arc<CryptoProvider> {
-    Arc::new(aws_lc_rs::default_provider())
+/// Offers only a key exchange that resists quantum computers, so that recorded sessions
+/// stay secret. It is combined with a proven older one: both would have to be broken.
+fn provider() -> CryptoProvider {
+    CryptoProvider {
+        kx_groups: vec![X25519MLKEM768],
+        ..aws_lc_rs::default_provider()
+    }
 }
 
 /// A new one for every connection, so that each can tell which key it turned away.
@@ -447,7 +455,7 @@ fn host_config(identity: &Identity, approved: &Arc<Approved>) -> (quinn::ServerC
         accept: Box::new(move |key| approved(key)),
         rejected: rejected.clone(),
     };
-    let mut tls = rustls::ServerConfig::builder_with_provider(provider())
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider().into())
         .with_protocol_versions(&[&TLS13])
         .expect("the provider supports TLS 1.3")
         .with_client_cert_verifier(Arc::new(check))
@@ -466,13 +474,17 @@ fn host_config(identity: &Identity, approved: &Arc<Approved>) -> (quinn::ServerC
     (config, rejected)
 }
 
-fn client_config(identity: &Identity, host: PublicKey) -> (quinn::ClientConfig, Rejected) {
+fn client_config(
+    identity: &Identity,
+    host: Fingerprint,
+    provider: CryptoProvider,
+) -> (quinn::ClientConfig, Rejected) {
     let rejected = Rejected::default();
     let check = Check {
         accept: Box::new(move |key| *key == host),
         rejected: rejected.clone(),
     };
-    let mut tls = rustls::ClientConfig::builder_with_provider(provider())
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider.into())
         .with_protocol_versions(&[&TLS13])
         .expect("the provider supports TLS 1.3")
         .dangerous()
@@ -490,14 +502,14 @@ fn client_config(identity: &Identity, host: PublicKey) -> (quinn::ClientConfig, 
 
 /// The key that was turned away, if that is why a connection failed.
 #[derive(Clone, Debug, Default)]
-struct Rejected(Arc<Mutex<Option<PublicKey>>>);
+struct Rejected(Arc<Mutex<Option<Fingerprint>>>);
 
 impl Rejected {
-    fn set(&self, key: PublicKey) {
+    fn set(&self, key: Fingerprint) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(key);
     }
 
-    fn take(&self) -> Option<PublicKey> {
+    fn take(&self) -> Option<Fingerprint> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }
@@ -505,7 +517,7 @@ impl Rejected {
 /// Decides by the key alone who the other side is. That it really has the secret part
 /// is checked by the signature, which rustls verifies for us.
 struct Check {
-    accept: Box<dyn Fn(&PublicKey) -> bool + Send + Sync>,
+    accept: Box<dyn Fn(&Fingerprint) -> bool + Send + Sync>,
     rejected: Rejected,
 }
 
@@ -517,7 +529,7 @@ impl fmt::Debug for Check {
 
 impl Check {
     fn key(&self, der: &CertificateDer<'_>) -> Result<(), rustls::Error> {
-        let key = PublicKey::from_der(der).ok_or(CertificateError::BadEncoding)?;
+        let key = Fingerprint::from_der(der).ok_or(CertificateError::BadEncoding)?;
         if (self.accept)(&key) {
             return Ok(());
         }
@@ -573,7 +585,7 @@ impl ServerCertVerifier for Check {
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        vec![SignatureScheme::ED25519]
+        vec![SignatureScheme::ML_DSA_65]
     }
 
     fn requires_raw_public_keys(&self) -> bool {
@@ -615,7 +627,7 @@ impl ClientCertVerifier for Check {
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        vec![SignatureScheme::ED25519]
+        vec![SignatureScheme::ML_DSA_65]
     }
 
     fn requires_raw_public_keys(&self) -> bool {
@@ -625,7 +637,10 @@ impl ClientCertVerifier for Check {
 
 #[cfg(test)]
 mod tests {
-    use rustls::sign::CertifiedKey;
+    use rustls::{
+        crypto::{SupportedKxGroup, aws_lc_rs::kx_group},
+        sign::CertifiedKey,
+    };
 
     use super::*;
 
@@ -643,14 +658,14 @@ mod tests {
 
     /// What the host and the client get if both expect the key that they are shown.
     async fn meet(host: &Identity, client: &Identity) -> [Result<Session, Error>; 2] {
-        let (offer, approved) = (Offer::new(Vec::new()), client.public());
+        let (offer, approved) = (Offer::new(Vec::new()), client.fingerprint());
         let local = (Ipv4Addr::LOCALHOST, 0).into();
         let listening = Host::listen(local, host.clone(), offer.clone(), move |k| *k == approved);
         let listening = listening.unwrap();
         let address = listening.address().unwrap();
         let (at_host, at_client) = tokio::join!(
             async { listening.next().await.unwrap().finish().await },
-            connect(address, host.public(), client, &offer)
+            connect(address, host.fingerprint(), client, &offer)
         );
         [at_host, at_client]
     }
@@ -671,6 +686,34 @@ mod tests {
                 .iter()
                 .all(Result::is_err)
         );
+    }
+
+    /// Whether a client that offers only this key exchange gets a connection.
+    async fn connects_with(group: &'static dyn SupportedKxGroup) -> bool {
+        let (host, client) = (identity(), identity());
+        let local = (Ipv4Addr::LOCALHOST, 0).into();
+        let listening = Host::listen(local, host.clone(), Offer::new(Vec::new()), |_| true);
+        let listening = listening.unwrap();
+        let address = listening.address().unwrap();
+        let provider = CryptoProvider {
+            kx_groups: vec![group],
+            ..aws_lc_rs::default_provider()
+        };
+        let (config, _) = client_config(&client, host.fingerprint(), provider);
+        let endpoint = Endpoint::client(local).unwrap();
+        let connecting = endpoint.connect_with(config, address, "flow").unwrap();
+        tokio::select! {
+            result = connecting => result.is_ok(),
+            _ = async { listening.next().await.unwrap().finish().await } => false,
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_quantum_resistant_key_exchange_is_accepted() {
+        assert!(connects_with(X25519MLKEM768).await);
+        for old in [kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1] {
+            assert!(!connects_with(old).await, "{old:?}");
+        }
     }
 
     #[tokio::test]

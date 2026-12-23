@@ -214,7 +214,8 @@ A paired client controls the whole machine, so every connection is encrypted and
 
 **Requirements**
 
-- The key exchange between hosts and native clients is quantum-resistant: X25519 combined with ML-KEM-768. A session that is recorded today stays secret even if a quantum computer breaks X25519 later. The keys that identify computers are Ed25519, which is not quantum-resistant; that matters only once such computers exist, and is replaced when the libraries support it.
+- Only quantum-resistant cryptography is accepted, without a fallback. The key exchange is X25519 combined with ML-KEM-768, so a session that is recorded today stays secret. The keys that identify computers are ML-DSA-65. People and lists use their fingerprint, the SHA-256 of the public key.
+- Browsers decide for themselves what they support. Before the web client is built, check which ones can do this.
 - Hosts linked to Remote hold only its public key, so a stolen host cannot create tokens.
 - Permissions are separate per user and host: view, input, clipboard, USB, and starting programs.
 - Pairing attempts are rate-limited, and the code expires after 2 minutes.
