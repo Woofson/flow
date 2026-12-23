@@ -19,6 +19,8 @@ const COLOURS: [[u8; 3]; 6] = [
     [0xff, 0xff, 0xff],
 ];
 const BACKGROUND: [u8; 3] = [0x20, 0x30, 0x60];
+/// Half a second at 120 fps.
+const FADE_IN: usize = 60;
 
 fn output(program: &str, args: &[&str]) -> Vec<u8> {
     let out = Command::new(program).args(args).output().unwrap();
@@ -127,8 +129,9 @@ fn the_recording_shows_every_picture() {
     );
 
     let mut last = None;
-    let (mut skipped, mut worst) = (0, 0);
-    for (index, picture) in pixels.chunks_exact(size).enumerate() {
+    let (mut skipped, mut repeated, mut worst) = (0, 0, 0);
+    // Hyprland can fade the test picture in, which mixes its colours at the start.
+    for (index, picture) in pixels.chunks_exact(size).enumerate().skip(FADE_IN) {
         let pixel = |row: usize, x: usize| -> [u8; 3] {
             let at = (row * 2 * WIDTH + x) * 3;
             picture[at..at + 3].try_into().unwrap()
@@ -148,8 +151,10 @@ fn the_recording_shows_every_picture() {
         let shown = number(0);
         assert_eq!(shown, number(1), "frame {index} is torn");
         if let Some(last) = last.replace(shown) {
-            assert!(shown > last, "frame {index} shows {shown} after {last}");
-            skipped += shown - last - 1;
+            assert!(shown >= last, "frame {index} shows {shown} after {last}");
+            // Hyprland may draw the same picture again when something else changes.
+            repeated += usize::from(shown == last);
+            skipped += (shown - last).saturating_sub(1);
         }
         let mut check = |found: [u8; 3], wanted: [u8; 3]| {
             let off = off(found, wanted);
@@ -162,7 +167,10 @@ fn the_recording_shows_every_picture() {
             check(pixel(2 + block, (x + 700) % WIDTH), BACKGROUND);
         }
     }
-    println!("last picture {last:?}, {skipped} skipped, colours at most {worst} of 255 off");
+    println!(
+        "last picture {last:?}, {skipped} skipped, {repeated} repeated, colours at most {worst} of 255 off"
+    );
     assert!(last.is_some_and(|l| l > 500), "too few pictures");
+    assert!(repeated * 100 <= rows.len(), "too many repeated pictures");
     fs::remove_dir_all(&dir).unwrap();
 }

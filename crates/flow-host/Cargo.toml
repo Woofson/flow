@@ -10,10 +10,13 @@ publish.workspace = true
 clap.workspace = true
 ctrlc.workspace = true
 flow-core.workspace = true
+flow-encode.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-flow-encode.workspace = true
 flow-platform-linux.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+flow-platform-windows.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 serde_json.workspace = true

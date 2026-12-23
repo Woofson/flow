@@ -1,4 +1,4 @@
-//! Video encoders. For now: HEVC with NVENC on Linux.
+//! Video encoders. For now: HEVC with NVENC, on Linux and Windows.
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod nvidia;

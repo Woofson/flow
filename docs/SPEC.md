@@ -80,8 +80,8 @@ The host is one Rust codebase with a shared core and a thin backend per platform
 
 | Part | Linux | Windows |
 | --- | --- | --- |
-| Capture | Wayland screen capture into GPU buffers | Desktop Duplication, with Windows Graphics Capture as fallback |
-| Virtual display | Hyprland headless output | Existing signed driver, such as SudoVDA |
+| Capture | Wayland screen capture into GPU buffers | Windows Graphics Capture, with Desktop Duplication as fallback |
+| Virtual display | Hyprland headless output | Virtual Display Driver, an existing signed driver |
 | Encoding | NVENC, then VAAPI | NVENC, then AMF and QSV |
 | Audio | PipeWire virtual sink | WASAPI loopback |
 | Mouse and keyboard | uinput | SendInput |
@@ -94,6 +94,8 @@ The host is one Rust codebase with a shared core and a thin backend per platform
 - Frames stay on the GPU from capture to encoder. A CPU copy is a logged fallback, never silent.
 - The virtual display is created on connect and removed on disconnect, including after a crash.
 - Physical monitors and their workspaces are unchanged after a session.
+- On Windows, the virtual display is the only one during a session. A slower screen next to it would slow the capture down. Something outside the host process restores the old screens after a crash.
+- Hosts and clients work with NVIDIA, AMD and Intel graphics. Each one counts as supported only after a test on a real machine.
 - When the connection drops, all held keys and buttons are released.
 - On Windows, the UAC prompt and lock screen can be seen and controlled. That is why the host runs as a system service.
 - Privileged helpers do only what needs privilege: attach USB devices and create input devices.
@@ -259,13 +261,14 @@ Each milestone ends with a test that passes or fails. The next one starts only a
 | 0 | SpaceMouse trial with existing USB/IP tools, Griffon to Hawk over RDP | The CAD program on Hawk navigates smoothly for 30 minutes |
 | 1 | Capture to file on Griffon | A headless output records 10 minutes at 1080p120 with per-frame timing and no CPU copies |
 | 2 | Capture to file on Hawk | The same test runs on the Quadro P400 at 1080p60 in HEVC, with no trait changes that break Linux |
-| 3 | Video to the native client | Both hosts stream to Linux and Windows clients for 1 hour |
+| 3 | Video to the native client | Both hosts stream to Linux and Windows clients for 1 hour, including a Linux client that decodes on the Z13's AMD chip. Intel is tested too if there is a machine for it |
 | 4 | Input, audio and gamepad | A game is playable, and latency is measured against the budget |
 | 5 | Pairing and permissions | Pairing works without Remote, an unpaired client gets nothing, and revoking ends a live session |
 | 6 | USB gateway and CAD profile | The SpaceMouse works in CAD on Hawk and returns after a pulled network cable |
 | 7 | Bad networks | A session over NetBird stays usable at 2% loss |
 | 8 | Web client | 1080p60 in Chrome and Firefox for 1 hour, from a page the host serves |
 | 9 | Remote integration | A user logs in to Remote, clicks a host and is connected, on web and native |
+| 10 | AMD and Intel hosts | Milestone 1's test passes on Linux with VAAPI, first on the Z13 at 1080p60, then on an Intel machine. It can start any time after milestone 3. AMF and QSV on Windows wait for a test machine |
 
 Milestones 0, 1 and 2 carry the most technical risk, so they come first.
 
@@ -274,6 +277,8 @@ Milestones 0, 1 and 2 carry the most technical risk, so they come first.
 - [ ] What is Remote built with, and how does it handle login today?
 - [ ] Which SpaceMouse model is it, and which CAD programs must it work in?
 - [ ] Can the Z13's graphics chip decode HEVC 4:4:4 in hardware? If not, CAD there falls back to software decoding or 4:2:0.
+- [ ] Should the Z13 also be a host, or only a client?
+- [ ] Which machines can test Intel, and AMD on Windows? The Z13 runs only Linux.
 - [ ] Does Hawk stay on the Quadro P400, or should CAD move to a stronger GPU?
 - [ ] Which existing Windows gamepad driver is still maintained and signed?
 - [x] Is it private, or open source, and under which licence? Open source under AGPL-3.0, decided 2026-12-23.

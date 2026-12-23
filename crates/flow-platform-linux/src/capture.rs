@@ -21,7 +21,7 @@ use std::{
 };
 
 use flow_core::{
-    capture::Capture,
+    capture::{Capture, CapturedFrame, FrameInfo},
     latest::{Latest, Taken},
 };
 use gbm::{BufferObject, BufferObjectFlags, Device, Format, Modifier};
@@ -133,6 +133,22 @@ pub struct Frame {
     /// When we were told that the buffer is complete.
     pub ready: Duration,
     free: Sender<usize>,
+}
+
+impl CapturedFrame for Frame {
+    type Image = Arc<DmaBuf>;
+
+    fn image(&self) -> &Arc<DmaBuf> {
+        &self.buffer
+    }
+
+    fn info(&self) -> FrameInfo {
+        FrameInfo {
+            number: self.number,
+            presented: self.presented,
+            ready: self.ready,
+        }
+    }
 }
 
 impl Drop for Frame {

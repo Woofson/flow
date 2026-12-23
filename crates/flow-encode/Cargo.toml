@@ -6,10 +6,19 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[dependencies]
 flow-core.workspace = true
-flow-platform-linux.workspace = true
 libloading.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+flow-platform-linux.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+flow-platform-windows.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi_Common",
+] }
 
 # Not the workspace lints: calling the graphics driver needs unsafe code.
 [lints.rust]

@@ -8,17 +8,32 @@ use std::{
 use flow_core::encode::EncoderConfig;
 use libloading::Library;
 
-use super::{Error, cuda::Memory, ffi::*};
+use super::{Error, ffi::*};
 
 /// `NVENC_INFINITE_GOPLENGTH`: key frames only when asked for.
 const NO_KEY_FRAMES: u32 = 0xffff_ffff;
 
+/// The image that a session encodes, over and over. Its content changes, but not
+/// its place or its size.
+pub struct Input {
+    pub device_type: NV_ENC_DEVICE_TYPE,
+    /// The CUDA context or Direct3D device that the image belongs to.
+    pub device: *mut c_void,
+    pub resource_type: NV_ENC_INPUT_RESOURCE_TYPE,
+    pub resource: *mut c_void,
+    pub format: NV_ENC_BUFFER_FORMAT,
+    pub width: u32,
+    pub height: u32,
+    /// Bytes per row, or 0 for a texture.
+    pub pitch: u32,
+}
+
 pub struct Session {
     api: NV_ENCODE_API_FUNCTION_LIST,
     encoder: *mut c_void,
-    input: NV_ENC_REGISTERED_PTR,
+    registered: NV_ENC_REGISTERED_PTR,
     output: NV_ENC_OUTPUT_PTR,
-    memory: Memory,
+    input: Input,
     frames: u32,
     data: Vec<u8>,
     // Last, so that the code stays loaded while the driver is shut down.
@@ -33,12 +48,14 @@ macro_rules! call {
 }
 
 impl Session {
-    /// Starts an encoder that reads its images from `memory`. The context and the
-    /// memory must outlive the session.
-    pub fn new(context: CUcontext, memory: Memory, config: EncoderConfig) -> Result<Self, Error> {
-        // SAFETY: loading the driver's library runs only its own start-up code.
-        let library = unsafe { Library::new("libnvidia-encode.so.1") }
-            .map_err(|e| Error::Missing(e.to_string()))?;
+    /// Starts an encoder for `input`.
+    ///
+    /// # Safety
+    ///
+    /// Device and resource must be valid, match the types and the size given with
+    /// them, and outlive the session.
+    pub unsafe fn new(input: Input, config: EncoderConfig) -> Result<Self, Error> {
+        let library = driver_library().map_err(|e| Error::Missing(e.to_string()))?;
         let missing = |e: libloading::Error| Error::Missing(e.to_string());
         let mut api = NV_ENCODE_API_FUNCTION_LIST {
             version: FLOW_NV_ENCODE_API_FUNCTION_LIST_VER,
@@ -70,28 +87,28 @@ impl Session {
         let mut session = Self {
             api,
             encoder: ptr::null_mut(),
-            input: ptr::null_mut(),
+            registered: ptr::null_mut(),
             output: ptr::null_mut(),
-            memory,
+            input,
             frames: 0,
             data: Vec::new(),
             _library: library,
         };
-        session.open(context)?;
+        session.open()?;
         session.configure(config)?;
         session.create_buffers()?;
         Ok(session)
     }
 
-    fn open(&mut self, context: CUcontext) -> Result<(), Error> {
+    fn open(&mut self) -> Result<(), Error> {
         let mut open = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS {
             version: FLOW_NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER,
-            deviceType: NV_ENC_DEVICE_TYPE_CUDA,
-            device: context.cast(),
+            deviceType: self.input.device_type,
+            device: self.input.device,
             apiVersion: FLOW_NVENCAPI_VERSION,
             ..Default::default()
         };
-        // SAFETY: the context is valid, and both pointers are too.
+        // SAFETY: the caller of `new` promised a valid device. Both pointers are too.
         let status = unsafe {
             call!(
                 self.api,
@@ -143,12 +160,10 @@ impl Session {
         video.colourPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
         video.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SRGB;
         video.colourMatrix = NV_ENC_VUI_MATRIX_COEFFS_SMPTE170M;
-        // The plain video file has no other place for the frame rate.
-        video.timingInfoPresentFlag = 1;
-        video.numUnitInTicks = 1;
-        video.timeScale = refresh;
+        // The frame rate is left to the driver, which takes it from the parameters
+        // below. Driver 577.12 on Windows swaps the two numbers if they are set here.
 
-        let (width, height) = (self.memory.width, self.memory.height);
+        let (width, height) = (self.input.width, self.input.height);
         let mut parameters = NV_ENC_INITIALIZE_PARAMS {
             version: FLOW_NV_ENC_INITIALIZE_PARAMS_VER,
             encodeGUID: codec,
@@ -177,21 +192,19 @@ impl Session {
     fn create_buffers(&mut self) -> Result<(), Error> {
         let mut input = NV_ENC_REGISTER_RESOURCE {
             version: FLOW_NV_ENC_REGISTER_RESOURCE_VER,
-            resourceType: NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR,
-            width: self.memory.width,
-            height: self.memory.height,
-            pitch: self.memory.pitch as u32,
-            // The interface wants the GPU address in a pointer field.
-            resourceToRegister: self.memory.address as usize as *mut c_void,
-            // Named from the highest byte down: red is the first byte in memory.
-            bufferFormat: NV_ENC_BUFFER_FORMAT_ABGR,
+            resourceType: self.input.resource_type,
+            width: self.input.width,
+            height: self.input.height,
+            pitch: self.input.pitch,
+            resourceToRegister: self.input.resource,
+            bufferFormat: self.input.format,
             bufferUsage: NV_ENC_INPUT_IMAGE,
             ..Default::default()
         };
-        // SAFETY: the memory has this size and pitch, and outlives the session.
+        // SAFETY: the caller of `new` promised a valid resource that outlives us.
         let status = unsafe { call!(self.api, nvEncRegisterResource(self.encoder, &mut input)) };
-        self.check("use the input memory", status)?;
-        self.input = input.registeredResource;
+        self.check("use the input image", status)?;
+        self.registered = input.registeredResource;
 
         let mut output = NV_ENC_CREATE_BITSTREAM_BUFFER {
             version: FLOW_NV_ENC_CREATE_BITSTREAM_BUFFER_VER,
@@ -214,7 +227,7 @@ impl Session {
     pub fn encode(&mut self, force_key: bool) -> Result<(&[u8], bool), Error> {
         let mut map = NV_ENC_MAP_INPUT_RESOURCE {
             version: FLOW_NV_ENC_MAP_INPUT_RESOURCE_VER,
-            registeredResource: self.input,
+            registeredResource: self.registered,
             ..Default::default()
         };
         // SAFETY: the input is registered and not mapped.
@@ -223,9 +236,9 @@ impl Session {
 
         let mut picture = NV_ENC_PIC_PARAMS {
             version: FLOW_NV_ENC_PIC_PARAMS_VER,
-            inputWidth: self.memory.width,
-            inputHeight: self.memory.height,
-            inputPitch: self.memory.pitch as u32,
+            inputWidth: self.input.width,
+            inputHeight: self.input.height,
+            inputPitch: self.input.pitch,
             encodePicFlags: if force_key {
                 NV_ENC_PIC_FLAG_FORCEIDR
             } else {
@@ -295,6 +308,24 @@ impl Session {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn driver_library() -> Result<Library, libloading::Error> {
+    // SAFETY: loading the driver's library runs only its own start-up code.
+    unsafe { Library::new("libnvidia-encode.so.1") }
+}
+
+#[cfg(windows)]
+fn driver_library() -> Result<Library, libloading::Error> {
+    use libloading::os::windows::{LOAD_LIBRARY_SEARCH_SYSTEM32, Library as WindowsLibrary};
+    // Only from the system folder: this program can run as administrator, and
+    // anyone could have put a file with this name next to it.
+    // SAFETY: loading the driver's library runs only its own start-up code.
+    let library = unsafe {
+        WindowsLibrary::load_with_flags("nvEncodeAPI64.dll", LOAD_LIBRARY_SEARCH_SYSTEM32)
+    };
+    library.map(Library::from)
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         if self.encoder.is_null() {
@@ -304,9 +335,9 @@ impl Drop for Session {
         // Errors change nothing at this point.
         unsafe {
             if let (Some(unregister), false) =
-                (self.api.nvEncUnregisterResource, self.input.is_null())
+                (self.api.nvEncUnregisterResource, self.registered.is_null())
             {
-                unregister(self.encoder, self.input);
+                unregister(self.encoder, self.registered);
             }
             if let (Some(destroy), false) =
                 (self.api.nvEncDestroyBitstreamBuffer, self.output.is_null())

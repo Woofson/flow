@@ -1,42 +1,82 @@
 # Remote Flow
 
-Low-latency remote streaming for games and CAD, with its own protocol. Host
-agents and native clients run on Linux and Windows, next to a lighter web
-client. A USB gateway makes a SpaceMouse on the client work on the host.
+Use your powerful computer from another one, as if you were sitting in front of it.
 
-Remote Flow extends Remote and also runs standalone.
+Remote Flow, or Flow for short, is a remote desktop made for the two things that
+ordinary remote desktops struggle with: **games**, which need speed, and **CAD**,
+which needs sharp lines and a working SpaceMouse. It is written from scratch in Rust,
+with its own protocol.
 
-**Status:** early development. On Hyprland with an NVIDIA card, `flow-host` can
-record a virtual display to an HEVC file, with the times of every frame next to
-it. There is no streaming yet. Milestone 1, capture to file on Linux, is done.
+> **Early development: there is no streaming yet.** Today Flow can create a virtual
+> display, capture it and encode it to a video file, on Linux and on Windows. Sending
+> that video to another computer is the next step.
+
+## What it is going to do
+
+- **Stream a desktop or game** from a Linux or Windows computer to another one, with
+  picture, sound, mouse, keyboard, gamepad and clipboard text.
+- **Fit your screen.** The host creates a virtual display in the size and refresh rate
+  of the screen you are sitting at.
+- **Keep the delay low.** Frames stay on the graphics card from capture to encoding,
+  and a late frame is dropped instead of making the next ones wait.
+- **Keep CAD sharp.** Full colour detail (4:4:4) for thin lines and small text.
+- **Bring your SpaceMouse.** A USB gateway makes a 3Dconnexion SpaceMouse on your desk
+  appear as if it were plugged into the remote computer.
+- **Reach the whole computer**, including the Windows lock screen and permission
+  prompts, so that you are not locked out when you are away from it.
+- **Work in a browser too**, with a lighter web client for when you cannot install
+  anything.
+
+Flow works on its own. It is also being built to extend Remote, a separate remote
+access tool, which can then manage computers, users and permissions. The video always
+goes directly between your two computers.
+
+## Where it is now
+
+| Step | State |
+| --- | --- |
+| Capture and encode on Linux | Done |
+| Capture and encode on Windows | Done |
+| Video to a native client | Next |
+| Mouse, keyboard, sound, SpaceMouse, web client | Planned |
+| AMD and Intel graphics on the host | Planned |
+
+Both finished steps passed a 10-minute test with a moving test picture at 1920x1080,
+without a dropped frame:
+
+| Host | Frames per second | Typical time to encoded frame |
+| --- | --- | --- |
+| Linux, RTX 5090 | 120 | 2.8 ms, from when the frame was shown |
+| Windows 11 virtual machine, Quadro P400 | 60 | 8.2 ms, from when it was captured |
+
+These times do not include a network or a client. The [spec](docs/SPEC.md) has the
+full plan, and the [decision documents](docs/adr/) have the details of the tests.
+
+## Try it
+
+This is only interesting for developers so far. You need Rust and an NVIDIA graphics
+card, and either Hyprland on Linux or Windows 11.
 
 ```sh
-flow-host capture --test-picture --seconds 30 --output test.h265
+cargo build --release -p flow-host
 ```
 
-- [Spec](docs/SPEC.md): scope, protocol, targets and milestones
-- [Decisions](docs/adr/): one file per technical decision
-- `scripts/review.sh`: reviews a branch with local Ollama models
-
-## Local review
-
-Needs `git`, `curl`, `jq` and Ollama on the same machine.
+It records 30 seconds of a test picture to a video file, with the times of every frame
+in a table next to it:
 
 ```sh
-scripts/review.sh
+flow-host capture --test-picture --mode 1920x1080@60 --seconds 30 --output test.h265
 ```
 
-It compares the current branch with `main` and saves one report per model under
-`reviews/`. The default tags are `qwen3.8:27b` and `gemma4:31b`. If yours differ:
-
-```sh
-env FLOW_REVIEW_MODELS="first-tag second-tag" scripts/review.sh
-```
+On Windows you also need
+[Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver),
+installed but disabled, with the NVIDIA card chosen in its settings. Run `flow-host` as
+administrator. Your own screens go dark while it records and come back afterwards.
 
 ## Safety
 
-Use it on a LAN or an overlay network such as NetBird. Do not expose a host
-directly to the internet.
+Flow is meant for your home network or a private network such as NetBird. Do not
+expose a host directly to the internet.
 
 ## Licence
 

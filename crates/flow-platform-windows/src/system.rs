@@ -1,0 +1,59 @@
+//! The clock, and how much memory this program uses.
+
+use std::{sync::OnceLock, time::Duration};
+
+use windows::Win32::{
+    Graphics::Dxgi::{
+        CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, IDXGIAdapter3, IDXGIFactory1,
+    },
+    System::{
+        Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
+        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
+        Threading::GetCurrentProcess,
+    },
+};
+
+/// The current time on the clock that all frame timestamps use. Windows Graphics
+/// Capture uses the same one.
+pub fn now() -> Duration {
+    static FREQUENCY: OnceLock<u128> = OnceLock::new();
+    let frequency = *FREQUENCY.get_or_init(|| {
+        let mut ticks = 0;
+        // SAFETY: `ticks` is valid for writing.
+        // It cannot fail on any Windows we support, says its documentation.
+        let _ = unsafe { QueryPerformanceFrequency(&mut ticks) };
+        ticks.max(1) as u128
+    });
+    let mut ticks = 0;
+    // SAFETY: as above.
+    let _ = unsafe { QueryPerformanceCounter(&mut ticks) };
+    let nanoseconds = ticks.max(0) as u128 * 1_000_000_000 / frequency;
+    Duration::from_nanos(nanoseconds as u64)
+}
+
+/// Memory that only this program uses.
+pub fn normal_memory_kb() -> Option<u64> {
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
+    let size = size_of_val(&counters) as u32;
+    // SAFETY: the function takes both versions of this struct and tells them
+    // apart by the size.
+    unsafe { GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut counters).cast(), size) }.ok()?;
+    Some(counters.PrivateUsage as u64 / 1024)
+}
+
+/// Memory on the graphics cards that this program uses.
+pub fn graphics_memory_mib() -> Option<u64> {
+    // SAFETY: takes no pointers.
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
+    let mut bytes = 0;
+    // SAFETY: the calls only read, and end at the first number without a card.
+    for adapter in (0..).map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok()) {
+        let adapter: IDXGIAdapter3 = windows::core::Interface::cast(&adapter).ok()?;
+        let mut info = Default::default();
+        // SAFETY: `info` is valid for writing.
+        unsafe { adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info) }
+            .ok()?;
+        bytes += info.CurrentUsage;
+    }
+    Some(bytes >> 20)
+}
