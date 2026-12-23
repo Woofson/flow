@@ -1,0 +1,26 @@
+# Rust
+/target/
+
+# Web client
+node_modules/
+dist/
+pkg/
+
+# Local model reviews
+/reviews/
+
+# Test recordings and timing data
+/captures/
+
+# Secrets
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
+
+# Editors
+.idea/
+.vscode/
+*.swp

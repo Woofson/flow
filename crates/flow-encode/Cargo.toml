@@ -1,0 +1,18 @@
+[package]
+name = "flow-encode"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+flow-core.workspace = true
+flow-platform-linux.workspace = true
+libloading.workspace = true
+
+# Not the workspace lints: calling the graphics driver needs unsafe code.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

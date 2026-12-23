@@ -1,0 +1,286 @@
+# Remote Flow spec
+
+Dec 22, 2026 · Pup
+
+Remote Flow is a self-written, low-latency streaming system for games and CAD. It extends Remote, and it also runs on its own. It has its own protocol, host agents and native clients for Linux and Windows, a lighter web client, and a USB gateway for a 3Dconnexion SpaceMouse. When Remote is present, it organises hosts and users but never carries the video.
+
+## Scope
+
+Version 1 streams a full desktop or game from a Linux or Windows host to a native or web client, with a SpaceMouse working on the remote machine.
+
+**In version 1**
+
+- Host agent for Linux (Hyprland first) and Windows 11
+- Native client for Linux and Windows
+- Web client with reduced performance, for desktop work and simpler games
+- Video, audio, mouse, keyboard, gamepad and clipboard text
+- A virtual display that matches the client's resolution
+- USB gateway for allowlisted devices, tested with a 3Dconnexion SpaceMouse
+- Standalone use, with pairing and settings on each host; Remote adds central hosts, users, permissions and wake-up
+
+**Not in version 1**
+
+- Moonlight, Sunshine or Artemis compatibility
+- Hosts exposed directly to the internet; use the LAN or NetBird
+- Self-written kernel drivers or cryptography
+- Android app, macOS, HDR, microphone and several viewers on one session
+- Replacing RDP and VNC in Remote; they stay for quick browser access
+
+## Architecture
+
+Clients connect straight to hosts. Remote is optional: when used, it handles login and permissions, then steps out of the way.
+
+```mermaid
+flowchart TB
+    R["Remote (optional)<br/>Users, hosts, permissions, wake-up<br/>Signs session tokens, carries no media"]
+    subgraph CM[Client machine]
+        W["Web client<br/>WebTransport and WebCodecs<br/>Lighter use, no USB gateway"]
+        N["Native client<br/>Linux and Windows<br/>Full speed, with USB gateway"]
+    end
+    subgraph HM[Host machines]
+        L["Linux host agent<br/>Griffon, RTX 5090"]
+        X["Windows host agent<br/>Hawk, Quadro P400"]
+    end
+    S[SpaceMouse] --> N
+    CM <-->|"Direct QUIC: video, audio, input, USB"| HM
+    CM <-.->|"log in, pick host, get token"| R
+    R <-.->|"wake-up, status, public key"| HM
+    X --> C[CAD sees it as a local device]
+```
+
+Without Remote, native and web clients pair with each host directly. Every feature except central management must work that way. A running session never depends on Remote.
+
+## Protocol
+
+One protocol serves every client. Native clients use raw QUIC and the web client uses WebTransport, which runs over QUIC. Message formats are identical on both.
+
+| Channel | Transport | Carries |
+| --- | --- | --- |
+| Control | Reliable stream | Handshake, capabilities, display mode, bitrate, clipboard, errors |
+| Video | Datagrams | Encoded frames, split into packets with error correction |
+| Audio | Datagrams | Opus frames with light redundancy |
+| Input, critical | Reliable stream | Keys, mouse buttons, gamepad buttons |
+| Input, motion | Datagrams | Mouse movement and stick positions; newest wins |
+| USB | One reliable stream per device | USB/IP traffic |
+| Stats | Reliable stream | Loss, round-trip time and timing per stage |
+
+**Rules**
+
+- **Versioning:** the handshake exchanges major and minor versions plus a capability list. A different major version refuses with a clear message. Unknown message types are skipped.
+- **Video packet header:** stream ID, frame number, packet index, packet counts, frame type, capture timestamp and profile flags.
+- **Packet size:** start at 1,100 bytes of payload so packets fit inside NetBird's WireGuard tunnel, then raise it if the path allows.
+- **Loss:** Reed-Solomon error correction first. If a frame is still lost, the client asks for recovery and the host encodes from an older good frame, or sends a keyframe.
+- **Late data:** a frame that misses its slot is dropped, never queued.
+- **Congestion:** QUIC datagrams are subject to congestion control, so the host needs a controller tuned for low delay. It adjusts the encoder bitrate before queues build up.
+- **Untrusted input:** every parser has length limits and a fuzz test.
+
+## Host agent
+
+The host is one Rust codebase with a shared core and a thin backend per platform. Sessions, bitrate control, error correction and pairing exist only once.
+
+| Part | Linux | Windows |
+| --- | --- | --- |
+| Capture | Wayland screen capture into GPU buffers | Desktop Duplication, with Windows Graphics Capture as fallback |
+| Virtual display | Hyprland headless output | Existing signed driver, such as SudoVDA |
+| Encoding | NVENC, then VAAPI | NVENC, then AMF and QSV |
+| Audio | PipeWire virtual sink | WASAPI loopback |
+| Mouse and keyboard | uinput | SendInput |
+| Gamepad | uinput | Existing signed virtual gamepad driver |
+| USB | Kernel USB/IP (`vhci_hcd`) | usbip-win2 |
+| Runs as | User service plus a small root helper | System service plus a helper in the user session |
+
+**Requirements**
+
+- Frames stay on the GPU from capture to encoder. A CPU copy is a logged fallback, never silent.
+- The virtual display is created on connect and removed on disconnect, including after a crash.
+- Physical monitors and their workspaces are unchanged after a session.
+- When the connection drops, all held keys and buttons are released.
+- On Windows, the UAC prompt and lock screen can be seen and controlled. That is why the host runs as a system service.
+- Privileged helpers do only what needs privilege: attach USB devices and create input devices.
+
+## Clients
+
+The native client is the full product. The web client covers convenience and lighter use.
+
+| Feature | Native | Web |
+| --- | --- | --- |
+| Decoding | Hardware, with software fallback | WebCodecs, whatever the browser offers |
+| Colour | 4:2:0 and 4:4:4 | 4:2:0; 4:4:4 only if the browser reports it |
+| Target | Up to the display's refresh rate | 1080p at 60 fps |
+| Pointer lock and gamepad | Yes | Yes, through browser APIs |
+| System shortcuts | All, including Super and Alt+Tab | Only what the browser allows |
+| USB gateway | Yes | No |
+| Works without Remote | Yes, for paired hosts | Yes, from a page the host serves |
+
+**Web requirements**
+
+- Current desktop Chrome, Edge, Firefox and Safari have [WebCodecs](https://caniuse.com/webcodecs). Safari needs macOS or iOS 26.4 for [WebTransport](https://echo.semantic-ui.com/compat). Firefox for Android has no WebCodecs.
+- The page checks for support first and says what is missing. Inside Remote, it offers RDP or VNC instead.
+- The browser connects straight to the host, because ordinary reverse proxies generally cannot forward WebTransport.
+
+**Native requirements**
+
+- An on-screen overlay shows latency per stage, loss, bitrate and codec.
+- A key combination always releases the mouse and keyboard.
+- Clients report their decoders at connect, and the host never sends a format the client cannot decode.
+
+## USB gateway
+
+The gateway makes a SpaceMouse on the client appear as a locally plugged-in device on the host. The normal 3Dconnexion driver and CAD plug-ins then work unchanged. It uses USB/IP, carried inside the encrypted session.
+
+| Side | Linux | Windows |
+| --- | --- | --- |
+| Client shares the device | Kernel `usbip_host` | usbipd-win |
+| Host receives the device | Kernel `vhci_hcd` | usbip-win2 |
+
+**How a session works**
+
+1. The client lists USB devices that match the allowlist.
+2. The user, or a saved rule, attaches the SpaceMouse to the session.
+3. The client detaches it from the local system and shares it on localhost only.
+4. Client and host agents bridge that local connection over the session's USB stream.
+5. The host attaches the device and Windows loads the 3Dconnexion driver.
+6. On disconnect, the host detaches it and the client gives it back to the local system.
+
+**Requirements**
+
+- Raw USB/IP has no encryption, so its port is never reachable from the network.
+- The allowlist matches vendor and product ID per host and per user. 3Dconnexion's vendor ID is `256f`. The default is deny.
+- Storage devices and security keys are blocked unless allowed one by one.
+- One owner at a time: a device is either local or on one host.
+- After a dropped connection or crash, the device is back on the client within 5 seconds, without replugging.
+- Ordinary mice, keyboards and gamepads use the input channel instead.
+
+**Windows notes:** usbip-win2 drivers are [WHLK-certified or attestation-signed](https://winget.ragerworks.com/package/vadimgrn.usbip-win2), so test mode is not needed for those releases. The project advises a restore point first, and its installer briefly restarts USB 3.0 hubs. Snapshot Hawk before installing it.
+
+## Profiles and targets
+
+Games need speed and CAD needs sharp lines, so each session picks a profile. All numbers here are starting targets, to be adjusted after the first measurements.
+
+| Setting | Game | CAD | Web |
+| --- | --- | --- | --- |
+| Colour | 4:2:0 | 4:4:4 | 4:2:0 |
+| Codec order | AV1, HEVC, H.264 | HEVC 4:4:4, then 4:2:0 | AV1, H.264 |
+| Frame rate | 120 fps or more | 60 fps | 60 fps |
+| When bandwidth drops | Lower quality first | Lower frame rate first | Lower quality first |
+| Still picture | No special handling | Refines until visually lossless | No special handling |
+
+The CAD profile uses HEVC because NVENC encodes AV1 in 4:2:0 only. The RTX 5090, RTX A4000 and Quadro P400 all [encode HEVC in 4:4:4](https://developer.nvidia.com/video-encode-and-decode-gpu-support-matrix-new). Only the 5090 of the three encodes AV1.
+
+**Latency budget, wired LAN, 1080p at 120 fps**
+
+| Stage | Target (ms) |
+| --- | --- |
+| Capture | 2 |
+| Encode | 5 |
+| Network and reassembly | 2 |
+| Decode | 4 |
+| Present | 8 |
+| **Total added** | **21** |
+
+**Other targets**
+
+- Stable for 4 hours with no growing delay or memory use
+- Playable at 2% random packet loss
+- Picture within 2 seconds of pressing connect
+- 95% of frames inside the budget, not just the average
+
+## Security
+
+A paired client controls the whole machine, so every connection is encrypted and authenticated on both sides. The system is reached over the LAN or NetBird only.
+
+**Two ways in**
+
+- **Through Remote:** the user logs in to Remote and picks a host. Remote signs a token tied to that user, host and client key. It works once and expires after 60 seconds.
+- **Direct pairing:** the host shows a short code, and the client enters it. A password-authenticated key exchange, such as SPAKE2, stops the code from being guessed offline. After that, both sides remember each other's keys.
+
+**Requirements**
+
+- Hosts linked to Remote hold only its public key, so a stolen host cannot create tokens.
+- Permissions are separate per user and host: view, input, clipboard, USB, and starting programs.
+- Pairing attempts are rate-limited, and the code expires after 2 minutes.
+- Revoking a client ends its running sessions immediately.
+- The host shows a visible sign while someone is connected.
+- Connections, denials and USB attachments go to an audit log. Keystrokes and clipboard contents are never logged.
+
+**Web certificates:** a browser needs either a publicly trusted certificate for the host, or a pinned certificate hash. Pinned certificates may be [valid for 14 days at most](https://echo.semantic-ui.com/compat). Hosts therefore renew their own automatically, and the page that starts the session, from Remote or the host, supplies the current hash. The page itself must be served over HTTPS.
+
+## Code layout
+
+The project is one Cargo workspace. Platform code sits behind traits, and the shared core never contains an operating-system check.
+
+Every crate name starts with `flow-`, so `proto` is published in the workspace as `flow-proto`. The binaries are `flow-host` and `flow-client`. No crate may depend on Remote.
+
+| Crate | Contents |
+| --- | --- |
+| `proto` | Message formats, versioning, error correction. No I/O |
+| `core` | Sessions, bitrate control, pairing, stats, and the platform traits |
+| `platform-linux` | Capture, display, audio, input and USB for Linux |
+| `platform-windows` | The same traits for Windows |
+| `encode` | NVENC, VAAPI, AMF and QSV behind one trait |
+| `host` | Host agent binary |
+| `client` | Native client binary: decoding, rendering, input capture |
+| `client-web` | Web client; `proto` compiled to WebAssembly plus TypeScript |
+| `usb-gateway` | Allowlist, USB/IP bridge, device recovery |
+| `bench` | Latency and packet-loss test tools |
+
+**Rules**
+
+- Every commit builds for Linux and Windows.
+- `proto` has unit tests, saved sample packets and fuzz tests. An old sample that stops parsing fails the build.
+- Unsafe code lives only in the platform and encoder crates, with a comment explaining why it is sound.
+- QUIC, TLS, cryptography and Opus come from established libraries.
+
+## How the work is done
+
+The codebase has one writer. Two local models on Griffon review and advise, but do not edit files.
+
+| Who | Does |
+| --- | --- |
+| Pup | Decides scope, runs hardware tests, approves merges and driver installs |
+| Developer | Plans, writes code and tests, fixes review findings |
+| Qwen3.8 27B, local | Reviews protocol, concurrency and unsafe code |
+| Gemma 4 31B, local | Reviews platform code, writes test ideas and edge cases |
+
+**For each change**
+
+1. The developer opens an issue with the goal and the pass test.
+2. The developer writes the change on a branch, with tests.
+3. Qwen and Gemma review the diff one after the other, without seeing each other's answer.
+4. The developer checks each finding against the code, then fixes it or records why it is wrong.
+5. Pup runs the hardware test and merges.
+
+## Milestones
+
+Each milestone ends with a test that passes or fails. The next one starts only after a pass.
+
+| No. | Milestone | Passes when |
+| --- | --- | --- |
+| 0 | SpaceMouse trial with existing USB/IP tools, Griffon to Hawk over RDP | The CAD program on Hawk navigates smoothly for 30 minutes |
+| 1 | Capture to file on Griffon | A headless output records 10 minutes at 1080p120 with per-frame timing and no CPU copies |
+| 2 | Capture to file on Hawk | The same test runs on the Quadro P400 at 1080p60 in HEVC, with no trait changes that break Linux |
+| 3 | Video to the native client | Both hosts stream to Linux and Windows clients for 1 hour |
+| 4 | Input, audio and gamepad | A game is playable, and latency is measured against the budget |
+| 5 | Pairing and permissions | Pairing works without Remote, an unpaired client gets nothing, and revoking ends a live session |
+| 6 | USB gateway and CAD profile | The SpaceMouse works in CAD on Hawk and returns after a pulled network cable |
+| 7 | Bad networks | A session over NetBird stays usable at 2% loss |
+| 8 | Web client | 1080p60 in Chrome and Firefox for 1 hour, from a page the host serves |
+| 9 | Remote integration | A user logs in to Remote, clicks a host and is connected, on web and native |
+
+Milestones 0, 1 and 2 carry the most technical risk, so they come first.
+
+## Open questions
+
+- [ ] What is Remote built with, and how does it handle login today?
+- [ ] Which SpaceMouse model is it, and which CAD programs must it work in?
+- [ ] Can the Z13's graphics chip decode HEVC 4:4:4 in hardware? If not, CAD there falls back to software decoding or 4:2:0.
+- [ ] Does Hawk stay on the Quadro P400, or should CAD move to a stronger GPU?
+- [ ] Which existing Windows gamepad driver is still maintained and signed?
+- [ ] Is it private, or open source, and under which licence?
+
+## Sources
+
+- [usbip-win2 package page](https://winget.ragerworks.com/package/vadimgrn.usbip-win2): driver signing and install warnings
+- [NVIDIA encode and decode support matrix](https://developer.nvidia.com/video-encode-and-decode-gpu-support-matrix-new): codecs per GPU
+- [WebTransport compatibility notes](https://echo.semantic-ui.com/compat): Safari versions and certificate limits
+- [Can I use: WebCodecs](https://caniuse.com/webcodecs): browser support
