@@ -6,6 +6,7 @@ members = [
     "crates/flow-host",
     "crates/flow-platform-linux",
     "crates/flow-platform-windows",
+    "crates/flow-proto",
 ]
 
 [workspace.package]
@@ -20,10 +21,12 @@ flow-core = { path = "crates/flow-core" }
 flow-encode = { path = "crates/flow-encode" }
 flow-platform-linux = { path = "crates/flow-platform-linux" }
 flow-platform-windows = { path = "crates/flow-platform-windows" }
+flow-proto = { path = "crates/flow-proto" }
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
 gbm = { version = "0.18", default-features = false }
 libloading = "0.8"
+reed-solomon-simd = "3.1"
 rustix = { version = "1", features = ["event", "fs", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

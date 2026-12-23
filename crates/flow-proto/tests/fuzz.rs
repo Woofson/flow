@@ -1,0 +1,201 @@
+//! Feeds random and damaged data to everything that reads from the network. Nothing
+//! may panic, use memory without a limit, or return a frame that was not sent.
+//!
+//! The same data is used every time. `FLOW_FUZZ_ROUNDS` sets how much of it, and
+//! `FLOW_FUZZ_SEED` gives other data.
+
+use std::{env, time::Duration};
+
+use flow_proto::{
+    assemble::{Assembler, MAX_PENDING},
+    control::{Capability, MAX_CAPABILITIES, MAX_TEXT, Message, VERSION},
+    video::{FrameInfo, MAX_FRAME, MAX_PACKETS, MAX_PIECE, Packet, Packetizer, Profile},
+};
+
+/// Xorshift, which is random enough here and needs no library.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 16
+    }
+
+    fn below(&mut self, limit: usize) -> usize {
+        (self.next() % limit as u64) as usize
+    }
+
+    fn bytes(&mut self, len: usize) -> Vec<u8> {
+        (0..len).map(|_| self.next() as u8).collect()
+    }
+
+    /// Changes, cuts or extends the data. Values at the limits are the likely ones.
+    fn damage(&mut self, data: &mut Vec<u8>, fields: usize) {
+        for _ in 0..=self.below(3) {
+            let at = self.below(fields.min(data.len()).max(1));
+            match self.below(5) {
+                0 => data.truncate(at),
+                1 => data.extend(vec![0; self.below(2000)]),
+                2 => data
+                    .iter_mut()
+                    .skip(at)
+                    .take(1)
+                    .for_each(|b| *b ^= 1 << (at % 8)),
+                3 => data.iter_mut().skip(at).take(2).for_each(|b| *b = 0xff),
+                _ => data.iter_mut().skip(at).take(4).for_each(|b| *b = 0),
+            }
+        }
+    }
+}
+
+fn setting(name: &str, default: u64) -> u64 {
+    env::var(name).map_or(default, |value| value.parse().expect(name))
+}
+
+fn start() -> (Random, u64) {
+    (
+        Random(setting("FLOW_FUZZ_SEED", 1).max(1)),
+        setting("FLOW_FUZZ_ROUNDS", 20_000),
+    )
+}
+
+#[test]
+fn control_messages() {
+    let (mut random, rounds) = start();
+    for _ in 0..rounds {
+        let capabilities = (0..random.below(9)).map(|n| Capability(n as u16)).collect();
+        let mut data = match random.below(3) {
+            0 => Message::Hello {
+                version: VERSION,
+                capabilities,
+            }
+            .to_bytes()
+            .unwrap(),
+            1 => Message::Refused {
+                reason: "ø".repeat(random.below(99)),
+            }
+            .to_bytes()
+            .unwrap(),
+            _ => {
+                let len = random.below(64);
+                random.bytes(len)
+            }
+        };
+        random.damage(&mut data, usize::MAX);
+        if let Ok(Some((message, len))) = Message::parse(&data) {
+            assert!(len <= data.len());
+            match &message {
+                Message::Hello { capabilities, .. } => {
+                    assert!(capabilities.len() <= MAX_CAPABILITIES);
+                }
+                Message::Refused { reason } => assert!(reason.len() <= MAX_TEXT),
+                Message::Unknown(_) => continue,
+            }
+            let written = message.to_bytes().unwrap();
+            assert_eq!(Message::parse(&written), Ok(Some((message, written.len()))));
+        }
+    }
+}
+
+#[test]
+fn damaged_video_packets() {
+    let (mut random, rounds) = start();
+    let mut packetizer = Packetizer::default();
+    let mut assembler = Assembler::new(1, Duration::from_millis(4));
+    let (mut parsed, mut returned) = (0_u64, 0_u64);
+    for round in 0..rounds {
+        let info = FrameInfo {
+            stream: 1,
+            number: round as u32,
+            keyframe: random.below(9) == 0,
+            profile: Profile::Game,
+            captured: round,
+        };
+        let len = 1 + random.below(4000);
+        let sent = packetizer
+            .split(&info, &random.bytes(len), 1100, random.below(120))
+            .unwrap();
+        for mut data in sent {
+            if random.below(3) == 0 {
+                random.damage(&mut data, 30);
+            }
+            let Ok(packet) = Packet::parse(&data) else {
+                continue;
+            };
+            parsed += 1;
+            assert!(packet.piece.len() <= MAX_PIECE && packet.layout.frame_len <= MAX_FRAME);
+            assert!(packet.layout.data <= MAX_PACKETS && packet.layout.extra <= MAX_PACKETS);
+            assembler.add(&packet, Duration::from_millis(round));
+            assert!(assembler.buffered() <= MAX_PENDING * (MAX_FRAME + MAX_PIECE));
+        }
+        while let Some(frame) = assembler.next_frame(Duration::from_millis(round)) {
+            assert!(!frame.data.is_empty() && frame.data.len() <= MAX_FRAME);
+            returned += 1;
+        }
+    }
+    assert!(
+        parsed > rounds / 2 && returned > 0,
+        "{parsed} parsed, {returned} returned"
+    );
+}
+
+/// Losing, doubling and mixing packets is normal, and must never change a frame.
+#[test]
+fn a_bad_network_never_changes_a_frame() {
+    let (mut random, rounds) = start();
+    let mut packetizer = Packetizer::default();
+    let mut assembler = Assembler::new(1, Duration::from_millis(8));
+    let mut sent = Vec::new();
+    let mut on_the_way: Vec<(u64, Vec<u8>)> = Vec::new();
+    let (mut last, mut returned, mut lost) = (None, 0, 0);
+    let rounds = rounds / 10;
+    for round in 0..rounds {
+        // Close to the point where the numbers wrap around.
+        let number = (round as u32).wrapping_sub(500);
+        let info = FrameInfo {
+            stream: 1,
+            number,
+            keyframe: random.below(60) == 0,
+            profile: Profile::Game,
+            captured: round,
+        };
+        let len = 1 + random.below(60_000);
+        let frame = random.bytes(len);
+        for packet in packetizer.split(&info, &frame, 1100, 10).unwrap() {
+            // 2% lost, 1% doubled, and some up to three frames late.
+            let late = if random.below(50) == 0 {
+                random.below(25) as u64
+            } else {
+                0
+            };
+            match random.below(100) {
+                0 | 1 => {}
+                2 => on_the_way.extend([(round * 8, packet.clone()), (round * 8 + late, packet)]),
+                _ => on_the_way.push((round * 8 + late, packet)),
+            }
+        }
+        sent.push((info, frame));
+        let now = round * 8 + 7;
+        for (_, packet) in on_the_way.extract_if(.., |(at, _)| *at <= now) {
+            assembler.add(&Packet::parse(&packet).unwrap(), Duration::from_millis(now));
+        }
+        while let Some(frame) = assembler.next_frame(Duration::from_millis(now)) {
+            let index = frame.info.captured as usize;
+            assert!(last.is_none_or(|last| index == last + 1 + frame.lost_before as usize));
+            assert!(
+                (frame.info, &frame.data) == (sent[index].0, &sent[index].1),
+                "{index}"
+            );
+            sent[index].1 = Vec::new();
+            (last, returned, lost) = (Some(index), returned + 1, lost + frame.lost_before);
+        }
+    }
+    assert!(assembler.ignored().wrong == 0);
+    println!("{returned} of {rounds} frames returned, {lost} lost");
+    assert!(
+        returned > rounds * 9 / 10,
+        "{returned} of {rounds} frames, {lost} lost"
+    );
+}
