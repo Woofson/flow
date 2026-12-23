@@ -622,3 +622,72 @@ impl ClientCertVerifier for Check {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use rustls::sign::CertifiedKey;
+
+    use super::*;
+
+    fn identity() -> Identity {
+        Identity::generate().unwrap().0
+    }
+
+    /// Shows the public key of `victim`, but only has a secret key of its own.
+    fn impostor(victim: &Identity) -> Identity {
+        let mut impostor = victim.clone();
+        let own = identity().key.key.clone();
+        impostor.key = Arc::new(CertifiedKey::new(victim.key.cert.clone(), own));
+        impostor
+    }
+
+    /// What the host and the client get if both expect the key that they are shown.
+    async fn meet(host: &Identity, client: &Identity) -> [Result<Session, Error>; 2] {
+        let (offer, approved) = (Offer::new(Vec::new()), client.public());
+        let local = (Ipv4Addr::LOCALHOST, 0).into();
+        let listening = Host::listen(local, host.clone(), offer.clone(), move |k| *k == approved);
+        let listening = listening.unwrap();
+        let address = listening.address().unwrap();
+        let (at_host, at_client) = tokio::join!(
+            async { listening.next().await.unwrap().finish().await },
+            connect(address, host.public(), client, &offer)
+        );
+        [at_host, at_client]
+    }
+
+    #[tokio::test]
+    async fn knowing_a_public_key_is_not_enough() {
+        let (host, client) = (identity(), identity());
+        assert!(meet(&host, &client).await.iter().all(Result::is_ok));
+        assert!(
+            meet(&host, &impostor(&client))
+                .await
+                .iter()
+                .all(Result::is_err)
+        );
+        assert!(
+            meet(&impostor(&host), &client)
+                .await
+                .iter()
+                .all(Result::is_err)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_huge_message_is_refused_when_it_is_announced() {
+        let [at_host, at_client] = meet(&identity(), &identity()).await;
+        let (mut at_host, mut at_client) = (at_host.unwrap(), at_client.unwrap());
+        // 2 GB
+        at_client
+            .sender
+            .0
+            .write_all(&[0, 9, 0x80, 0, 0, 0])
+            .await
+            .unwrap();
+        assert!(matches!(
+            at_host.receiver.next().await,
+            Err(Error::Protocol(_))
+        ));
+        assert!(at_host.receiver.buffer.len() <= 6);
+    }
+}
