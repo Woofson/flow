@@ -13,6 +13,8 @@ pub mod gpu;
 mod guard;
 #[cfg(windows)]
 mod layout;
+#[cfg(windows)]
+pub mod private_files;
 pub mod settings;
 #[cfg(windows)]
 pub mod system;

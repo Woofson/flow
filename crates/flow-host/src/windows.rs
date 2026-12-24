@@ -1,13 +1,6 @@
 //! The commands on Windows.
 
-use std::{
-    error::Error,
-    fs::{self, File},
-    io,
-    path::{Path, PathBuf},
-    process::Command,
-    sync::mpsc::Receiver,
-};
+use std::{error::Error, io, process::Command, sync::mpsc::Receiver};
 
 use flow_core::{
     capture::Capture,
@@ -16,6 +9,7 @@ use flow_core::{
     live::{End, Live, Report, stream},
 };
 use flow_encode::nvidia::NvencEncoder;
+pub use flow_platform_windows::private_files::*;
 use flow_platform_windows::{
     capture::ScreenCapture,
     gpu::Gpu,
@@ -89,27 +83,6 @@ fn show(
         picture.finish()?;
     }
     Ok(end)
-}
-
-/// The usual place for settings. Windows lets only the user and administrators read it,
-/// and files in it inherit that.
-pub fn settings_folder() -> Option<PathBuf> {
-    let folder = PathBuf::from(std::env::var_os("APPDATA")?);
-    folder.is_absolute().then(|| folder.join("remote-flow"))
-}
-
-pub fn create_private_folder(path: &Path) -> io::Result<()> {
-    fs::create_dir_all(path)
-}
-
-/// Creates a file with the rights of its folder. Fails if it exists.
-pub fn create_private_file(path: &Path) -> io::Result<File> {
-    File::create_new(path)
-}
-
-/// Not checked yet: see `settings_folder` for why the usual place is safe.
-pub fn check_private(_: &Path) -> io::Result<()> {
-    Ok(())
 }
 
 fn guard_command() -> io::Result<Command> {

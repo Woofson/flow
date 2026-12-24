@@ -8,6 +8,7 @@ pub mod connection;
 pub mod display;
 pub mod encode;
 pub mod identity;
+pub mod key_file;
 pub mod latest;
 pub mod live;
 pub mod picture;

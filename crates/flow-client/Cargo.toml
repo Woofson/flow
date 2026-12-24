@@ -1,0 +1,25 @@
+[package]
+name = "flow-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap.workspace = true
+flow-core.workspace = true
+flow-proto.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ctrlc.workspace = true
+flow-decode.workspace = true
+flow-platform-linux.workspace = true
+tokio.workspace = true
+winit.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+flow-platform-windows.workspace = true
+
+[lints]
+workspace = true

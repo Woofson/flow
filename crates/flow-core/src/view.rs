@@ -6,7 +6,7 @@ use flow_proto::{
     assemble::Frame,
     control::{Capability, Message, Mode},
 };
-use tokio::time;
+use tokio::{sync::Notify, time};
 
 use crate::{
     clock::Clock,
@@ -30,8 +30,15 @@ pub enum Event {
 }
 
 /// Runs until the connection ends, and returns why. `event` must return quickly, because
-/// packets wait meanwhile.
-pub async fn view(session: Session, mode: Mode, now: Now, mut event: impl FnMut(Event)) -> Error {
+/// packets wait meanwhile. Notify `damaged` when a frame could not be used, such as after
+/// a decoding error, and the host is asked for a new keyframe.
+pub async fn view(
+    session: Session,
+    mode: Mode,
+    now: Now,
+    damaged: &Notify,
+    mut event: impl FnMut(Event),
+) -> Error {
     let Session {
         mut sender,
         mut receiver,
@@ -77,6 +84,12 @@ pub async fn view(session: Session, mode: Mode, now: Now, mut event: impl FnMut(
             },
             _ = ping.tick() => {
                 sender.send(&Message::Ping { sent: now().as_micros() as u64 }).await
+            }
+            () = damaged.notified() => {
+                if let Some((_, picture)) = &mut picture {
+                    picture.damaged();
+                }
+                Ok(())
             }
             () = time::sleep(wait.unwrap_or_default()), if wait.is_some() => Ok(()),
         };

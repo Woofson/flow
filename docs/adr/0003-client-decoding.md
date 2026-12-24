@@ -1,0 +1,88 @@
+# 0003: Decoding and drawing on the client
+
+**Status:** proposed
+**Date:** 2026-12-24
+
+## Question
+
+How does `flow-client` decode HEVC on the graphics chip and get the picture into a
+window, on NVIDIA, AMD and Intel, on Linux now and on Windows later? The spec allows
+4 ms for decoding and 8 ms for showing at 1080p and 120 Hz.
+
+## Tested
+
+Small throwaway programs, not kept in this repo, with FFmpeg 9.1. Every frame was handed
+over at its real time, 120 per second. The video was noisy, about 80 Mbit/s, 1920x1080.
+
+- **Griffon:** RTX 5090, NVIDIA driver 620.85.02, Hyprland 0.57.2
+- **Vulture (the Z13):** Radeon 680M, Mesa 26.3.2, Hyprland 0.57.2, balanced power mode
+
+**1. Decoding alone**, until the picture is ready on the chip (ms)
+
+| Machine | Method | Median | p95 | p99 |
+| --- | --- | --- | --- | --- |
+| Griffon | Vulkan Video | 2.7 | 3.9 | 4.4 |
+| Griffon | NVDEC through CUDA | 1.3 | 1.5 | 1.7 |
+| Griffon | Software, 8 threads | 9.0 | 11.4 | 13.4 |
+| Vulture | Vulkan Video | 3.1 | 4.4 | 5.2 |
+| Vulture | VAAPI | 3.0 | 3.5 | 3.9 |
+| Vulture | Software, 8 threads | 4.1 | 4.9 | 5.2 |
+
+Vulture's video came from another encoder, so its rows cannot be compared with
+Griffon's. At 5120x1440 and about 160 Mbit/s, Griffon had p95 7.8 ms with Vulkan and
+4.0 ms with CUDA.
+
+**2. Decoding and drawing into a window**, until the chip was done (ms, p95 of two runs)
+
+| Machine | Vulkan Video | The other method |
+| --- | --- | --- |
+| Griffon | 1.6 and 1.9 | CUDA: 2.3 and 2.5 |
+| Vulture | 6.8 and 8.8 | VAAPI: 4.6 and 4.6 |
+
+On Griffon, Vulkan is faster here than in the first test. A likely reason is that the
+card saves power when it only decodes. That was not checked.
+
+**3. Until the picture is on the screen**, as the desktop reports it, full screen at
+5120x1440 and 120 Hz
+
+- Griffon: median 9.8 to 13.3 ms, p95 12.9 to 17.7 ms.
+- Vulture: median 17.0 to 17.3 ms, p95 20.2 to 21.1 ms.
+- With Hyprland's `render:direct_scanout` on, about 90% of the pictures were shown
+  without a copy, but not sooner: medians of 14.8 to 17.1 ms and 16.6 to 17.8 ms.
+- Probably a picture waits for the next refresh and appears one refresh later, so that
+  single runs differ by luck. This is not proven.
+
+**4. HEVC 4:4:4 on Vulture:** neither Vulkan Video nor VAAPI offered it.
+
+Not tested: Intel, other AMD chips, 10-bit video, 4:4:4 on NVIDIA, Vulture in its fast
+power mode, and other desktops than Hyprland.
+
+## Options
+
+- **FFmpeg with Vulkan:** one library for every make and for Windows, with software
+  decoding included. Pictures stay on the chip.
+- **NVDEC directly:** only NVIDIA, and slower once the picture has to be drawn.
+- **VAAPI directly, without FFmpeg:** we would have to read the HEVC headers ourselves.
+- **GStreamer:** does the same job with a larger framework around it.
+- **A finished player such as mpv:** made for smooth playback, with too little control
+  over single frames.
+
+## Decision
+
+FFmpeg decodes and Vulkan draws. On NVIDIA, FFmpeg decodes with Vulkan Video. On other
+makes it decodes with VAAPI, and with Vulkan Video if there is no VAAPI. `--decoder`
+overrides this. Software decoding comes later, as a fallback that is logged.
+
+- The code is in its own crate, `flow-decode`, like `flow-encode` for hosts. It needs
+  unsafe code, and hosts should not need FFmpeg.
+- The connection to FFmpeg comes from `ffmpeg-sys-next`, which reads the headers of the
+  installed version. Building the client on Linux needs FFmpeg 9 and clang.
+- Decoding and drawing happen on one thread, and the newest picture replaces one that
+  still waits for the screen.
+- CAD on Vulture needs 4:2:0, or software decoding for 4:4:4.
+
+The present target of 8 ms is not met. Ideas for later: keep the host in step with the
+client's screen, variable refresh rate, and tearing as an option for games.
+
+We go back to this if FFmpeg cannot keep up at higher resolutions, or if Vulkan Video on
+AMD becomes as steady as VAAPI. Then one method would be enough.

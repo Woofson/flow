@@ -7,7 +7,10 @@ use std::{
     path::PathBuf,
 };
 
-use flow_core::identity::{Fingerprint, Identity};
+use flow_core::{
+    identity::{Fingerprint, Identity},
+    key_file::load_or_create,
+};
 
 use crate::system;
 
@@ -36,24 +39,7 @@ impl Keys {
     /// Reads the key, or makes one the first time.
     pub fn identity(&self) -> Result<Identity> {
         let path = self.folder.join("host.key");
-        let about = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-        match system::create_private_file(&path) {
-            Ok(mut file) => {
-                let (identity, secret) = Identity::generate()?;
-                if let Err(e) = file.write_all(&secret).and_then(|()| file.sync_all()) {
-                    // Half a key would only cause a confusing error the next time.
-                    let _ = fs::remove_file(&path);
-                    return Err(about(&e).into());
-                }
-                Ok(identity)
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                system::check_private(&path).map_err(|e| about(&e))?;
-                let secret = fs::read(&path).map_err(|e| about(&e))?;
-                Ok(Identity::from_secret(&secret).map_err(|e| about(&e))?)
-            }
-            Err(e) => Err(about(&e).into()),
-        }
+        load_or_create(&path, system::create_private_file, system::check_private)
     }
 
     pub fn clients(&self) -> Result<Vec<Client>> {

@@ -98,6 +98,14 @@ impl Picture {
         None
     }
 
+    /// A frame that `next_frame` returned could not be used after all, so the ones
+    /// after it cannot be decoded either. A keyframe is due, also if nothing moves.
+    pub fn damaged(&mut self) {
+        self.broken = true;
+        self.shown = None;
+        self.unusable += 1;
+    }
+
     /// Whether to ask the host for a keyframe now. Returns the number to send in
     /// `Recover`. Call this when `next_frame` has returned `None`.
     pub fn recover(&mut self, now: Duration) -> Option<u32> {
@@ -183,6 +191,24 @@ mod tests {
         std::iter::from_fn(|| picture.next_frame(now))
             .map(|f| f.info.number)
             .collect()
+    }
+
+    #[test]
+    fn a_damaged_frame_needs_a_keyframe_even_if_nothing_moves() {
+        let mut picture = Picture::new(1);
+        for number in 0..2 {
+            add(&mut picture, number, number == 0, ms(0));
+        }
+        assert_eq!(numbers(&mut picture, ms(1)), [0, 1]);
+        assert_eq!(picture.recover(ms(900)), None);
+        picture.damaged();
+        assert_eq!(picture.recover(ms(900)), Some(1));
+        assert_eq!(picture.recover(ms(901)), None);
+        add(&mut picture, 2, false, ms(902));
+        assert!(numbers(&mut picture, ms(902)).is_empty());
+        add(&mut picture, 3, true, ms(903));
+        assert_eq!(numbers(&mut picture, ms(903)), [3]);
+        assert_eq!((picture.recover(ms(2000)), picture.wake()), (None, None));
     }
 
     #[test]

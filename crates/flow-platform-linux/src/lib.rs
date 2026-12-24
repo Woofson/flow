@@ -5,6 +5,7 @@ pub mod capture;
 pub mod guard;
 pub mod headless;
 pub mod hyprland;
+pub mod private_files;
 pub mod test_picture;
 mod wayland;
 

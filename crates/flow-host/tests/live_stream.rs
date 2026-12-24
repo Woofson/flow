@@ -25,7 +25,7 @@ use flow_core::{
 };
 use flow_platform_linux::{hyprland::Hyprland, now};
 use flow_proto::control::{Capability, Mode};
-use tokio::{task::JoinHandle, time};
+use tokio::{sync::Notify, task::JoinHandle, time};
 
 mod desktop;
 #[path = "../../flow-core/tests/network/mod.rs"]
@@ -119,7 +119,7 @@ async fn client(host: &Running, identity: &Identity, lose_start: bool) -> Client
     let task = tokio::spawn({
         let (seen, down) = (seen.clone(), down.clone());
         async move {
-            view(session, MODE, now, |event| match event {
+            view(session, MODE, now, &Notify::new(), |event| match event {
                 Event::Started { codec, mode } => {
                     assert_eq!((codec, mode), (Capability::HEVC, MODE));
                     if lose_start {
@@ -229,7 +229,8 @@ async fn a_client_sees_the_desktop() {
         .status();
     assert!(approve.unwrap().success());
     let session = connect(host.address, host.key, &stranger, &offer).await;
-    let second = view(session.unwrap(), MODE, now, |_| {
+    let unused = Notify::new();
+    let second = view(session.unwrap(), MODE, now, &unused, |_| {
         panic!("no video for this one")
     });
     assert!(matches!(second.await, Error::Refused(why) if why.contains("another computer")));

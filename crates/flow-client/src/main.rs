@@ -1,0 +1,100 @@
+//! Remote Flow client: shows the screen of a host in a window.
+
+use std::{error::Error, net::SocketAddr, path::PathBuf, process::ExitCode};
+
+use clap::{Args, Parser, Subcommand};
+use flow_core::{
+    display::DisplayMode,
+    identity::{Fingerprint, Identity},
+    key_file::load_or_create,
+};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+mod show;
+#[cfg(windows)]
+mod windows;
+
+#[derive(Parser)]
+#[command(version, about = "Remote Flow client")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Show the key of this client. The host has to approve it once.
+    Key(KeyArgs),
+    /// Connect to a host and show its screen.
+    Connect(ConnectArgs),
+}
+
+#[derive(Args)]
+struct KeyArgs {
+    /// Folder with the key, instead of the usual one.
+    #[arg(long)]
+    settings: Option<PathBuf>,
+}
+
+#[derive(Args)]
+#[cfg_attr(windows, allow(dead_code, reason = "there is no Windows client yet"))]
+struct ConnectArgs {
+    /// Address and port of the host, such as 192.168.1.10:47600.
+    host: SocketAddr,
+    /// The key that `flow-host key` shows on the host.
+    #[arg(long)]
+    key: Fingerprint,
+    /// Size and refresh rate of the screen that the host makes, as WIDTHxHEIGHT@HZ.
+    #[arg(long, default_value = "1920x1080@60")]
+    mode: DisplayMode,
+    /// How to decode: vulkan or vaapi. Normally the best one for the graphics chip.
+    #[arg(long)]
+    decoder: Option<String>,
+    /// Stop after this many seconds.
+    #[arg(long)]
+    seconds: Option<u64>,
+    #[command(flatten)]
+    keys: KeyArgs,
+}
+
+fn main() -> ExitCode {
+    let result = match Cli::parse().command {
+        Command::Key(args) => identity(args).map(|own| println!("{}", own.fingerprint())),
+        Command::Connect(args) => connect(args),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            say(&format!("error: {e}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Reads this client's key, or makes one the first time.
+fn identity(args: KeyArgs) -> Result<Identity, Box<dyn Error>> {
+    let usual = || system::settings_folder().ok_or("there is no folder for settings");
+    let folder = args.settings.map_or_else(usual, Ok)?;
+    system::create_private_folder(&folder)?;
+    load_or_create(
+        &folder.join("client.key"),
+        system::create_private_file,
+        system::check_private,
+    )
+}
+
+/// Prints a line. Unlike `println!`, it does not panic when the terminal is gone.
+fn say(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "flow-client: {line}");
+}
+
+#[cfg(target_os = "linux")]
+use linux::{self as system, connect};
+#[cfg(windows)]
+use windows::{self as system, connect};
+
+#[cfg(not(any(target_os = "linux", windows)))]
+compile_error!("Remote Flow clients run on Linux and Windows only");

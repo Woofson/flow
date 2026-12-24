@@ -238,8 +238,9 @@ Every crate name starts with `flow-`, so `proto` is published in the workspace a
 | `platform-linux` | Capture, display, audio, input and USB for Linux |
 | `platform-windows` | The same traits for Windows |
 | `encode` | NVENC, VAAPI, AMF and QSV behind one trait |
+| `decode` | Decoding and drawing for the native client, with FFmpeg and Vulkan |
 | `host` | Host agent binary |
-| `client` | Native client binary: decoding, rendering, input capture |
+| `client` | Native client binary: connection, window, input capture |
 | `client-web` | Web client; `proto` compiled to WebAssembly plus TypeScript |
 | `usb-gateway` | Allowlist, USB/IP bridge, device recovery |
 | `bench` | Latency and packet-loss test tools |
@@ -248,7 +249,7 @@ Every crate name starts with `flow-`, so `proto` is published in the workspace a
 
 - Every commit builds for Linux and Windows.
 - `proto` has unit tests, saved sample packets and fuzz tests. An old sample that stops parsing fails the build.
-- Unsafe code lives only in the platform and encoder crates, with a comment explaining why it is sound.
+- Unsafe code lives only in the platform, encode and decode crates, with a comment explaining why it is sound.
 - QUIC, TLS, cryptography and Opus come from established libraries.
 
 ## How the work is done
@@ -294,7 +295,7 @@ Milestones 0, 1 and 2 carry the most technical risk, so they come first.
 
 - [ ] What is Remote built with, and how does it handle login today?
 - [ ] Which SpaceMouse model is it, and which CAD programs must it work in?
-- [ ] Can the Z13's graphics chip decode HEVC 4:4:4 in hardware? If not, CAD there falls back to software decoding or 4:2:0.
+- [x] Can the Z13's graphics chip decode HEVC 4:4:4 in hardware? No, tested 2026-12-24 with VAAPI and Vulkan Video. CAD there falls back to software decoding or 4:2:0.
 - [ ] Should the Z13 also be a host, or only a client?
 - [ ] Which machines can test Intel, and AMD on Windows? The Z13 runs only Linux.
 - [ ] Does Hawk stay on the Quadro P400, or should CAD move to a stronger GPU?

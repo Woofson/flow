@@ -7,9 +7,9 @@ ordinary remote desktops struggle with: **games**, which need speed, and **CAD**
 which needs sharp lines and a working SpaceMouse. It is written from scratch in Rust,
 with its own protocol.
 
-> **Early development: there is no streaming yet.** Today Flow can create a virtual
-> display, capture it and encode it to a video file, on Linux and on Windows. Sending
-> that video to another computer is the next step.
+> **Early development.** Today a Linux or Windows host can stream a virtual display, and
+> a first client for Linux shows it in a window. You can only watch: there is no mouse,
+> keyboard or sound yet. The client has only been tried on the same computer as the host.
 
 ## What it is going to do
 
@@ -37,11 +37,13 @@ goes directly between your two computers.
 | --- | --- |
 | Capture and encode on Linux | Done |
 | Capture and encode on Windows | Done |
-| Video to a native client | Next |
+| Sending live video from the host | Done |
+| Client for Linux | Started |
+| Client for Windows | Next |
 | Mouse, keyboard, sound, SpaceMouse, web client | Planned |
 | AMD and Intel graphics on the host | Planned |
 
-Both finished steps passed a 10-minute test with a moving test picture at 1920x1080,
+Capturing and encoding passed a 10-minute test with a moving test picture at 1920x1080,
 without a dropped frame:
 
 | Host | Frames per second | Typical time to encoded frame |
@@ -66,6 +68,18 @@ in a table next to it:
 
 ```sh
 flow-host capture --test-picture --mode 1920x1080@60 --seconds 30 --output test.h265
+```
+
+To see it live, start a client on Linux. It also needs FFmpeg 9 and clang to build. The
+host has to approve the key of each client once:
+
+```sh
+cargo build --release -p flow-client
+flow-client key                               # on the client
+flow-host approve CLIENT_KEY laptop           # on the host
+flow-host key                                 # on the host
+flow-host serve --listen 0.0.0.0:47600        # on the host
+flow-client connect HOST_ADDRESS:47600 --key HOST_KEY
 ```
 
 On Windows you also need

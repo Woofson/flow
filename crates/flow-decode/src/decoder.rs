@@ -1,0 +1,545 @@
+//! Decoding HEVC on the graphics chip with FFmpeg.
+
+use std::{
+    ffi::{CStr, CString},
+    fmt, ptr,
+    str::FromStr,
+};
+
+use ash::vk::{self, Handle};
+use ffmpeg_sys_next as ff;
+
+use crate::{
+    colour::Standard,
+    error::{Error, check},
+    player::Window,
+};
+
+const NVIDIA: u32 = 0x10de;
+
+/// How the graphics chip is asked to decode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    /// The same on every make. The fastest one on NVIDIA.
+    Vulkan,
+    /// The usual one on Linux for AMD and Intel.
+    Vaapi,
+}
+
+impl fmt::Display for Method {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Vulkan => "vulkan",
+            Self::Vaapi => "vaapi",
+        })
+    }
+}
+
+impl FromStr for Method {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "vulkan" => Ok(Self::Vulkan),
+            "vaapi" => Ok(Self::Vaapi),
+            _ => Err("expected vulkan or vaapi"),
+        }
+    }
+}
+
+/// A counted reference to something of FFmpeg's.
+struct Buffer(*mut ff::AVBufferRef);
+
+impl Buffer {
+    fn another(&self) -> Result<Self, Error> {
+        // SAFETY: `self.0` is a valid reference for as long as `self` lives.
+        let buffer = unsafe { ff::av_buffer_ref(self.0) };
+        if buffer.is_null() {
+            return Err(Error::Missing("out of memory"));
+        }
+        Ok(Self(buffer))
+    }
+
+    /// Gives the reference away.
+    fn into_raw(self) -> *mut ff::AVBufferRef {
+        let raw = self.0;
+        std::mem::forget(self);
+        raw
+    }
+}
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        // SAFETY: we own this reference, and nobody uses it after this.
+        unsafe { ff::av_buffer_unref(&mut self.0) };
+    }
+}
+
+/// The graphics chip, opened by FFmpeg and shared with the part that draws.
+pub struct Vulkan {
+    pub entry: ash::Entry,
+    pub instance: ash::Instance,
+    pub device: ash::Device,
+    pub chip: vk::PhysicalDevice,
+    pub family: u32,
+    pub queue: vk::Queue,
+    method: Method,
+    /// Only for VAAPI: the same chip, seen through that.
+    vaapi: Option<Buffer>,
+    buffer: Buffer,
+}
+
+impl Vulkan {
+    pub fn new(window: &dyn Window, method: Option<Method>) -> Result<Self, Error> {
+        match method {
+            Some(method) => Self::open(window, method),
+            None => {
+                let vulkan = Self::open(window, Method::Vulkan)?;
+                // SAFETY: the chip belongs to this instance.
+                let about = unsafe { vulkan.instance.get_physical_device_properties(vulkan.chip) };
+                if about.vendor_id == NVIDIA {
+                    return Ok(vulkan);
+                }
+                // Not every computer has VAAPI.
+                Ok(Self::open(window, Method::Vaapi).unwrap_or(vulkan))
+            }
+        }
+    }
+
+    fn open(window: &dyn Window, method: Method) -> Result<Self, Error> {
+        let display = window.display_handle();
+        let display = display.map_err(|_| Error::Missing("the window has no display"))?;
+        let extensions = ash_window::enumerate_required_extensions(display.as_raw());
+        let extensions = extensions.map_err(|e| Error::Vulkan("window system", e))?;
+        // SAFETY: these are names that ash keeps forever.
+        let names = extensions
+            .iter()
+            .map(|name| unsafe { CStr::from_ptr(*name) }.to_string_lossy())
+            .collect::<Vec<_>>();
+        let options = Options::new(&[
+            ("instance_extensions", &names.join("+")),
+            ("device_extensions", "VK_KHR_swapchain"),
+        ])?;
+
+        let kind = ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN;
+        let mut raw = ptr::null_mut();
+        let vaapi = match method {
+            Method::Vulkan => {
+                // SAFETY: `raw` is valid for writing, and FFmpeg only reads the options.
+                let code = unsafe {
+                    ff::av_hwdevice_ctx_create(&mut raw, kind, ptr::null(), options.0, 0)
+                };
+                check("opening Vulkan", code)?;
+                None
+            }
+            Method::Vaapi => {
+                let source = ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI;
+                let mut vaapi = ptr::null_mut();
+                // SAFETY: `vaapi` is valid for writing. The other arguments may be null.
+                let code = unsafe {
+                    ff::av_hwdevice_ctx_create(&mut vaapi, source, ptr::null(), ptr::null_mut(), 0)
+                };
+                check("opening VAAPI", code)?;
+                let vaapi = Buffer(vaapi);
+                // SAFETY: `raw` is valid for writing, and `vaapi` is an open device.
+                let code = unsafe {
+                    ff::av_hwdevice_ctx_create_derived_opts(&mut raw, kind, vaapi.0, options.0, 0)
+                };
+                check("opening Vulkan on the VAAPI chip", code)?;
+                Some(vaapi)
+            }
+        };
+        let buffer = Buffer(raw);
+        // SAFETY: a Vulkan device of FFmpeg's always has this content.
+        let context = unsafe {
+            let device = (*buffer.0).data.cast::<ff::AVHWDeviceContext>();
+            &*(*device).hwctx.cast::<ff::AVVulkanDeviceContext>()
+        };
+
+        // SAFETY: the Vulkan library stays loaded as long as `entry` lives, which
+        // `Vulkan` and `Screen` keep.
+        let entry = unsafe { ash::Entry::load() };
+        let entry = entry.map_err(|_| Error::Missing("Vulkan is not installed"))?;
+        let instance = vk::Instance::from_raw(context.inst as u64);
+        // SAFETY: FFmpeg made this instance and device with the same library, and they
+        // live as long as `buffer`.
+        let (instance, device) = unsafe {
+            let instance = ash::Instance::load(entry.static_fn(), instance);
+            let device = vk::Device::from_raw(context.act_dev as u64);
+            let device = ash::Device::load(instance.fp_v1_0(), device);
+            (instance, device)
+        };
+        let families = context.qf.iter().take(context.nb_qf as usize);
+        let family = families
+            .filter(|family| family.idx >= 0)
+            .find(|family| {
+                vk::QueueFlags::from_raw(family.flags).contains(vk::QueueFlags::GRAPHICS)
+            })
+            .ok_or(Error::Missing("the graphics chip cannot draw"))?;
+        let family = family.idx as u32;
+        let which = vk::DeviceQueueInfo2::default()
+            .flags(vk::DeviceQueueCreateFlags::from_raw(context.queue_flags))
+            .queue_family_index(family);
+        // SAFETY: FFmpeg made at least one queue of this family with these flags. It only
+        // uses it on the thread that decodes, which is also the one that draws.
+        let queue = unsafe { device.get_device_queue2(&which) };
+        Ok(Self {
+            chip: vk::PhysicalDevice::from_raw(context.phys_dev as u64),
+            entry,
+            instance,
+            device,
+            family,
+            queue,
+            method,
+            vaapi,
+            buffer,
+        })
+    }
+
+    /// Another handle to the same open chip.
+    pub fn another(&self) -> Result<Self, Error> {
+        Ok(Self {
+            entry: self.entry.clone(),
+            instance: self.instance.clone(),
+            device: self.device.clone(),
+            chip: self.chip,
+            family: self.family,
+            queue: self.queue,
+            method: self.method,
+            vaapi: None,
+            buffer: self.buffer.another()?,
+        })
+    }
+}
+
+/// Settings for FFmpeg, as pairs of text.
+struct Options(*mut ff::AVDictionary);
+
+impl Options {
+    fn new(pairs: &[(&str, &str)]) -> Result<Self, Error> {
+        let mut options = Self(ptr::null_mut());
+        for (name, value) in pairs {
+            let text = |s: &str| CString::new(s).map_err(|_| Error::Missing("a valid name"));
+            let (name, value) = (text(name)?, text(value)?);
+            // SAFETY: both texts end with a zero, and FFmpeg copies them.
+            let code = unsafe { ff::av_dict_set(&mut options.0, name.as_ptr(), value.as_ptr(), 0) };
+            check("settings", code)?;
+        }
+        Ok(options)
+    }
+}
+
+impl Drop for Options {
+    fn drop(&mut self) {
+        // SAFETY: we own the dictionary.
+        unsafe { ff::av_dict_free(&mut self.0) };
+    }
+}
+
+/// One of FFmpeg's frames.
+struct Frame(*mut ff::AVFrame);
+
+impl Frame {
+    fn new() -> Result<Self, Error> {
+        // SAFETY: always allowed. The result is checked.
+        let frame = unsafe { ff::av_frame_alloc() };
+        if frame.is_null() {
+            return Err(Error::Missing("out of memory"));
+        }
+        Ok(Self(frame))
+    }
+
+    fn get(&self) -> &ff::AVFrame {
+        // SAFETY: valid as long as `self` lives.
+        unsafe { &*self.0 }
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        // SAFETY: we own the frame.
+        unsafe { ff::av_frame_free(&mut self.0) };
+    }
+}
+
+/// A decoded picture on the graphics chip.
+pub struct Picture {
+    frame: Frame,
+    size: (u32, u32),
+    stored: (u32, u32),
+    standard: Standard,
+    full_range: bool,
+}
+
+/// One plane of a picture, for drawing.
+pub struct Plane {
+    pub image: vk::Image,
+    pub aspect: vk::ImageAspectFlags,
+}
+
+/// What has to be waited for before an image may be read, and told afterwards.
+pub struct Turn {
+    pub image: vk::Image,
+    pub layout: vk::ImageLayout,
+    pub family: u32,
+    pub semaphore: vk::Semaphore,
+    pub value: u64,
+}
+
+impl Picture {
+    /// Width and height in pixels.
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// The size in memory, which can be larger.
+    pub(crate) fn stored(&self) -> (u32, u32) {
+        self.stored
+    }
+
+    pub(crate) fn colours(&self) -> (Standard, bool) {
+        (self.standard, self.full_range)
+    }
+
+    fn vulkan(&self) -> *mut ff::AVVkFrame {
+        self.frame.get().data[0].cast()
+    }
+
+    /// Brightness and colour. They are parts of one image or two images.
+    pub(crate) fn planes(&self) -> [Plane; 2] {
+        // SAFETY: `Decoder` only makes pictures with a Vulkan frame.
+        let images = unsafe { (*self.vulkan()).img };
+        let (first, second) = (
+            vk::Image::from_raw(images[0]),
+            vk::Image::from_raw(images[1]),
+        );
+        if second == vk::Image::null() {
+            [vk::ImageAspectFlags::PLANE_0, vk::ImageAspectFlags::PLANE_1].map(|aspect| Plane {
+                image: first,
+                aspect,
+            })
+        } else {
+            [first, second].map(|image| Plane {
+                image,
+                aspect: vk::ImageAspectFlags::COLOR,
+            })
+        }
+    }
+
+    pub(crate) fn turns(&self) -> Vec<Turn> {
+        // SAFETY: as in `planes`. Nothing else changes the frame meanwhile, because
+        // decoding and drawing happen on one thread.
+        let frame = unsafe { &*self.vulkan() };
+        (0..frame.img.len())
+            .take_while(|i| frame.img[*i] != 0)
+            .map(|i| Turn {
+                image: vk::Image::from_raw(frame.img[i]),
+                layout: vk::ImageLayout::from_raw(frame.layout[i]),
+                family: frame.queue_family[i],
+                semaphore: vk::Semaphore::from_raw(frame.sem[i]),
+                value: frame.sem_value[i],
+            })
+            .collect()
+    }
+
+    /// Notes for FFmpeg that work was submitted which adds 1 to every semaphore, and
+    /// leaves the images like this.
+    pub(crate) fn drawn(&self, layout: vk::ImageLayout, family: u32) {
+        // SAFETY: as in `turns`, and FFmpeg asks users of a frame to update these.
+        let frame = unsafe { &mut *self.vulkan() };
+        for i in (0..frame.img.len()).take_while(|i| frame.img[*i] != 0) {
+            frame.layout[i] = layout.as_raw() as _;
+            frame.sem_value[i] += 1;
+            if frame.queue_family[i] != vk::QUEUE_FAMILY_IGNORED {
+                frame.queue_family[i] = family;
+            }
+        }
+    }
+}
+
+pub struct Decoder {
+    context: *mut ff::AVCodecContext,
+    packet: *mut ff::AVPacket,
+    /// Only for VAAPI: how its frames appear in Vulkan, and for which of its pools.
+    seen: Option<(Buffer, *mut u8)>,
+    vulkan: Vulkan,
+}
+
+impl Decoder {
+    pub fn new(vulkan: Vulkan) -> Result<Self, Error> {
+        // SAFETY: the calls get valid pointers, and all results are checked. `Drop` frees
+        // what there is if a later step fails.
+        unsafe {
+            let codec = ff::avcodec_find_decoder(ff::AVCodecID::AV_CODEC_ID_HEVC);
+            if codec.is_null() {
+                return Err(Error::Missing("this FFmpeg cannot decode HEVC"));
+            }
+            let decoder = Self {
+                context: ff::avcodec_alloc_context3(codec),
+                packet: ff::av_packet_alloc(),
+                seen: None,
+                vulkan,
+            };
+            if decoder.context.is_null() || decoder.packet.is_null() {
+                return Err(Error::Missing("out of memory"));
+            }
+            let context = &mut *decoder.context;
+            context.flags |= ff::AV_CODEC_FLAG_LOW_DELAY as i32;
+            // More threads would each hold back a frame.
+            context.thread_count = 1;
+            // The one that is on the screen, besides those that the decoder needs.
+            context.extra_hw_frames = 2;
+            let (device, choose) = match &decoder.vulkan.vaapi {
+                Some(vaapi) => (vaapi, choose_vaapi as unsafe extern "C" fn(_, _) -> _),
+                None => (&decoder.vulkan.buffer, choose_vulkan as _),
+            };
+            context.hw_device_ctx = device.another()?.into_raw();
+            context.get_format = Some(choose);
+            let code = ff::avcodec_open2(decoder.context, codec, ptr::null_mut());
+            check("opening the decoder", code)?;
+            Ok(decoder)
+        }
+    }
+
+    pub fn method(&self) -> Method {
+        self.vulkan.method
+    }
+
+    pub fn decode(&mut self, data: &[u8]) -> Result<Option<Picture>, Error> {
+        let size = i32::try_from(data.len()).map_err(|_| Error::Missing("a smaller frame"))?;
+        let decoded = Frame::new()?;
+        // SAFETY: `av_new_packet` makes room for `size` bytes, which are copied from a
+        // slice of that size. The context and the packet live as long as `self`.
+        let code = unsafe {
+            check("a packet", ff::av_new_packet(self.packet, size))?;
+            ptr::copy_nonoverlapping(data.as_ptr(), (*self.packet).data, data.len());
+            let code = ff::avcodec_send_packet(self.context, self.packet);
+            ff::av_packet_unref(self.packet);
+            check("decoding", code)?;
+            ff::avcodec_receive_frame(self.context, decoded.0)
+        };
+        if code == ff::AVERROR(ff::EAGAIN) {
+            return Ok(None);
+        }
+        check("decoding", code)?;
+
+        let about = decoded.get();
+        let size = (about.width.max(0) as u32, about.height.max(0) as u32);
+        let standard = match about.colorspace {
+            ff::AVColorSpace::AVCOL_SPC_SMPTE170M | ff::AVColorSpace::AVCOL_SPC_BT470BG => {
+                Standard::Bt601
+            }
+            ff::AVColorSpace::AVCOL_SPC_BT2020_NCL => Standard::Bt2020,
+            _ => Standard::Bt709,
+        };
+        let full_range = about.color_range == ff::AVColorRange::AVCOL_RANGE_JPEG;
+        let frame = match self.method() {
+            Method::Vulkan => decoded,
+            Method::Vaapi => self.share(&decoded)?,
+        };
+        let about = frame.get();
+        if about.format != ff::AVPixelFormat::AV_PIX_FMT_VULKAN as i32
+            || about.data[0].is_null()
+            || about.hw_frames_ctx.is_null()
+        {
+            return Err(Error::Missing("the decoder did not use the graphics chip"));
+        }
+        // SAFETY: frames on a chip always belong to a pool with this content.
+        let pool = unsafe { &*(*about.hw_frames_ctx).data.cast::<ff::AVHWFramesContext>() };
+        // Others have more planes or bits, and would be drawn wrong.
+        if pool.sw_format != ff::AVPixelFormat::AV_PIX_FMT_NV12 {
+            return Err(Error::Missing("only 8-bit 4:2:0 video can be shown so far"));
+        }
+        Ok(Some(Picture {
+            stored: (pool.width.max(1) as u32, pool.height.max(1) as u32),
+            frame,
+            size,
+            standard,
+            full_range,
+        }))
+    }
+
+    /// Makes a VAAPI frame visible in Vulkan. The picture itself is not copied.
+    fn share(&mut self, decoded: &Frame) -> Result<Frame, Error> {
+        let source = decoded.get().hw_frames_ctx;
+        if source.is_null() {
+            return Err(Error::Missing("the decoder did not use the graphics chip"));
+        }
+        let format = ff::AVPixelFormat::AV_PIX_FMT_VULKAN;
+        let read = ff::AV_HWFRAME_MAP_READ as i32;
+        // SAFETY: `source` is not null, and everything else belongs to `self` or was just
+        // made. The pool is only made again when the decoder has a new one of its own,
+        // such as after a change of size. `seen` holds a reference to the old one until
+        // then, so that a new one cannot have the same address.
+        unsafe {
+            let pool = (*source).data;
+            if self.seen.as_ref().is_none_or(|(_, of)| *of != pool) {
+                let mut raw = ptr::null_mut();
+                let code = ff::av_hwframe_ctx_create_derived(
+                    &mut raw,
+                    format,
+                    self.vulkan.buffer.0,
+                    source,
+                    read,
+                );
+                check("sharing frames with Vulkan", code)?;
+                self.seen = Some((Buffer(raw), pool));
+            }
+            let frame = Frame::new()?;
+            if let Some((frames, _)) = &self.seen {
+                (*frame.0).format = format as i32;
+                (*frame.0).hw_frames_ctx = frames.another()?.into_raw();
+            }
+            let code = ff::av_hwframe_map(frame.0, decoded.0, read);
+            check("sharing a frame with Vulkan", code)?;
+            Ok(frame)
+        }
+    }
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        // SAFETY: we own both, and null is allowed.
+        unsafe {
+            ff::av_packet_free(&mut self.packet);
+            ff::avcodec_free_context(&mut self.context);
+        }
+    }
+}
+
+unsafe extern "C" fn choose_vulkan(
+    _: *mut ff::AVCodecContext,
+    offered: *const ff::AVPixelFormat,
+) -> ff::AVPixelFormat {
+    // SAFETY: FFmpeg calls this with a list that ends with `AV_PIX_FMT_NONE`.
+    unsafe { choose(offered, ff::AVPixelFormat::AV_PIX_FMT_VULKAN) }
+}
+
+unsafe extern "C" fn choose_vaapi(
+    _: *mut ff::AVCodecContext,
+    offered: *const ff::AVPixelFormat,
+) -> ff::AVPixelFormat {
+    // SAFETY: as in `choose_vulkan`.
+    unsafe { choose(offered, ff::AVPixelFormat::AV_PIX_FMT_VAAPI) }
+}
+
+/// Decoding fails if the chip cannot do it, instead of using the processor silently.
+///
+/// # Safety
+///
+/// `offered` must be a list that ends with `AV_PIX_FMT_NONE`.
+unsafe fn choose(
+    mut offered: *const ff::AVPixelFormat,
+    wanted: ff::AVPixelFormat,
+) -> ff::AVPixelFormat {
+    // SAFETY: the caller promises that the list has an end.
+    unsafe {
+        while *offered != ff::AVPixelFormat::AV_PIX_FMT_NONE {
+            if *offered == wanted {
+                return wanted;
+            }
+            offered = offered.add(1);
+        }
+    }
+    ff::AVPixelFormat::AV_PIX_FMT_NONE
+}

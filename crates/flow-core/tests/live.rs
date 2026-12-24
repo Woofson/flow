@@ -20,7 +20,7 @@ use flow_core::{
     view::{Event, view},
 };
 use flow_proto::control::{Capability, Mode};
-use tokio::{task, time};
+use tokio::{sync::Notify, task, time};
 
 mod network;
 
@@ -183,7 +183,7 @@ async fn run<F: Future<Output = ()>>(
     let client = tokio::spawn({
         let seen = seen.clone();
         async move {
-            view(at_client.unwrap(), MODE, now, |event| {
+            view(at_client.unwrap(), MODE, now, &Notify::new(), |event| {
                 seen.lock().unwrap().event(event);
             })
             .await
@@ -260,7 +260,7 @@ async fn a_client_always_learns_why_it_is_turned_away() {
             connect(address, host_id.fingerprint(), &client_id, &offer)
         );
         let refusal = tokio::spawn(async move { at_host.unwrap().refuse("in use").await });
-        let reason = view(at_client.unwrap(), MODE, now, |_| {}).await;
+        let reason = view(at_client.unwrap(), MODE, now, &Notify::new(), |_| {}).await;
         assert!(
             matches!(&reason, Error::Refused(why) if why == "in use"),
             "round {round}: {reason}"

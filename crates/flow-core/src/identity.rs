@@ -71,7 +71,7 @@ impl FromStr for Fingerprint {
         }
         let digit = |c: u8| char::from(c).to_digit(16).ok_or(InvalidKey);
         let mut key = [0; 32];
-        for (byte, pair) in key.iter_mut().zip(text.chunks_exact(2)) {
+        for (byte, pair) in key.iter_mut().zip(text.as_chunks::<2>().0) {
             *byte = (digit(pair[0])? * 16 + digit(pair[1])?) as u8;
         }
         Ok(Self(key))
