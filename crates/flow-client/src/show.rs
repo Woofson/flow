@@ -400,7 +400,7 @@ fn in_turn(
                 board.say(Tone::Warning, text, now());
             }
             match decoded {
-                Ok(Some(picture)) => {
+                Ok(picture) => {
                     broken = false;
                     let times = Way {
                         arrived: frame.at,
@@ -412,7 +412,6 @@ fn in_turn(
                         stage.replaced();
                     }
                 }
-                Ok(None) => {}
                 Err(e) => {
                     // Said once for each time that it goes wrong, not for every frame.
                     if !broken {
@@ -513,7 +512,7 @@ fn feed(
         pace.taken();
         report.came(&frame);
         match fed {
-            Ok(Some(fed)) => {
+            Ok(fed) => {
                 broken = false;
                 let times = Way {
                     arrived: frame.at,
@@ -525,7 +524,6 @@ fn feed(
                     break;
                 }
             }
-            Ok(None) => {}
             Err(e) => {
                 if !broken {
                     say(&format!("a frame could not be decoded: {e}"));

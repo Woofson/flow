@@ -429,7 +429,7 @@ unsafe impl Send for Feeder {}
 
 impl Feeder {
     /// Takes one whole frame, under the same rules as `Player::decode`.
-    pub fn feed(&mut self, frame: &[u8]) -> Result<Option<Fed>, Error> {
+    pub fn feed(&mut self, frame: &[u8]) -> Result<Fed, Error> {
         self.0.feed(frame)
     }
 
@@ -528,13 +528,13 @@ impl Decoder {
         Self::with_spare(vulkan, SPARE_AHEAD).map(|decoder| Some(Feeder(decoder)))
     }
 
-    pub fn decode(&mut self, data: &[u8]) -> Result<Option<Picture>, Error> {
+    pub fn decode(&mut self, data: &[u8]) -> Result<Picture, Error> {
         let fed = self.feed(data)?;
-        fed.map(|fed| self.finish(fed)).transpose()
+        self.finish(fed)
     }
 
     /// Starts to decode. The graphics chip may go on after this has returned.
-    fn feed(&mut self, data: &[u8]) -> Result<Option<Fed>, Error> {
+    fn feed(&mut self, data: &[u8]) -> Result<Fed, Error> {
         let size = i32::try_from(data.len()).map_err(|_| Error::Missing("a smaller frame"))?;
         let decoded = Frame::new()?;
         // SAFETY: `av_new_packet` makes room for `size` bytes, which are copied from a
@@ -547,11 +547,13 @@ impl Decoder {
             check("decoding", code)?;
             ff::avcodec_receive_frame(self.context, decoded.0)
         };
+        // Hosts send every frame so that it can be shown at once. Without a picture,
+        // something is wrong with it, and it could stay like that until a keyframe.
         if code == ff::AVERROR(ff::EAGAIN) {
-            return Ok(None);
+            return Err(Error::Missing("there is no picture in it"));
         }
         check("decoding", code)?;
-        Ok(Some(Fed(decoded)))
+        Ok(Fed(decoded))
     }
 
     /// Makes a picture that can be drawn. With VAAPI, this waits for the graphics chip.
