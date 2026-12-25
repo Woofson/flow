@@ -12,16 +12,15 @@ use std::{
 };
 
 use flow_core::{stats::Times, view::Wishes};
-use flow_decode::{Artist, Fed, Feeder, Method, Notice, Picture, Player, Scene, Tone};
-use flow_platform_linux::now;
+use flow_decode::{Artist, Fed, Feeder, Method, Notice, Pane, Picture, Player, Scene, Tone};
 use tokio::sync::oneshot;
-use winit::window::Window;
 
 use crate::{
     board::Board,
     load::{Load, Step},
     meter::{Meter, Shown},
     say,
+    system::now,
 };
 
 /// How often to look for a new size of the window or new messages while no video comes.
@@ -134,7 +133,7 @@ pub struct Shared<'a> {
 
 /// Runs until no more frames can come. Says on `ready` when it can take the first one.
 pub fn show(
-    window: Arc<Window>,
+    pane: Pane,
     method: Option<Method>,
     ready: oneshot::Sender<()>,
     frames: Receiver<Arrived>,
@@ -147,7 +146,7 @@ pub fn show(
         threads.spawn(move || paint(artist, &stopped, shared, scene));
         // Dropped at the end, also after an error, which stops the other thread.
         let _going = going;
-        play(window, method, ready, frames, shared, scene)
+        play(pane, method, ready, frames, shared, scene)
     })
 }
 
@@ -185,7 +184,7 @@ fn paint(mut artist: Artist, stopped: &Receiver<()>, shared: &Shared, scene: &Mu
 }
 
 fn play(
-    window: Arc<Window>,
+    pane: Pane,
     method: Option<Method>,
     ready: oneshot::Sender<()>,
     frames: Receiver<Arrived>,
@@ -193,7 +192,7 @@ fn play(
     scene: &Mutex<Arc<Scene>>,
 ) -> Result<(), Box<dyn Error>> {
     let at = shared.size.get();
-    let player = Player::new(window, at, method)?;
+    let player = Player::new(pane, at, method)?;
     say(&format!(
         "decoding on {} with {}",
         player.chip(),

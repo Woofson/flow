@@ -71,8 +71,8 @@ in a table next to it:
 flow-host capture --test-picture --mode 1920x1080@60 --seconds 30 --output test.h265
 ```
 
-To see it live, start a client on Linux. It also needs FFmpeg 9 and clang to build. The
-host has to approve the key of each client once:
+To see it live, start a client on Linux or Windows. It also needs FFmpeg 9 and clang to
+build. The host has to approve the key of each client once:
 
 ```sh
 cargo build --release -p flow-client
@@ -92,6 +92,9 @@ On Windows you also need
 [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver),
 installed but disabled, with the NVIDIA card chosen in its settings. Run `flow-host` as
 administrator. Your own screens go dark while it records and come back afterwards.
+
+Programs for Windows are built on Linux, with MinGW-w64. `scripts/windows.sh` says what the
+client needs for that, and which files of FFmpeg have to be next to `flow-client.exe`.
 
 ## Safety
 

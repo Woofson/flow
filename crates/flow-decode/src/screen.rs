@@ -9,7 +9,7 @@ use crate::{
     decoder::{Picture, Vulkan},
     error::{Context, Error},
     look::{self, LAYERS, Place, Scene},
-    player::Window,
+    player::Pane,
     upload::Upload,
 };
 
@@ -66,7 +66,7 @@ pub struct Screen {
     chip: String,
     // Used last, in this order, when everything above is gone.
     vulkan: Vulkan,
-    _window: Arc<dyn Window>,
+    pane: Pane,
 }
 
 /// Something on top of the picture.
@@ -88,7 +88,7 @@ struct Target {
 }
 
 impl Screen {
-    pub fn new(vulkan: &Vulkan, window: Arc<dyn Window>, size: (u32, u32)) -> Result<Self, Error> {
+    pub fn new(vulkan: &Vulkan, pane: Pane, size: (u32, u32)) -> Result<Self, Error> {
         let vulkan = vulkan.another()?;
         let surfaces = khr::surface::Instance::new(&vulkan.entry, &vulkan.instance);
         let swapchains = khr::swapchain::Device::new(&vulkan.instance, &vulkan.device);
@@ -125,7 +125,7 @@ impl Screen {
             stale: true,
             chip: chip.map_or_else(|_| "unknown".into(), |name| name.into_owned()),
             vulkan,
-            _window: window,
+            pane,
         };
         // If one of these fails, `Drop` removes what there is.
         screen.make_surface()?;
@@ -144,16 +144,14 @@ impl Screen {
     }
 
     fn make_surface(&mut self) -> Result<(), Error> {
-        let missing = |_| Error::Missing("the window is gone");
-        let display = self._window.display_handle().map_err(missing)?.as_raw();
-        let window = self._window.window_handle().map_err(missing)?.as_raw();
+        let (display, window) = (self.pane.display, self.pane.window);
         let Vulkan {
             entry,
             instance,
             chip,
             ..
         } = &self.vulkan;
-        // SAFETY: `_window` keeps the window and its display alive until the surface is
+        // SAFETY: `pane` keeps the window and its display alive until the surface is
         // destroyed, and `chip` belongs to this instance.
         unsafe {
             self.surface = ash_window::create_surface(entry, instance, display, window, None)
@@ -402,10 +400,15 @@ impl Screen {
                 .get_physical_device_surface_present_modes(self.vulkan.chip, self.surface)
                 .context("the window")?;
             // With this one, a newer picture replaces one that still waits for the
-            // screen. The other one, which always exists, would let them queue up.
+            // screen. The last one, which always exists, would let them queue up.
             let newest = vk::PresentModeKHR::MAILBOX;
+            // AMD's driver for Windows does not have that. This one does not wait either,
+            // but in full screen a picture may change halfway down.
+            let at_once = vk::PresentModeKHR::IMMEDIATE;
             let mode = if modes.contains(&newest) {
                 newest
+            } else if cfg!(windows) && modes.contains(&at_once) {
+                at_once
             } else {
                 vk::PresentModeKHR::FIFO
             };

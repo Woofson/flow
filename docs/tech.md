@@ -19,12 +19,12 @@ goes through these steps:
 | 4. Encode | Make it small enough for the network | NVENC, as HEVC | NVENC, as HEVC |
 | 5. Send | Cut it into packets, encrypt, protect against loss | QUIC, Reed-Solomon | The same |
 
-| Step | What happens | Client with NVIDIA | Client with AMD (the Z13) |
+| Step | What happens | Client with NVIDIA, or with Windows | Linux client with AMD (the Z13) |
 | --- | --- | --- | --- |
 | 6. Decode | Turn it back into a full picture | FFmpeg with Vulkan Video | FFmpeg with VAAPI |
 | 7. Draw | Put it in the window | Vulkan | Vulkan |
 
-The client runs on Linux so far. The Windows client is planned.
+The client runs on Linux and Windows.
 
 **Why the picture must stay on the graphics card:** one 1080p picture is about 8 MB. At
 120 per second that is about 1 GB every second. Moving that through the computer's
@@ -85,7 +85,7 @@ clients do not use it.
 
 The usual way on Linux to reach the video parts of AMD and Intel graphics.
 
-In Flow: **in use** for decoding on AMD clients. In our tests it was steadier there than
+In Flow: **in use** for decoding on Linux clients with AMD. In our tests it was steadier there than
 Vulkan Video. Intel should work the same way, but is not tested. **Planned** for encoding
 on AMD and Intel hosts with Linux.
 
@@ -118,7 +118,8 @@ says so when that happens.
 **Vulkan Video** is its addition for video.
 
 In Flow: both are **in use** in the client. Vulkan draws the picture on every make of
-card. Vulkan Video decodes on NVIDIA, and is the reserve if a computer has no VAAPI.
+card. Vulkan Video decodes on NVIDIA and on Windows, and is the reserve on Linux if a
+computer has no VAAPI.
 
 ### OpenGL and EGL
 
@@ -264,11 +265,11 @@ All of this is **planned** (milestone 8).
 
 ## Which method on which make
 
-| Make | Encoding on the host | Decoding on a Linux client |
-| --- | --- | --- |
-| **NVIDIA** | NVENC, in use | Vulkan Video, in use |
-| **AMD** | VAAPI on Linux and AMF on Windows, planned | VAAPI, in use |
-| **Intel** | VAAPI on Linux and QSV on Windows, planned | VAAPI, built but not tested |
+| Make | Encoding on the host | Decoding on a Linux client | Decoding on a Windows client |
+| --- | --- | --- | --- |
+| **NVIDIA** | NVENC, in use | Vulkan Video, in use | Vulkan Video, in use |
+| **AMD** | VAAPI on Linux and AMF on Windows, planned | VAAPI, in use | Vulkan Video, in use |
+| **Intel** | VAAPI on Linux and QSV on Windows, planned | VAAPI, built but not tested | Vulkan Video, not tested |
 
 The measurements behind these choices are in [adr/](adr/): capture on
 [Linux](adr/0001-linux-capture-path.md) and [Windows](adr/0002-windows-capture-path.md),

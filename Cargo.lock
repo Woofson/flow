@@ -657,6 +657,7 @@ dependencies = [
  "ctrlc",
  "flow-core",
  "flow-decode",
+ "flow-encode",
  "flow-platform-linux",
  "flow-platform-windows",
  "flow-proto",

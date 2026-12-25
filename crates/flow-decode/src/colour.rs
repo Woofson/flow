@@ -1,5 +1,4 @@
 //! Turning the brightness and colour differences of video back into red, green and blue.
-#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 /// The standard that the video was made with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

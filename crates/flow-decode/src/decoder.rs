@@ -14,7 +14,7 @@ use ffmpeg_sys_next as ff;
 use crate::{
     colour::Standard,
     error::{Error, check},
-    player::Window,
+    player::Pane,
 };
 
 const NVIDIA: u32 = 0x10de;
@@ -34,7 +34,7 @@ const SPARE_AHEAD: i32 = SPARE + 4;
 pub enum Method {
     /// The same on every make. The fastest one on NVIDIA.
     Vulkan,
-    /// The usual one on Linux for AMD and Intel.
+    /// The usual one on Linux for AMD and Intel. Not for Windows.
     Vaapi,
     /// On the processor. Slower, but works for everything that FFmpeg knows.
     Software,
@@ -106,26 +106,24 @@ pub struct Vulkan {
 }
 
 impl Vulkan {
-    pub fn new(window: &dyn Window, method: Option<Method>) -> Result<Self, Error> {
+    pub fn new(pane: &Pane, method: Option<Method>) -> Result<Self, Error> {
         match method {
-            Some(method) => Self::open(window, method),
+            Some(method) => Self::open(pane, method),
             None => {
-                let vulkan = Self::open(window, Method::Vulkan)?;
+                let vulkan = Self::open(pane, Method::Vulkan)?;
                 // SAFETY: the chip belongs to this instance.
                 let about = unsafe { vulkan.instance.get_physical_device_properties(vulkan.chip) };
-                if about.vendor_id == NVIDIA {
+                if about.vendor_id == NVIDIA || cfg!(windows) {
                     return Ok(vulkan);
                 }
                 // Not every computer has VAAPI.
-                Ok(Self::open(window, Method::Vaapi).unwrap_or(vulkan))
+                Ok(Self::open(pane, Method::Vaapi).unwrap_or(vulkan))
             }
         }
     }
 
-    fn open(window: &dyn Window, method: Method) -> Result<Self, Error> {
-        let display = window.display_handle();
-        let display = display.map_err(|_| Error::Missing("the window has no display"))?;
-        let extensions = ash_window::enumerate_required_extensions(display.as_raw());
+    fn open(pane: &Pane, method: Method) -> Result<Self, Error> {
+        let extensions = ash_window::enumerate_required_extensions(pane.display);
         let extensions = extensions.map_err(|e| Error::Vulkan("window system", e))?;
         // SAFETY: these are names that ash keeps forever.
         let names = extensions

@@ -1,11 +1,17 @@
-//! Windows: only the key so far.
+//! What only Windows clients need.
 
-use std::error::Error;
+use flow_encode::nvidia::{Error, keep_awake};
+pub use flow_platform_windows::{private_files::*, system::now};
 
-pub use flow_platform_windows::private_files::*;
+use crate::say;
 
-use crate::ConnectArgs;
-
-pub fn connect(_: ConnectArgs) -> Result<(), Box<dyn Error>> {
-    Err("the client cannot show video on Windows yet".into())
+/// Has to be called before the first use of the graphics chip. Without this, video still
+/// works, but NVIDIA cards may take longer for every picture.
+pub fn prepare() {
+    match keep_awake() {
+        Ok(true) => say("told the NVIDIA driver not to save power while video is shown"),
+        // Without the driver, there is no NVIDIA card.
+        Ok(false) | Err(Error::Missing(_)) => {}
+        Err(e) => say(&format!("the graphics card may save power: {e}")),
+    }
 }

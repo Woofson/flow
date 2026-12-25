@@ -8,17 +8,18 @@ publish.workspace = true
 
 [dependencies]
 clap.workspace = true
-flow-core.workspace = true
-flow-proto.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
 ctrlc.workspace = true
+flow-core.workspace = true
 flow-decode.workspace = true
-flow-platform-linux.workspace = true
+flow-proto.workspace = true
 tokio.workspace = true
 winit.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+flow-platform-linux.workspace = true
+
 [target.'cfg(windows)'.dependencies]
+flow-encode.workspace = true
 flow-platform-windows.workspace = true
 
 [lints]

@@ -9,18 +9,23 @@ use flow_core::{
     key_file::load_or_create,
 };
 
-#[cfg(target_os = "linux")]
 mod board;
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "linux")]
 mod load;
-#[cfg(target_os = "linux")]
 mod meter;
-#[cfg(target_os = "linux")]
 mod show;
+mod window;
 #[cfg(windows)]
 mod windows;
+
+#[cfg(target_os = "linux")]
+use linux as system;
+#[cfg(windows)]
+use windows as system;
+
+#[cfg(not(any(target_os = "linux", windows)))]
+compile_error!("Remote Flow clients run on Linux and Windows only");
 
 #[derive(Parser)]
 #[command(version, about = "Remote Flow client")]
@@ -45,7 +50,6 @@ struct KeyArgs {
 }
 
 #[derive(Args)]
-#[cfg_attr(windows, allow(dead_code, reason = "there is no Windows client yet"))]
 struct ConnectArgs {
     /// Address and port of the host, such as 192.168.1.10:47600.
     host: SocketAddr,
@@ -59,7 +63,7 @@ struct ConnectArgs {
     /// Start in full screen. Ctrl+Alt+Shift+F switches it on and off.
     #[arg(long)]
     fullscreen: bool,
-    /// How to decode: vulkan, vaapi or software. Normally the best one for the graphics
+    /// How to decode: vulkan, vaapi (only on Linux) or software. Normally the best one for the graphics
     /// chip, and software if it cannot decode the video.
     #[arg(long)]
     decoder: Option<String>,
@@ -73,7 +77,7 @@ struct ConnectArgs {
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Key(args) => identity(args).map(|own| println!("{}", own.fingerprint())),
-        Command::Connect(args) => connect(args),
+        Command::Connect(args) => window::connect(args),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -101,11 +105,3 @@ fn say(line: &str) {
     use std::io::Write;
     let _ = writeln!(std::io::stderr(), "flow-client: {line}");
 }
-
-#[cfg(target_os = "linux")]
-use linux::{self as system, connect};
-#[cfg(windows)]
-use windows::{self as system, connect};
-
-#[cfg(not(any(target_os = "linux", windows)))]
-compile_error!("Remote Flow clients run on Linux and Windows only");

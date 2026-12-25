@@ -99,3 +99,36 @@ Added while building it, measured on Griffon on 2026-12-25 with the test picture
   11.6 ms at 1920x1080, 14.0 and 16.2 ms at 5120x1440. Demanding video was not tested.
 - Without the `MAILBOX` mode, the NVIDIA driver holds a hidden window up for about 160 ms
   at a time. Frames may wait then, and the client catches up without a new keyframe.
+
+## Windows
+
+Tested on 2026-12-25 with throwaway programs and the same kind of video, 1920x1080 at 120
+per second, on an RTX 3050 (driver 621.47, Windows 11) and an RX 7800 XT (driver 26.12.1,
+Windows 10).
+
+**Decoding alone**, as fast as possible (pictures per second, better of two runs)
+
+| Card | Vulkan Video | Direct3D 11 | Direct3D 12 |
+| --- | --- | --- | --- |
+| RTX 3050 | 707 | 759 | 789 |
+| RX 7800 XT | 721 | 732 | 718 |
+
+**Decoding and drawing into a window** with Vulkan (ms, p95, without the first second)
+
+| Card | Decoding | Both |
+| --- | --- | --- |
+| RTX 3050 | 4.1 to 4.9 | 4.8 to 6.3 |
+| RTX 3050, kept awake | 3.2 | 3.5 |
+| RX 7800 XT | 3.9 | 4.2 |
+
+So Windows uses Vulkan Video on every make, with the same code as Linux. Direct3D would
+save about 0.1 ms on the NVIDIA card and nothing on the AMD card, and FFmpeg cannot hand
+its pictures to Vulkan.
+
+- The client tells NVIDIA's driver to keep the card awake, like the host.
+- AMD's driver for Windows has no `MAILBOX` mode. Waiting for the screen with `FIFO` limits
+  the client to the screen's refresh rate and lets pictures queue up, so the client uses
+  `IMMEDIATE` there. In full screen, a picture may then change halfway down. Nobody has
+  judged that by eye yet.
+
+Not tested: Intel, older cards, 10-bit video.

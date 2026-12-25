@@ -2,7 +2,7 @@
 
 use std::{sync::Arc, time::Instant};
 
-use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
 use crate::{
     decoder::{Decoder, Fed, Feeder, Method, Picture, Vulkan},
@@ -16,6 +16,30 @@ pub trait Window: HasDisplayHandle + HasWindowHandle + Send + Sync {}
 
 impl<T: HasDisplayHandle + HasWindowHandle + Send + Sync> Window for T {}
 
+/// A window for a [`Player`], which may be on another thread.
+pub struct Pane {
+    pub(crate) display: RawDisplayHandle,
+    pub(crate) window: RawWindowHandle,
+    /// Keeps both of them valid.
+    _window: Arc<dyn Window>,
+}
+
+// SAFETY: the handles are only given to Vulkan. That takes windows of Windows and Wayland
+// on any thread, and the client opens no others. `_window` may go to other threads itself.
+unsafe impl Send for Pane {}
+
+impl Pane {
+    /// Has to be called on the thread that made the window: Windows tells no other one.
+    pub fn new(window: Arc<dyn Window>) -> Result<Self, Error> {
+        let missing = |_| Error::Missing("the window is gone");
+        Ok(Self {
+            display: window.display_handle().map_err(missing)?.as_raw(),
+            window: window.window_handle().map_err(missing)?.as_raw(),
+            _window: window,
+        })
+    }
+}
+
 /// Decodes and draws, all on the thread that made it.
 pub struct Player {
     decoder: Decoder,
@@ -25,13 +49,9 @@ pub struct Player {
 impl Player {
     /// Without a `method`, takes the one that suits the graphics chip. The window is
     /// black until the first picture.
-    pub fn new(
-        window: Arc<dyn Window>,
-        size: (u32, u32),
-        method: Option<Method>,
-    ) -> Result<Self, Error> {
-        let vulkan = Vulkan::new(window.as_ref(), method)?;
-        let mut screen = Screen::new(&vulkan, window, size)?;
+    pub fn new(pane: Pane, size: (u32, u32), method: Option<Method>) -> Result<Self, Error> {
+        let vulkan = Vulkan::new(&pane, method)?;
+        let mut screen = Screen::new(&vulkan, pane, size)?;
         let decoder = Decoder::new(vulkan)?;
         screen.show(None, size)?;
         Ok(Self { decoder, screen })
