@@ -147,6 +147,7 @@ impl Board {
             (message.toast.clone(), come.min(left))
         });
         Notice {
+            stats: None,
             card,
             toasts: toasts.collect(),
         }

@@ -24,6 +24,7 @@ const ACTIVE: Colour = hex(0x27272a);
 const BORDER: Colour = hex(0x3f3f46);
 const TEXT: Colour = hex(0xf4f4f5);
 const MUTED: Colour = hex(0xa1a1aa);
+const DIM: Colour = hex(0x71717a);
 const AMBER: Colour = hex(0xf59e0b);
 const GREEN: Colour = hex(0x10b981);
 const RED: Colour = hex(0xef4444);
@@ -42,8 +43,10 @@ const EDGE: f32 = 16.0;
 const TOAST_WIDTH: f32 = 560.0;
 const CARD_WIDTH: f32 = 400.0;
 const MOST_LINES: usize = 6;
-/// One card and the newest messages.
-pub const LAYERS: usize = 4;
+/// The newest messages.
+const TOASTS: usize = 3;
+/// These, a card and the overlay.
+pub const LAYERS: usize = TOASTS + 2;
 
 /// What kind of message it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,9 +85,40 @@ pub enum Kind {
     Ended,
 }
 
+/// The overlay with numbers. Dots without a tone are grey.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stats {
+    Small {
+        tone: Option<Tone>,
+        parts: [String; 3],
+    },
+    Full {
+        tone: Option<Tone>,
+        title: String,
+        /// Such as the codec.
+        labels: Vec<String>,
+        line: String,
+        rows: Vec<Row>,
+        facts: Vec<(&'static str, String)>,
+    },
+}
+
+/// How long one part of the way takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub name: &'static str,
+    pub typical: String,
+    /// For 95% of all pictures.
+    pub most: String,
+    pub tone: Option<Tone>,
+    /// More visible than the others.
+    pub strong: bool,
+}
+
 /// Everything that lies on top of the video at one moment.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Notice {
+    pub stats: Option<Stats>,
     pub card: Option<Card>,
     /// From top to bottom, with how much of each has come in or is left, from 0 to 1.
     pub toasts: Vec<(Toast, f32)>,
@@ -92,6 +126,7 @@ pub struct Notice {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Piece {
+    Stats(Stats),
     Toast(Toast),
     Card(Card),
 }
@@ -217,16 +252,17 @@ impl Artist {
     /// `scale` is how large the desktop wants things to be, usually 1.
     pub fn paint(&mut self, notice: Notice, window: (u32, u32), scale: f32) -> Scene {
         let room = Room::new(window, scale);
-        let has_card = notice.card.is_some();
+        let (has_stats, has_card) = (notice.stats.is_some(), notice.card.is_some());
+        let stats = notice.stats.map(|stats| (Piece::Stats(stats), 1.0));
         let card = notice.card.map(|card| (Piece::Card(card), 1.0));
         // The newest are at the end.
-        let skipped = notice.toasts.len().saturating_sub(LAYERS - 1);
+        let skipped = notice.toasts.len().saturating_sub(TOASTS);
         let toasts = notice.toasts.into_iter().skip(skipped);
         let toasts = toasts.map(|(toast, visible)| (Piece::Toast(toast), visible));
 
         let old = std::mem::take(&mut self.done);
         let mut parts = Vec::new();
-        for (piece, visible) in card.into_iter().chain(toasts) {
+        for (piece, visible) in stats.into_iter().chain(card).chain(toasts) {
             let same = old.iter().find(|(p, r, _)| *p == piece && *r == room);
             let drawing = same.map_or_else(
                 || {
@@ -242,10 +278,10 @@ impl Artist {
             self.done.push((piece, room, drawing));
         }
         let sizes: Vec<_> = parts.iter().map(|(d, part)| (d.size, *part)).collect();
-        let (first, toasts) = sizes.split_at(usize::from(has_card));
-        let card = first.first().map(|(size, _)| *size);
-        let (card, toasts) = arrange(card, toasts, window, room.scale);
-        let places = card.into_iter().chain(toasts);
+        let (stats, rest) = sizes.split_at(usize::from(has_stats));
+        let (card, toasts) = rest.split_at(usize::from(has_card));
+        let only = |part: &[((u32, u32), f32)]| part.first().map(|(size, _)| *size);
+        let places = arrange([only(stats), only(card)], toasts, window, room.scale);
         let layers = parts.into_iter().zip(places);
         Scene(
             layers
@@ -272,6 +308,8 @@ fn draw(piece: &Piece, room: Room, fonts: &Fonts) -> Canvas {
     match piece {
         Piece::Toast(toast) => draw_toast(toast, room, fonts),
         Piece::Card(card) => draw_card(card, room, fonts),
+        Piece::Stats(Stats::Small { tone, parts }) => draw_pill(*tone, parts, room, fonts),
+        Piece::Stats(stats) => draw_stats(stats, room, fonts),
     }
 }
 
@@ -431,17 +469,182 @@ fn draw_card(card: &Card, room: Room, fonts: &Fonts) -> Canvas {
     canvas
 }
 
+/// A round light, with its middle at this place in pixels.
+fn light(canvas: &mut Canvas, (x, y): (f32, f32), size: f32, tone: Option<Tone>) {
+    let area = Area::new(x - size / 2.0, y - size / 2.0, size, size);
+    let colour = tone.map_or(DIM, Tone::colour);
+    canvas.fill(area, size / 2.0, |_, _| (colour, 1.0));
+}
+
+fn draw_pill(tone: Option<Tone>, parts: &[String], room: Room, fonts: &Fonts) -> Canvas {
+    const HEIGHT: f32 = 28.0;
+    const PADDING: f32 = 12.0;
+    const LIGHT: f32 = 8.0;
+    const GAP: f32 = 10.0;
+    const SIZE: f32 = 12.0;
+
+    let s = room.scale;
+    let widths = parts
+        .iter()
+        .map(|part| fonts.numbers(SIZE).width(part) + GAP);
+    let width = 2.0 * PADDING + LIGHT + widths.sum::<f32>();
+    let (mut canvas, area) = start(s, width, HEIGHT);
+    let radius = 6.0 * s;
+    canvas.shadow(area, radius, (4.0 * s, 16.0 * s), BLACK, 0.4);
+    canvas.fill(area, radius, |_, _| (PANEL, SOLID));
+    canvas.border(area, radius, s.max(1.0), BORDER, 1.0);
+    let place = |x: f32| area.left + x * s;
+    let middle = area.top + HEIGHT / 2.0 * s;
+    light(
+        &mut canvas,
+        (place(PADDING + LIGHT / 2.0), middle),
+        LIGHT * s,
+        tone,
+    );
+    let mut x = PADDING + LIGHT + GAP;
+    for part in parts {
+        let letters = fonts.numbers(SIZE * s);
+        canvas.write(letters, part, (place(x), area.top), HEIGHT * s, TEXT);
+        x += fonts.numbers(SIZE).width(part) + GAP;
+    }
+    canvas
+}
+
+fn draw_stats(stats: &Stats, room: Room, fonts: &Fonts) -> Canvas {
+    const WIDTH: f32 = 300.0;
+    const TITLE: f32 = 42.0;
+    const PADDING: f32 = 16.0;
+    const LINE: f32 = 20.0;
+    const GAP: f32 = 10.0;
+    const LIGHT: f32 = 8.0;
+    const SIZE: f32 = 12.0;
+    const SMALL: f32 = 11.0;
+    const LABEL: f32 = 10.0;
+
+    let Stats::Full {
+        tone,
+        title,
+        labels,
+        line,
+        rows,
+        facts,
+    } = stats
+    else {
+        return Canvas::new(1, 1);
+    };
+    let s = room.scale;
+    let width = room.at_most(WIDTH);
+    // The line about the video and the names of the columns share one line.
+    let lines = 1 + rows.len() + facts.len();
+    let height = TITLE + 4.0 * GAP + lines as f32 * LINE;
+    let (mut canvas, area) = start(s, width, height);
+    let radius = 8.0 * s;
+    canvas.shadow(area, radius, (8.0 * s, 30.0 * s), BLACK, 0.5);
+    let thick = s.max(1.0).round();
+    let below_title = area.top + (TITLE * s).round();
+    let table = TITLE + GAP;
+    let after_table = table + (1 + rows.len()) as f32 * LINE + GAP;
+    let below_table = area.top + (after_table * s).round();
+    let inside = |y: f32, line: f32| y >= line - thick && y < line;
+    canvas.fill(area, radius, |_, y| {
+        let colour = if inside(y, below_title) || inside(y, below_table) {
+            BORDER
+        } else if y < below_title {
+            HEADER
+        } else {
+            PANEL
+        };
+        (colour, SOLID)
+    });
+    canvas.border(area, radius, s.max(1.0), BORDER, 1.0);
+    let at = |x: f32, y: f32| (area.left + x * s, area.top + y * s);
+
+    light(
+        &mut canvas,
+        at(PADDING + LIGHT / 2.0, TITLE / 2.0),
+        LIGHT * s,
+        *tone,
+    );
+    // The labels are at the right, like those for protocols in Remote.
+    let mut right = width - PADDING;
+    for label in labels.iter().rev() {
+        let wide = fonts.titles(LABEL).width(label) + 10.0;
+        let (left, top) = at(right - wide, (TITLE - 18.0) / 2.0);
+        let tag = Area::new(
+            left.round(),
+            top.round(),
+            (wide * s).round(),
+            (18.0 * s).round(),
+        );
+        canvas.fill(tag, 3.0 * s, |_, _| (ACTIVE, 1.0));
+        canvas.border(tag, 3.0 * s, s.max(1.0), BORDER, 1.0);
+        let place = (left.round() + 5.0 * s, top.round());
+        canvas.write(fonts.titles(LABEL * s), label, place, 18.0 * s, BLUE);
+        right -= wide + 6.0;
+    }
+    let left = PADDING + LIGHT + GAP;
+    let title = fonts.titles(13.0).wrap(title, right - left, 1);
+    if let Some(title) = title.first() {
+        canvas.write(
+            fonts.titles(13.0 * s),
+            title,
+            at(left, 0.0),
+            TITLE * s,
+            TEXT,
+        );
+    }
+
+    // The right ends of both columns, before the lights.
+    let last = width - PADDING - LIGHT - GAP;
+    let first = last - 66.0;
+    let ends = |text: &str, end: f32, size: f32| end - fonts.numbers(size).width(text);
+    canvas.write(
+        fonts.words(SMALL * s),
+        line,
+        at(PADDING, table),
+        LINE * s,
+        MUTED,
+    );
+    for (text, end) in [("typical", first), ("95%", last)] {
+        let place = at(ends(text, end, SMALL), table);
+        canvas.write(fonts.numbers(SMALL * s), text, place, LINE * s, DIM);
+    }
+    for (i, row) in rows.iter().enumerate() {
+        let y = table + (i + 1) as f32 * LINE;
+        let (letters, colour) = if row.strong {
+            (fonts.titles(SIZE * s), TEXT)
+        } else {
+            (fonts.words(SIZE * s), MUTED)
+        };
+        canvas.write(letters, row.name, at(PADDING, y), LINE * s, colour);
+        for (text, end) in [(&row.typical, first), (&row.most, last)] {
+            let place = at(ends(text, end, SIZE), y);
+            canvas.write(fonts.numbers(SIZE * s), text, place, LINE * s, TEXT);
+        }
+        let place = at(width - PADDING - LIGHT / 2.0, y + LINE / 2.0);
+        light(&mut canvas, place, LIGHT * s, row.tone);
+    }
+    for (i, (name, value)) in facts.iter().enumerate() {
+        let y = after_table + GAP + i as f32 * LINE;
+        canvas.write(fonts.words(SIZE * s), name, at(PADDING, y), LINE * s, MUTED);
+        let place = at(ends(value, width - PADDING, SIZE), y);
+        canvas.write(fonts.numbers(SIZE * s), value, place, LINE * s, TEXT);
+    }
+    canvas
+}
+
 /// A place in the window: x, y, width and height.
 pub type Place = [f32; 4];
 
-/// Where the card and the messages go, whose drawings have these sizes. Messages slide in
-/// from above. Everything gets smaller only if the window is too small.
+/// Where the overlay, the card and the messages go, whose drawings have these sizes, in
+/// this order. Messages slide in from above. Everything gets smaller only if the window is
+/// too small.
 fn arrange(
-    card: Option<(u32, u32)>,
+    [stats, card]: [Option<(u32, u32)>; 2],
     toasts: &[((u32, u32), f32)],
     window: (u32, u32),
     scale: f32,
-) -> (Option<Place>, Vec<Place>) {
+) -> Vec<Place> {
     const TOP: f32 = 20.0;
     const GAP: f32 = 8.0;
     const SLIDE: f32 = 12.0;
@@ -455,6 +658,11 @@ fn arrange(
         let small = small.min(1.0);
         (width * small, height * small, margin * small)
     };
+    let stats = stats.map(|size| {
+        let (width, height, margin) = fit(size);
+        let x = right - width + margin - EDGE * scale;
+        [x.floor(), (TOP * scale - margin).floor(), width, height]
+    });
     let card = card.map(|size| {
         let (width, height, _) = fit(size);
         let middle = |all: f32, length: f32| ((all - length) / 2.0).floor();
@@ -471,7 +679,7 @@ fn arrange(
         top += (height - 2.0 * margin + GAP * scale) * visible;
         [((right - width) / 2.0).floor(), y, width, height]
     });
-    (card, toasts.collect())
+    stats.into_iter().chain(card).chain(toasts).collect()
 }
 
 #[cfg(test)]
@@ -495,6 +703,32 @@ mod tests {
         })
     }
 
+    fn pill(text: &str) -> Piece {
+        let part = text.chars().take(15).collect::<String>();
+        Piece::Stats(Stats::Small {
+            tone: None,
+            parts: [part.clone(), part.clone(), part],
+        })
+    }
+
+    fn stats(text: &str) -> Piece {
+        let row = Row {
+            name: "Decode",
+            typical: "1.0 ms".into(),
+            most: "1.0 ms".into(),
+            tone: Some(Tone::Danger),
+            strong: true,
+        };
+        Piece::Stats(Stats::Full {
+            tone: None,
+            title: text.into(),
+            labels: vec!["HEVC".into(), "SOFTWARE".into()],
+            line: "1920x1080 at 60 Hz".into(),
+            rows: vec![row],
+            facts: vec![("Lost", "1".into())],
+        })
+    }
+
     #[test]
     fn a_message_has_the_size_it_has_in_remote() {
         let fonts = Fonts::new().unwrap();
@@ -513,7 +747,7 @@ mod tests {
             for window in [(0, 0), (1920, 1080)] {
                 for scale in [f32::NAN, -1.0, 1.25, 1e9] {
                     let room = Room::new(window, scale);
-                    for piece in [toast(text), card(text)] {
+                    for piece in [toast(text), card(text), pill(text), stats(text)] {
                         let canvas = draw(&piece, room, &fonts);
                         let (width, height) = canvas.size();
                         assert_eq!(canvas.bytes().len(), (width * height * 4) as usize);
@@ -535,6 +769,7 @@ mod tests {
         let mut paint = |texts: &[&str], part, window| {
             let toasts = texts.iter().map(|text| (toast(text), part));
             let notice = Notice {
+                stats: None,
                 card: None,
                 toasts: toasts.collect(),
             };
@@ -550,21 +785,25 @@ mod tests {
         let narrow = paint(&["b"], 1.0, (300, 1440));
         assert!(!same(&second.0[0], &narrow.0[0]));
         let many = paint(&["1", "2", "3", "4", "5"], 1.0, (1920, 1080));
-        assert_eq!(many.0.len(), LAYERS - 1);
+        assert_eq!(many.0.len(), TOASTS);
     }
 
     #[test]
     fn messages_are_at_the_top_and_move_up() {
         let size = (480, 120);
         let window = (1920, 1080);
-        let (card, toasts) = arrange(Some((480, 280)), &[(size, 1.0), (size, 1.0)], window, 1.0);
-        assert_eq!(card, Some([720.0, 400.0, 480.0, 280.0]));
+        let others = [Some((380, 330)), Some((480, 280))];
+        let all = arrange(others, &[(size, 1.0), (size, 1.0)], window, 1.0);
+        // The overlay is 300 wide, and 16 from the right.
+        assert_eq!(all[0], [1564.0, -20.0, 380.0, 330.0]);
+        assert_eq!(all[1], [720.0, 400.0, 480.0, 280.0]);
+        let toasts = &all[2..];
         // 20 below the edge, without the margin for the shadow. 40 high, and 8 between.
         assert_eq!(toasts[0], [720.0, -20.0, 480.0, 120.0]);
         assert_eq!(toasts[1][1], 28.0);
-        let (_, half) = arrange(None, &[(size, 0.5), (size, 1.0)], window, 1.0);
+        let half = arrange([None; 2], &[(size, 0.5), (size, 1.0)], window, 1.0);
         assert_eq!((half[0][1], half[1][1]), (-26.0, 4.0));
-        let (_, small) = arrange(None, &[(size, 1.0)], (200, 1080), 1.0);
+        let small = arrange([None; 2], &[(size, 1.0)], (200, 1080), 1.0);
         assert_eq!(small[0][2], 240.0);
     }
 }

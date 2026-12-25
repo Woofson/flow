@@ -40,7 +40,9 @@ use winit::{
 use crate::{
     ConnectArgs,
     board::Board,
-    identity, say,
+    identity,
+    meter::Meter,
+    say,
     show::{Arrived, MOST, Pace, Shared, Size, show},
 };
 
@@ -89,6 +91,7 @@ pub fn connect(args: ConnectArgs) -> Result<(), Box<dyn Error>> {
         runtime,
         size: Arc::default(),
         board: Arc::default(),
+        meter: Arc::new(Meter::new(args.host.ip().to_string())),
         link: Arc::default(),
         window: None,
         opened: Instant::now(),
@@ -131,6 +134,7 @@ struct App {
     runtime: Runtime,
     size: Arc<Size>,
     board: Arc<Board>,
+    meter: Arc<Meter>,
     /// The connection, to say goodbye.
     link: Arc<OnceLock<Datagrams>>,
     window: Option<Arc<Window>>,
@@ -176,12 +180,14 @@ impl App {
         let player = thread::Builder::new().name("player".into());
         self.player = Some(player.spawn({
             let (board, pace) = (board.clone(), pace.clone());
+            let meter = self.meter.clone();
             move || {
                 let shared = Shared {
                     size: &size,
                     damaged: &unusable,
                     board: &board,
                     pace: &pace,
+                    meter: &meter,
                 };
                 let result = show(window, method, ready, &waiting, &shared);
                 if let Err(e) = result {
@@ -194,6 +200,7 @@ impl App {
         self.screen = Some(screen);
         let (quit, link) = (self.quit.clone(), self.link.clone());
         let explain = self.fullscreen;
+        let meter = self.meter.clone();
         self.runtime.spawn(async move {
             // Frames that come before the decoder is open would only be thrown away.
             let (Ok(()), Ok(wanted)) = (started.await, wanted.await) else {
@@ -224,6 +231,7 @@ impl App {
             let mut receiver = Receiver {
                 frames,
                 pace,
+                meter,
                 skipping: false,
                 late: VecDeque::new(),
                 next,
@@ -307,6 +315,7 @@ fn reason(error: connection::Error) -> String {
 struct Receiver {
     frames: SyncSender<Arrived>,
     pace: Arc<Pace>,
+    meter: Arc<Meter>,
     /// Set after a frame that did not fit, until the next keyframe, because the frames in
     /// between would be decoded wrong.
     skipping: bool,
@@ -323,7 +332,8 @@ struct Receiver {
 impl Receiver {
     fn receive(&mut self, event: Event, damaged: &Notify, board: &Board) {
         match event {
-            Event::Started { mode, .. } => {
+            Event::Started { codec, mode } => {
+                self.meter.started(codec, mode);
                 let mode = format!("{}x{}@{}", mode.width, mode.height, mode.refresh_hz);
                 say(&format!("the host sends {mode}"));
                 let text = format!("The host sends {mode} Hz");
@@ -351,8 +361,13 @@ impl Receiver {
                 say(&format!("{title}. {text}"));
                 board.waiting(title, text, now());
             }
-            Event::Frame { frame, .. } if self.skipping && !frame.info.keyframe => {}
             Event::Frame { frame, delay } => {
+                self.meter
+                    .arrived(frame.data.len(), frame.lost_before, now());
+                if self.skipping && !frame.info.keyframe {
+                    self.meter.skipped();
+                    return;
+                }
                 if !self.pictures {
                     self.pictures = true;
                     board.clear();
@@ -376,6 +391,7 @@ impl Receiver {
                     self.skipping = matches!(sent, Err(TrySendError::Full(_)));
                 }
                 if self.skipping {
+                    self.meter.skipped();
                     damaged.notify_one();
                     self.fell_behind(now(), board);
                 }
@@ -439,14 +455,18 @@ impl ApplicationHandler<End> for App {
             WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {
-                        physical_key: PhysicalKey::Code(KeyCode::KeyF),
+                        physical_key: PhysicalKey::Code(key),
                         state: ElementState::Pressed,
                         repeat: false,
                         ..
                     },
                 ..
             } if self.keys.control_key() && self.keys.alt_key() && self.keys.shift_key() => {
-                self.switch_fullscreen();
+                match key {
+                    KeyCode::KeyF => self.switch_fullscreen(),
+                    KeyCode::KeyS => self.meter.switch(),
+                    _ => {}
+                }
             }
             _ => {}
         }
@@ -507,6 +527,7 @@ mod tests {
         let mut receiver = Receiver {
             frames,
             pace: Arc::default(),
+            meter: Arc::new(Meter::new(String::new())),
             skipping: false,
             late: VecDeque::new(),
             next: ("Preparing", String::new()),
@@ -534,6 +555,7 @@ mod tests {
         let mut receiver = Receiver {
             frames,
             pace: Arc::default(),
+            meter: Arc::new(Meter::new(String::new())),
             skipping: false,
             late: VecDeque::new(),
             next: Default::default(),

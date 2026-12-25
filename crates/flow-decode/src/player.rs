@@ -1,6 +1,6 @@
 //! A window that shows video.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
@@ -64,6 +64,12 @@ impl Player {
     /// done. Returns false if the desktop did not take it, such as for a hidden window.
     pub fn show(&mut self, picture: &Picture, size: (u32, u32)) -> Result<bool, Error> {
         self.screen.show(Some(picture), size)
+    }
+
+    /// When the picture that was shown last was decoded, if that was only after `show`
+    /// began: the graphics chip decodes and draws while we wait.
+    pub fn decoded(&self) -> Option<Instant> {
+        self.screen.decoded()
     }
 
     /// Makes a window of this size black, except for a notice.

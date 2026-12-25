@@ -14,6 +14,8 @@ mod board;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
+mod meter;
+#[cfg(target_os = "linux")]
 mod show;
 #[cfg(windows)]
 mod windows;

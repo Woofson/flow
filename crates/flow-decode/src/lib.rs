@@ -23,6 +23,6 @@ pub use decoder::{Method, Picture};
 #[cfg(target_os = "linux")]
 pub use error::Error;
 #[cfg(target_os = "linux")]
-pub use look::{Artist, Card, Kind, Notice, Scene, Toast, Tone};
+pub use look::{Artist, Card, Kind, Notice, Row, Scene, Stats, Toast, Tone};
 #[cfg(target_os = "linux")]
 pub use player::{Player, Window};

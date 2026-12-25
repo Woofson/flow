@@ -17,10 +17,16 @@ use flow_platform_linux::now;
 use tokio::sync::{Notify, oneshot};
 use winit::window::Window;
 
-use crate::{board::Board, say};
+use crate::{
+    board::Board,
+    meter::{Meter, Shown},
+    say,
+};
 
 /// How often to look for a new size of the window or new messages while no video comes.
 const LOOK: Duration = Duration::from_millis(25);
+/// How often the numbers in the overlay change. Faster is hard to read.
+const REFRESH: Duration = Duration::from_millis(500);
 /// The same while a message moves.
 const LOOK_CLOSER: Duration = Duration::from_millis(8);
 
@@ -122,6 +128,7 @@ pub struct Shared<'a> {
     pub damaged: &'a Notify,
     pub board: &'a Board,
     pub pace: &'a Pace,
+    pub meter: &'a Meter,
 }
 
 /// Runs until no more frames can come. Says on `ready` when it can take the first one.
@@ -148,9 +155,23 @@ pub fn show(
 fn paint(mut artist: Artist, stopped: &Receiver<()>, shared: &Shared, scene: &Mutex<Arc<Scene>>) {
     let mut before = None;
     let mut wait = Duration::ZERO;
+    let mut stats = None;
+    let mut turn = None;
     while stopped.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
-        let Shared { size, board, .. } = shared;
-        let now: (Notice, _, _) = (board.notice(now()), size.get(), size.scale());
+        let Shared {
+            size, board, meter, ..
+        } = shared;
+        let time = now();
+        let new_turn = Some((time.as_millis() / REFRESH.as_millis(), meter.size()));
+        if turn != new_turn {
+            turn = new_turn;
+            stats = meter.stats(time);
+        }
+        let notice = Notice {
+            stats: stats.clone(),
+            ..board.notice(time)
+        };
+        let now = (notice, size.get(), size.scale());
         if before.as_ref() == Some(&now) {
             wait = LOOK;
             continue;
@@ -175,6 +196,7 @@ fn play(
         damaged,
         board,
         pace,
+        meter,
     } = shared;
     let mut at = size.get();
     let mut player = Player::new(window, at, method)?;
@@ -187,6 +209,7 @@ fn play(
         player.method()
     ));
     let mut method = player.method();
+    meter.decodes_with(method);
     let _ = ready.send(());
     let mut report = Report::default();
     // Kept to draw it again when the window changes its size.
@@ -230,10 +253,10 @@ fn play(
             if broken && !frame.keyframe {
                 continue;
             }
-            let start = now();
             let decoded = player.decode(&frame.data);
             if method != player.method() {
                 method = player.method();
+                meter.decodes_with(method);
                 let text = "The graphics chip cannot decode this video, so the processor does \
                             it. That is slower.";
                 say(text);
@@ -241,10 +264,11 @@ fn play(
             }
             match decoded {
                 Ok(Some(picture)) => {
-                    report.decode.add(now().saturating_sub(start));
                     broken = false;
-                    if newest.replace((picture, frame.at, frame.delay)).is_some() {
+                    let times = (frame.at, now(), frame.delay);
+                    if newest.replace((picture, times)).is_some() {
                         report.replaced += 1;
+                        meter.skipped();
                     }
                 }
                 Ok(None) => {}
@@ -259,7 +283,7 @@ fn play(
                 }
             }
         }
-        let Some((picture, arrived, delay)) = newest else {
+        let Some((picture, (arrived, decoded, network))) = newest else {
             continue;
         };
         let start = now();
@@ -270,11 +294,22 @@ fn play(
         if shown {
             due = false;
             report.shown += 1;
-            report.draw.add(end.saturating_sub(start));
+            // On the graphics chip, decoding goes on during the drawing.
+            let decoded = player
+                .decoded()
+                .map_or(decoded, |at| end.saturating_sub(at.elapsed()).max(decoded));
+            let times = Shown {
+                network,
+                decode: decoded.saturating_sub(arrived),
+                show: end.saturating_sub(decoded),
+            };
+            meter.shown(times, end);
+            report.decode.add(times.decode);
+            report.draw.add(times.show);
             let here = end.saturating_sub(arrived);
             report.here.add(here);
-            if let Some(delay) = delay {
-                report.total.add(delay + here);
+            if let Some(network) = network {
+                report.total.add(network + here);
             }
         } else {
             report.hidden += 1;
@@ -294,8 +329,8 @@ impl Report {
         ));
         for (name, times) in [
             ("shown on the host to arrived", &self.network),
-            ("start decoding", &self.decode),
-            ("finish decoding and draw", &self.draw),
+            ("arrived to decoded", &self.decode),
+            ("decoded to drawn", &self.draw),
             ("arrived to drawn", &self.here),
             ("shown on the host to drawn", &self.total),
         ] {

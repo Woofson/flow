@@ -1,6 +1,6 @@
 //! Drawing pictures into a window with Vulkan.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use ash::{khr, util::read_spv, vk};
 
@@ -48,6 +48,8 @@ pub struct Screen {
     layers: Vec<Layer>,
     /// For pictures that the processor decoded.
     video: Option<Upload>,
+    /// When the last picture was decoded, if it was not when its drawing began.
+    decoded: Option<Instant>,
     /// The desktop did not give us an image the last time.
     hidden: bool,
     commands: vk::CommandPool,
@@ -110,6 +112,7 @@ impl Screen {
             sets: Vec::new(),
             layers: Vec::new(),
             video: None,
+            decoded: None,
             hidden: false,
             commands: vk::CommandPool::null(),
             buffer: vk::CommandBuffer::null(),
@@ -134,6 +137,10 @@ impl Screen {
 
     pub fn chip(&self) -> &str {
         &self.chip
+    }
+
+    pub fn decoded(&self) -> Option<Instant> {
+        self.decoded
     }
 
     fn make_surface(&mut self) -> Result<(), Error> {
@@ -706,10 +713,19 @@ impl Screen {
         let turns = picture.map(Picture::turns).unwrap_or_default();
         let readable = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
         let pixels = vk::PipelineStageFlags::FRAGMENT_SHADER;
+        let (semaphores, done): (Vec<_>, Vec<_>) = turns
+            .iter()
+            .map(|turn| (turn.semaphore, turn.value))
+            .unzip();
+        let decoding = vk::SemaphoreWaitInfo::default()
+            .semaphores(&semaphores)
+            .values(&done);
+        self.decoded = None;
         // SAFETY: only one drawing happens at a time, and its fence is waited for below,
         // so the command buffer, the descriptors and `picture` are not in use elsewhere.
         // All handles belong to this device, and all descriptions outlive their calls.
         unsafe {
+            let was_decoded = turns.is_empty() || device.wait_semaphores(&decoding, 0).is_ok();
             let video = self.video.as_ref().filter(|_| turns.is_empty());
             if let Some(video) = video.filter(|_| picture.is_some()) {
                 self.describe(self.sets[0], &video.views().collect::<Vec<_>>());
@@ -830,6 +846,10 @@ impl Screen {
                 .swapchains(&chains)
                 .image_indices(&indices);
             let shown = self.swapchains.queue_present(self.vulkan.queue, &present);
+            // We wait for all of it anyway, so it costs nothing to look in between.
+            if !was_decoded && device.wait_semaphores(&decoding, PATIENCE).is_ok() {
+                self.decoded = Some(Instant::now());
+            }
             device
                 .wait_for_fences(&[self.done], true, PATIENCE)
                 .context("drawing")?;

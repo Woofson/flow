@@ -85,7 +85,8 @@ flow-client connect HOST_ADDRESS:47600 --key HOST_KEY
 
 The host makes a screen of the same size as yours, unless you add something like
 `--mode 1920x1080@60`. Start with `--fullscreen`, or press Ctrl+Alt+Shift+F to switch. The
-window says what it is waiting for when something takes long.
+window says what it is waiting for when something takes long. Ctrl+Alt+Shift+S shows how the
+stream is doing: first small, then with all numbers, then not at all.
 
 On Windows you also need
 [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver),
