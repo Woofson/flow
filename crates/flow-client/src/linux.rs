@@ -3,17 +3,19 @@
 use std::{
     error::Error,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
         mpsc::{SyncSender, TrySendError, sync_channel},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use flow_core::{
-    connection::{self, Offer, Session},
-    view::{Event, view},
+    connection::{self, Datagrams, Offer},
+    display::DisplayMode,
+    identity::Identity,
+    view::{Event, Trouble, view},
 };
 use flow_decode::Method;
 use flow_platform_linux::now;
@@ -27,70 +29,87 @@ use tokio::{
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
-    event::WindowEvent,
-    event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
-    window::{Window, WindowId},
+    event::{ElementState, KeyEvent, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
+    keyboard::{KeyCode, ModifiersState, PhysicalKey},
+    monitor::MonitorHandle,
+    window::{Fullscreen, Window, WindowId},
 };
 
 use crate::{
-    ConnectArgs, identity, say,
+    ConnectArgs,
+    board::Board,
+    identity, say,
     show::{Arrived, Size, show},
 };
 
 /// Frames that arrived but are not decoded yet. More than this means that the graphics
 /// chip cannot keep up, and waiting frames would only add delay.
 const WAITING: usize = 4;
+/// The desktop says which screen a window is on once it is visible. It may never be, so
+/// after this long, any screen will do.
+const FIND_SCREEN: Duration = Duration::from_secs(1);
+const LOOK_AGAIN: Duration = Duration::from_millis(10);
+/// How long the way out of full screen is explained.
+const EXPLAIN: Duration = Duration::from_secs(4);
+const LEAVE: &str = "Ctrl+Alt+Shift+F leaves full screen";
 
-/// Why the window closes, or `None` if that was the user's wish.
-type End = Option<String>;
+/// What ends the client, or the connection.
+enum End {
+    /// The user or `--seconds` wants it.
+    Wanted,
+    /// The window stays and says why.
+    Lost(String),
+    /// Nothing can be shown any more.
+    Blind(String),
+}
 
 pub fn connect(args: ConnectArgs) -> Result<(), Box<dyn Error>> {
     let method = args.decoder.as_deref().map(str::parse::<Method>);
     let method = method.transpose()?;
-    let number = |n: u32| u16::try_from(n).map_err(|_| "this size is not possible");
-    let mode = Mode {
-        width: number(args.mode.width())?,
-        height: number(args.mode.height())?,
-        refresh_hz: number(args.mode.refresh_hz())?,
-    };
     let own = identity(args.keys)?;
     let runtime = Runtime::new()?;
-    let offer = Offer::new(vec![Capability::HEVC]);
-    let session = runtime.block_on(connection::connect(args.host, args.key, &own, &offer));
-    let session = session.map_err(|e| format!("{}: {e}", args.host))?;
-    say(&format!("connected to {}", args.host));
 
     let events = EventLoop::<End>::with_user_event().build()?;
     let quit = events.create_proxy();
-    ctrlc::set_handler(move || drop(quit.send_event(None)))?;
+    ctrlc::set_handler(move || drop(quit.send_event(End::Wanted)))?;
     if let Some(seconds) = args.seconds {
         let quit = events.create_proxy();
         runtime.spawn(async move {
             time::sleep(Duration::from_secs(seconds)).await;
-            let _ = quit.send_event(None);
+            let _ = quit.send_event(End::Wanted);
         });
     }
-    let datagrams = session.datagrams.clone();
     let mut app = App {
+        host: Some((args.host, args.key, own)),
         title: format!("Remote Flow - {}", args.host),
-        mode,
+        mode: args.mode,
+        fullscreen: args.fullscreen,
         method,
         quit: events.create_proxy(),
-        session: Some(session),
         runtime,
         size: Arc::default(),
+        board: Arc::default(),
+        link: Arc::default(),
         window: None,
+        opened: Instant::now(),
+        screen: None,
+        keys: ModifiersState::empty(),
+        frames: None,
         player: None,
         end: None,
     };
     events.run_app(&mut app)?;
 
     // The host puts its screens back at once if we say goodbye.
-    datagrams.close();
-    app.runtime
-        .block_on(async { time::sleep(Duration::from_millis(100)).await });
+    if let Some(datagrams) = app.link.get() {
+        datagrams.close();
+        app.runtime
+            .block_on(async { time::sleep(Duration::from_millis(100)).await });
+    }
+    // The player ends when nothing can send it frames any more. It still uses the window.
+    drop(app.frames);
     app.runtime.shutdown_timeout(Duration::from_secs(1));
-    // The player ends when nothing sends it frames any more. It still uses the window.
     if let Some(player) = app.player
         && player.join().is_err()
     {
@@ -99,78 +118,216 @@ pub fn connect(args: ConnectArgs) -> Result<(), Box<dyn Error>> {
     app.end.map_or(Ok(()), |why| Err(why.into()))
 }
 
+type HostKey = flow_core::identity::Fingerprint;
+
 struct App {
+    /// Taken when the connection starts.
+    host: Option<(std::net::SocketAddr, HostKey, Identity)>,
     title: String,
-    mode: Mode,
+    /// What the user asked for, if anything.
+    mode: Option<DisplayMode>,
+    fullscreen: bool,
     method: Option<Method>,
     quit: EventLoopProxy<End>,
-    session: Option<Session>,
     runtime: Runtime,
     size: Arc<Size>,
+    board: Arc<Board>,
+    /// The connection, to say goodbye.
+    link: Arc<OnceLock<Datagrams>>,
     window: Option<Arc<Window>>,
+    opened: Instant,
+    /// Waits for the size that the host's screen should have.
+    screen: Option<oneshot::Sender<DisplayMode>>,
+    keys: ModifiersState,
+    /// Keeps the player going when the connection has ended.
+    frames: Option<SyncSender<Arrived>>,
     player: Option<JoinHandle<()>>,
-    end: End,
+    /// Why this did not go as the user wanted.
+    end: Option<String>,
 }
 
 impl App {
+    /// Opens the window first, so that it can say what goes on from then on.
     fn start(&mut self, events: &ActiveEventLoop) -> Result<(), Box<dyn Error>> {
-        let Some(session) = self.session.take() else {
+        let Some((address, key, own)) = self.host.take() else {
             return Ok(());
         };
-        let size = PhysicalSize::new(u32::from(self.mode.width), u32::from(self.mode.height));
+        let size = self
+            .mode
+            .map_or((1280, 720), |mode| (mode.width(), mode.height()));
         let about = Window::default_attributes()
             .with_title(&self.title)
-            .with_inner_size(size);
+            .with_inner_size(PhysicalSize::new(size.0, size.1))
+            .with_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
         let window = Arc::new(events.create_window(about)?);
         self.size.set(window.inner_size().into());
         self.window = Some(window.clone());
+        self.opened = Instant::now();
+        let board = self.board.clone();
+        board.waiting(format!("Connecting to {address} ..."), now());
 
         let (frames, waiting) = sync_channel(WAITING);
+        self.frames = Some(frames.clone());
         let damaged = Arc::new(Notify::new());
         let (ready, started) = oneshot::channel();
         let (size, method) = (self.size.clone(), self.method);
         let (quit, unusable) = (self.quit.clone(), damaged.clone());
         let player = thread::Builder::new().name("player".into());
-        self.player = Some(player.spawn(move || {
-            if let Err(e) = show(window, &size, method, ready, &waiting, &unusable) {
-                let _ = quit.send_event(Some(format!("showing the video: {e}")));
+        self.player = Some(player.spawn({
+            let board = board.clone();
+            move || {
+                let result = show(window, &size, method, ready, &waiting, &unusable, &board);
+                if let Err(e) = result {
+                    let _ = quit.send_event(End::Blind(format!("showing the video: {e}")));
+                }
             }
         })?);
-        let (mode, quit) = (self.mode, self.quit.clone());
+
+        let (screen, wanted) = oneshot::channel();
+        self.screen = Some(screen);
+        let (quit, link) = (self.quit.clone(), self.link.clone());
+        let explain = self.fullscreen;
         self.runtime.spawn(async move {
             // Frames that come before the decoder is open would only be thrown away.
-            if started.await.is_err() {
+            let (Ok(()), Ok(wanted)) = (started.await, wanted.await) else {
                 return;
-            }
-            let mut skipping = false;
+            };
+            let offer = Offer::new(vec![Capability::HEVC]);
+            let session = match connection::connect(address, key, &own, &offer).await {
+                Ok(session) => session,
+                Err(e) => {
+                    let _ = quit.send_event(End::Lost(format!("{address}: {e}")));
+                    return;
+                }
+            };
+            say(&format!("connected to {address}"));
+            let _ = link.set(session.datagrams.clone());
+            board.waiting(
+                format!("Connected. The host prepares a screen, {wanted} Hz ..."),
+                now(),
+            );
+            // The limits of `DisplayMode` are far below these.
+            let small = |n: u32| u16::try_from(n).unwrap_or(u16::MAX);
+            let mode = Mode {
+                width: small(wanted.width()),
+                height: small(wanted.height()),
+                refresh_hz: small(wanted.refresh_hz()),
+            };
+            let mut receiver = Receiver {
+                frames,
+                skipping: false,
+                pictures: false,
+                explain,
+            };
             let end = view(session, mode, now, &damaged, |event| {
-                receive(event, &frames, &damaged, &mut skipping);
+                receiver.receive(event, &damaged, &board);
             });
-            let _ = quit.send_event(Some(end.await.to_string()));
+            let _ = quit.send_event(End::Lost(end.await.to_string()));
         });
         Ok(())
     }
+
+    /// Tells the connection which size to ask for, as soon as that is known.
+    fn find_screen(&mut self, events: &ActiveEventLoop) {
+        let Some(window) = self.window.as_ref().filter(|_| self.screen.is_some()) else {
+            return events.set_control_flow(ControlFlow::Wait);
+        };
+        let own = |monitor: MonitorHandle| {
+            let size = monitor.size();
+            screen_mode(size.into(), monitor.refresh_rate_millihertz())
+        };
+        let late = self.opened.elapsed() >= FIND_SCREEN;
+        let found = self.mode.or_else(|| window.current_monitor().and_then(own));
+        let found = found.or_else(|| {
+            let any = || window.available_monitors().find_map(own);
+            late.then(any).flatten()
+        });
+        let usual = || DisplayMode::new(1920, 1080, 60).ok().filter(|_| late);
+        match found.or_else(usual) {
+            Some(mode) => {
+                if let Some(screen) = self.screen.take() {
+                    let _ = screen.send(mode);
+                }
+                events.set_control_flow(ControlFlow::Wait);
+            }
+            None => events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + LOOK_AGAIN)),
+        }
+    }
+
+    fn switch_fullscreen(&self) {
+        let Some(window) = &self.window else { return };
+        if window.fullscreen().is_some() {
+            window.set_fullscreen(None);
+        } else {
+            window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+            self.board.explain();
+        }
+    }
 }
 
-/// Passes a frame on without ever waiting. After a frame that did not fit, `skipping` is
-/// set until the next keyframe, because the frames in between would be decoded wrong.
-fn receive(event: Event, frames: &SyncSender<Arrived>, damaged: &Notify, skipping: &mut bool) {
-    match event {
-        Event::Started { mode, .. } => say(&format!(
-            "the host sends {}x{}@{}",
-            mode.width, mode.height, mode.refresh_hz
-        )),
-        Event::Frame { frame, .. } if *skipping && !frame.info.keyframe => {}
-        Event::Frame { frame, delay } => {
-            let arrived = Arrived {
-                data: frame.data,
-                keyframe: frame.info.keyframe,
-                at: now(),
-                delay,
-            };
-            *skipping = matches!(frames.try_send(arrived), Err(TrySendError::Full(_)));
-            if *skipping {
-                damaged.notify_one();
+impl Board {
+    fn explain(&self) {
+        // What we wait for is more important.
+        if self.text(now()).is_none() {
+            self.until(LEAVE.into(), now() + EXPLAIN);
+        }
+    }
+}
+
+/// The nearest mode that a host can make. `None` if the desktop does not know the size.
+fn screen_mode((width, height): (u32, u32), millihertz: Option<u32>) -> Option<DisplayMode> {
+    // 59.94 Hz and the like count as the whole number next to them.
+    let hz = millihertz.map_or(60, |rate| (rate + 500) / 1000);
+    DisplayMode::new(width & !1, height & !1, hz.clamp(1, 500)).ok()
+}
+
+/// Passes on what comes from the host, without ever waiting.
+struct Receiver {
+    frames: SyncSender<Arrived>,
+    /// Set after a frame that did not fit, until the next keyframe, because the frames in
+    /// between would be decoded wrong.
+    skipping: bool,
+    /// Whether there was a picture already.
+    pictures: bool,
+    explain: bool,
+}
+
+impl Receiver {
+    fn receive(&mut self, event: Event, damaged: &Notify, board: &Board) {
+        match event {
+            Event::Started { mode, .. } => {
+                let mode = format!("{}x{}@{}", mode.width, mode.height, mode.refresh_hz);
+                say(&format!("the host sends {mode}"));
+                board.waiting("Waiting for the first picture ...".into(), now());
+            }
+            Event::Trouble(None) => board.clear(),
+            Event::Trouble(Some(trouble)) => {
+                let text = match trouble {
+                    Trouble::Silent => "The host does not answer. Waiting for it ...",
+                    Trouble::NoPicture => "The picture is late. The network may be slow ...",
+                };
+                say(text);
+                board.waiting(text.into(), now());
+            }
+            Event::Frame { frame, .. } if self.skipping && !frame.info.keyframe => {}
+            Event::Frame { frame, delay } => {
+                if !self.pictures {
+                    self.pictures = true;
+                    board.clear();
+                    if self.explain {
+                        board.explain();
+                    }
+                }
+                let arrived = Arrived {
+                    data: frame.data,
+                    keyframe: frame.info.keyframe,
+                    at: now(),
+                    delay,
+                };
+                self.skipping = matches!(self.frames.try_send(arrived), Err(TrySendError::Full(_)));
+                if self.skipping {
+                    damaged.notify_one();
+                }
             }
         }
     }
@@ -184,15 +341,44 @@ impl ApplicationHandler<End> for App {
         }
     }
 
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        self.find_screen(events);
+    }
+
     fn user_event(&mut self, events: &ActiveEventLoop, end: End) {
-        self.end = end;
-        events.exit();
+        match end {
+            End::Wanted => events.exit(),
+            End::Lost(why) => {
+                say(&format!("the connection ended: {why}"));
+                self.board.last(format!(
+                    "The connection ended\n\n{why}\n\nClose this window"
+                ));
+                self.end = Some(why);
+            }
+            End::Blind(why) => {
+                self.end = Some(why);
+                events.exit();
+            }
+        }
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::Resized(size) => self.size.set(size.into()),
+            WindowEvent::ModifiersChanged(keys) => self.keys = keys.state(),
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        physical_key: PhysicalKey::Code(KeyCode::KeyF),
+                        state: ElementState::Pressed,
+                        repeat: false,
+                        ..
+                    },
+                ..
+            } if self.keys.control_key() && self.keys.alt_key() && self.keys.shift_key() => {
+                self.switch_fullscreen();
+            }
             _ => {}
         }
     }
@@ -228,8 +414,13 @@ mod tests {
     #[test]
     fn after_a_frame_that_did_not_fit_only_a_keyframe_is_passed_on() {
         let (frames, waiting) = sync_channel(1);
-        let damaged = Notify::new();
-        let mut skipping = false;
+        let (damaged, board) = (Notify::new(), Board::default());
+        let mut receiver = Receiver {
+            frames,
+            skipping: false,
+            pictures: false,
+            explain: false,
+        };
         let mut arrive = |number: u32, keyframe| {
             let info = FrameInfo {
                 stream: 1,
@@ -244,7 +435,7 @@ mod tests {
                 lost_before: 0,
             };
             let event = Event::Frame { frame, delay: None };
-            receive(event, &frames, &damaged, &mut skipping);
+            receiver.receive(event, &damaged, &board);
         };
         let next = || waiting.try_recv().ok().map(|frame| frame.data[0]);
 
@@ -262,5 +453,14 @@ mod tests {
         assert_eq!(next(), Some(7));
         arrive(8, false);
         assert_eq!(next(), Some(8));
+    }
+
+    #[test]
+    fn hosts_are_asked_for_screens_they_can_make() {
+        let mode = |size, rate| screen_mode(size, rate).map(|mode| mode.to_string());
+        assert_eq!(mode((5120, 1440), Some(119_970)).unwrap(), "5120x1440@120");
+        assert_eq!(mode((1366, 767), Some(59_940)).unwrap(), "1366x766@60");
+        assert_eq!(mode((1920, 1080), None).unwrap(), "1920x1080@60");
+        assert_eq!(mode((0, 0), Some(60_000)), None);
     }
 }

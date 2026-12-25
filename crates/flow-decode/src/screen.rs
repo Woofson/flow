@@ -5,10 +5,12 @@ use std::sync::Arc;
 use ash::{khr, util::read_spv, vk};
 
 use crate::{
-    colour::{fit, rows},
+    colour::{Standard, fit, rows},
     decoder::{Picture, Vulkan},
     error::{Context, Error},
     player::Window,
+    text::draw,
+    upload::{Plane, Upload},
 };
 
 /// How long the graphics chip or the desktop may take before we give up on a picture.
@@ -39,7 +41,9 @@ pub struct Screen {
     pipeline: vk::Pipeline,
     sampler: vk::Sampler,
     descriptors: vk::DescriptorPool,
-    set: vk::DescriptorSet,
+    /// For the picture and for the notice.
+    sets: [vk::DescriptorSet; 2],
+    notice: Option<Notice>,
     commands: vk::CommandPool,
     buffer: vk::CommandBuffer,
     /// Signalled when the desktop has given us an image to draw into.
@@ -55,6 +59,12 @@ pub struct Screen {
     // Used last, in this order, when everything above is gone.
     vulkan: Vulkan,
     _window: Arc<dyn Window>,
+}
+
+/// Text on top of the picture.
+struct Notice {
+    size: (u32, u32),
+    upload: Upload,
 }
 
 /// One image of the window.
@@ -86,7 +96,8 @@ impl Screen {
             pipeline: vk::Pipeline::null(),
             sampler: vk::Sampler::null(),
             descriptors: vk::DescriptorPool::null(),
-            set: vk::DescriptorSet::null(),
+            sets: [vk::DescriptorSet::null(); 2],
+            notice: None,
             commands: vk::CommandPool::null(),
             buffer: vk::CommandBuffer::null(),
             free: vk::Semaphore::null(),
@@ -276,13 +287,13 @@ impl Screen {
         let sizes = [
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::SAMPLED_IMAGE)
-                .descriptor_count(2),
+                .descriptor_count(4),
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::SAMPLER)
-                .descriptor_count(1),
+                .descriptor_count(2),
         ];
         let pool = vk::DescriptorPoolCreateInfo::default()
-            .max_sets(1)
+            .max_sets(2)
             .pool_sizes(&sizes);
         let commands = vk::CommandPoolCreateInfo::default()
             .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER)
@@ -295,13 +306,14 @@ impl Screen {
             self.descriptors = device
                 .create_descriptor_pool(&pool, None)
                 .context("descriptors")?;
-            let layouts = [self.set_layout];
+            let layouts = [self.set_layout; 2];
             let sets = vk::DescriptorSetAllocateInfo::default()
                 .descriptor_pool(self.descriptors)
                 .set_layouts(&layouts);
-            self.set = device
+            let sets = device
                 .allocate_descriptor_sets(&sets)
-                .context("descriptors")?[0];
+                .context("descriptors")?;
+            self.sets = [sets[0], sets[1]];
             self.commands = device
                 .create_command_pool(&commands, None)
                 .context("commands")?;
@@ -425,6 +437,116 @@ impl Screen {
         Ok(())
     }
 
+    /// Changes the text that is drawn on top of every picture from now on, for a window
+    /// of this size.
+    pub fn notice(&mut self, text: Option<&str>, window: (u32, u32)) -> Result<(), Error> {
+        if let Some(old) = self.notice.take() {
+            // SAFETY: every drawing was waited for, so the chip is done with it.
+            unsafe { old.upload.destroy(&self.vulkan.device) };
+        }
+        let Some(text) = text else {
+            return Ok(());
+        };
+        let grey = draw(text, window);
+        let size = (grey.width, grey.height);
+        // The shader wants colour too. One neutral pixel is enough for all of it.
+        let planes = [
+            Plane {
+                size,
+                format: vk::Format::R8_UNORM,
+                bytes: &grey.pixels,
+            },
+            Plane {
+                size: (1, 1),
+                format: vk::Format::R8G8_UNORM,
+                bytes: &[128, 128],
+            },
+        ];
+        let upload = Upload::new(&self.vulkan, &planes)?;
+        let views: Vec<_> = upload.views().collect();
+        self.notice = Some(Notice { size, upload });
+        // SAFETY: the views were just made, and no drawing is going on.
+        unsafe { self.describe(self.sets[1], &views) };
+        Ok(())
+    }
+
+    /// Tells the shader where brightness and colour are.
+    ///
+    /// # Safety
+    ///
+    /// `set` must not be in use, and there must be two views, which live until the next
+    /// drawing with `set` is over.
+    unsafe fn describe(&self, set: vk::DescriptorSet, views: &[vk::ImageView]) {
+        let image = |view: vk::ImageView| {
+            [vk::DescriptorImageInfo::default()
+                .image_view(view)
+                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)]
+        };
+        let (luma, chroma) = (image(views[0]), image(views[1]));
+        let sampler = [vk::DescriptorImageInfo::default().sampler(self.sampler)];
+        let write = |binding, kind| {
+            vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(binding)
+                .descriptor_type(kind)
+        };
+        let sampled = vk::DescriptorType::SAMPLED_IMAGE;
+        let writes = [
+            write(0, sampled).image_info(&luma),
+            write(1, sampled).image_info(&chroma),
+            write(2, vk::DescriptorType::SAMPLER).image_info(&sampler),
+        ];
+        // SAFETY: the caller promises that the set is free and the views are valid.
+        unsafe { self.vulkan.device.update_descriptor_sets(&writes, &[]) };
+    }
+
+    /// Adds the drawing of one picture at this place.
+    ///
+    /// # Safety
+    ///
+    /// The command buffer must be recording inside of the render pass, and `set` must
+    /// have been described.
+    unsafe fn paint(
+        &self,
+        set: vk::DescriptorSet,
+        [x, y, width, height]: [f32; 4],
+        settings: [f32; SETTINGS],
+    ) {
+        let device = &self.vulkan.device;
+        let viewport = vk::Viewport {
+            x,
+            y,
+            width,
+            height,
+            min_depth: 0.0,
+            max_depth: 1.0,
+        };
+        // The triangle is larger than the picture, so it is cut off here.
+        let cut = vk::Rect2D {
+            offset: vk::Offset2D {
+                x: x as i32,
+                y: y as i32,
+            },
+            extent: vk::Extent2D {
+                width: width as u32,
+                height: height as u32,
+            },
+        };
+        let graphics = vk::PipelineBindPoint::GRAPHICS;
+        let pixel = vk::ShaderStageFlags::FRAGMENT;
+        let settings: Vec<u8> = settings.into_iter().flat_map(f32::to_ne_bytes).collect();
+        // SAFETY: the caller promises that commands can be added here. The rest belongs
+        // to this device, and the settings have the size that the layout says.
+        unsafe {
+            device.cmd_bind_pipeline(self.buffer, graphics, self.pipeline);
+            device.cmd_set_viewport(self.buffer, 0, &[viewport]);
+            device.cmd_set_scissor(self.buffer, 0, &[cut]);
+            device.cmd_bind_descriptor_sets(self.buffer, graphics, self.layout, 0, &[set], &[]);
+            device.cmd_push_constants(self.buffer, self.layout, pixel, 0, &settings);
+            device.cmd_draw(self.buffer, 3, 1, 0, 0);
+        }
+    }
+
     /// Draws a picture, or black, and waits until the graphics chip is done. Returns
     /// false if the desktop did not take it.
     pub fn show(&mut self, picture: Option<&Picture>, size: (u32, u32)) -> Result<bool, Error> {
@@ -503,26 +625,7 @@ impl Screen {
                         .subresource_range(WHOLE.aspect_mask(plane.aspect));
                     views.push(device.create_image_view(&view, None).context("a view")?);
                 }
-                let image = |view: vk::ImageView| {
-                    [vk::DescriptorImageInfo::default()
-                        .image_view(view)
-                        .image_layout(readable)]
-                };
-                let (luma, chroma) = (image(views[0]), image(views[1]));
-                let sampler = [vk::DescriptorImageInfo::default().sampler(self.sampler)];
-                let write = |binding, kind| {
-                    vk::WriteDescriptorSet::default()
-                        .dst_set(self.set)
-                        .dst_binding(binding)
-                        .descriptor_type(kind)
-                };
-                let sampled = vk::DescriptorType::SAMPLED_IMAGE;
-                let writes = [
-                    write(0, sampled).image_info(&luma),
-                    write(1, sampled).image_info(&chroma),
-                    write(2, vk::DescriptorType::SAMPLER).image_info(&sampler),
-                ];
-                device.update_descriptor_sets(&writes, &[]);
+                self.describe(self.sets[0], views);
             }
 
             let once = vk::CommandBufferBeginInfo::default()
@@ -530,6 +633,11 @@ impl Screen {
             device
                 .begin_command_buffer(self.buffer, &once)
                 .context("commands")?;
+            if let Some(notice) = &self.notice
+                && !notice.upload.done
+            {
+                notice.upload.record(device, self.buffer);
+            }
             let barriers: Vec<_> = turns
                 .iter()
                 .map(|turn| {
@@ -573,51 +681,12 @@ impl Screen {
                 .clear_values(&black);
             device.cmd_begin_render_pass(self.buffer, &pass, vk::SubpassContents::INLINE);
             if let Some(picture) = picture {
-                let [x, y, width, height] =
-                    fit(picture.size(), (self.size.width, self.size.height));
-                let viewport = vk::Viewport {
-                    x,
-                    y,
-                    width,
-                    height,
-                    min_depth: 0.0,
-                    max_depth: 1.0,
-                };
-                // The triangle is larger than the picture, so it is cut off here.
-                let cut = vk::Rect2D {
-                    offset: vk::Offset2D {
-                        x: x as i32,
-                        y: y as i32,
-                    },
-                    extent: vk::Extent2D {
-                        width: width as u32,
-                        height: height as u32,
-                    },
-                };
-                let graphics = vk::PipelineBindPoint::GRAPHICS;
-                device.cmd_bind_pipeline(self.buffer, graphics, self.pipeline);
-                device.cmd_set_viewport(self.buffer, 0, &[viewport]);
-                device.cmd_set_scissor(self.buffer, 0, &[cut]);
-                device.cmd_bind_descriptor_sets(
-                    self.buffer,
-                    graphics,
-                    self.layout,
-                    0,
-                    &[self.set],
-                    &[],
-                );
-                let settings: Vec<u8> = settings(picture)
-                    .into_iter()
-                    .flat_map(f32::to_ne_bytes)
-                    .collect();
-                device.cmd_push_constants(
-                    self.buffer,
-                    self.layout,
-                    vk::ShaderStageFlags::FRAGMENT,
-                    0,
-                    &settings,
-                );
-                device.cmd_draw(self.buffer, 3, 1, 0, 0);
+                let place = fit(picture.size(), (self.size.width, self.size.height));
+                self.paint(self.sets[0], place, for_picture(picture));
+            }
+            if let Some(notice) = &self.notice {
+                let place = place(notice.size, self.size, picture.is_some());
+                self.paint(self.sets[1], place, for_notice(notice.size));
             }
             device.cmd_end_render_pass(self.buffer);
             device.end_command_buffer(self.buffer).context("commands")?;
@@ -662,6 +731,9 @@ impl Screen {
                 .wait_for_fences(&[self.done], true, PATIENCE)
                 .context("drawing")?;
             device.reset_fences(&[self.done]).context("drawing")?;
+            if let Some(notice) = &mut self.notice {
+                notice.upload.done = true;
+            }
             match shown {
                 Ok(poor) => self.stale = poor,
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => self.stale = true,
@@ -672,29 +744,64 @@ impl Screen {
     }
 }
 
-/// The numbers for the shader.
-fn settings(picture: &Picture) -> [f32; SETTINGS] {
-    let (size, stored) = (picture.size(), picture.stored());
+/// The numbers for the shader. `stored` is the size in memory, and `used` is how much of
+/// it is picture. `last_chroma` is the middle of the last pixel with colour.
+fn settings(
+    used: (u32, u32),
+    stored: (u32, u32),
+    last_chroma: [f32; 2],
+    colours: [[f32; 4]; 3],
+) -> [f32; SETTINGS] {
     let (width, height) = (stored.0 as f32, stored.1 as f32);
-    let (right, bottom) = (size.0 as f32, size.1 as f32);
+    let (right, bottom) = (used.0 as f32, used.1 as f32);
     let mut settings = [0.0; SETTINGS];
-    settings[..8].copy_from_slice(&[
+    settings[..6].copy_from_slice(&[
         right / width,
         bottom / height,
         (right - 0.5) / width,
         (bottom - 0.5) / height,
-        // Colour has half as many pixels in each direction.
-        (right - 1.0) / width,
-        (bottom - 1.0) / height,
-        0.0,
-        0.0,
+        last_chroma[0],
+        last_chroma[1],
     ]);
-    let (standard, full_range) = picture.colours();
     let (parts, _) = settings[8..].as_chunks_mut::<4>();
-    for (to, row) in parts.iter_mut().zip(rows(standard, full_range)) {
+    for (to, row) in parts.iter_mut().zip(colours) {
         *to = row;
     }
     settings
+}
+
+fn for_picture(picture: &Picture) -> [f32; SETTINGS] {
+    let (size, stored) = (picture.size(), picture.stored());
+    // Colour has half as many pixels in each direction.
+    let last_chroma = [
+        (size.0 as f32 - 1.0) / stored.0 as f32,
+        (size.1 as f32 - 1.0) / stored.1 as f32,
+    ];
+    let (standard, full_range) = picture.colours();
+    settings(size, stored, last_chroma, rows(standard, full_range))
+}
+
+fn for_notice(size: (u32, u32)) -> [f32; SETTINGS] {
+    settings(size, size, [0.5; 2], rows(Standard::Bt709, true))
+}
+
+/// Where a notice goes: in the middle, or near the bottom if there is a picture. It is
+/// only made smaller if the window is too small.
+fn place(notice: (u32, u32), window: vk::Extent2D, picture: bool) -> [f32; 4] {
+    let (right, bottom) = (window.width as f32, window.height as f32);
+    let scale = (right / notice.0 as f32).min(bottom / notice.1 as f32);
+    let scale = scale.min(1.0);
+    let (width, height) = (
+        (notice.0 as f32 * scale).floor(),
+        (notice.1 as f32 * scale).floor(),
+    );
+    let down = if picture { 0.95 } else { 0.5 };
+    [
+        ((right - width) / 2.0).floor(),
+        ((bottom - height) * down).floor(),
+        width,
+        height,
+    ]
 }
 
 impl Target {
@@ -718,6 +825,9 @@ impl Drop for Screen {
         // things that were never made, are ignored. The device itself lives longer.
         unsafe {
             let _ = device.device_wait_idle();
+            if let Some(notice) = self.notice.take() {
+                notice.upload.destroy(device);
+            }
             for target in self.targets.drain(..) {
                 target.destroy(device);
             }
@@ -733,5 +843,27 @@ impl Drop for Screen {
             device.destroy_render_pass(self.pass, None);
             self.surfaces.destroy_surface(self.surface, None);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notices_stay_inside_the_window() {
+        let window = |width, height| vk::Extent2D { width, height };
+        assert_eq!(
+            place((400, 100), window(1920, 1080), false),
+            [760.0, 490.0, 400.0, 100.0]
+        );
+        assert_eq!(
+            place((400, 100), window(1920, 1080), true),
+            [760.0, 931.0, 400.0, 100.0]
+        );
+        assert_eq!(
+            place((400, 100), window(200, 300), false),
+            [0.0, 125.0, 200.0, 50.0]
+        );
     }
 }

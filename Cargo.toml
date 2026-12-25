@@ -34,6 +34,7 @@ ffmpeg-sys-next = { version = "9.1.1", default-features = false, features = ["av
 gbm = { version = "0.18", default-features = false }
 libloading = "0.8"
 naga = { version = "31", features = ["spv-out", "wgsl-in"] }
+noto-sans-mono-bitmap = { version = "0.4", default-features = false, features = ["regular", "size_24", "size_32", "unicode-basic-latin", "unicode-latin-1-supplement"] }
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 quinn-proto = { version = "0.11.19", default-features = false }
 raw-window-handle = "0.6"

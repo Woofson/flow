@@ -11,6 +11,10 @@ mod error;
 mod player;
 #[cfg(target_os = "linux")]
 mod screen;
+#[cfg(target_os = "linux")]
+mod text;
+#[cfg(target_os = "linux")]
+mod upload;
 
 #[cfg(target_os = "linux")]
 pub use decoder::{Method, Picture};

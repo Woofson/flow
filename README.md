@@ -9,7 +9,8 @@ with its own protocol.
 
 > **Early development.** Today a Linux or Windows host can stream a virtual display, and
 > a first client for Linux shows it in a window. You can only watch: there is no mouse,
-> keyboard or sound yet. The client has only been tried on the same computer as the host.
+> keyboard or sound yet. The client has been tried on the same computer and over a wired
+> network.
 
 ## What it is going to do
 
@@ -81,6 +82,10 @@ flow-host key                                 # on the host
 flow-host serve --listen 0.0.0.0:47600        # on the host
 flow-client connect HOST_ADDRESS:47600 --key HOST_KEY
 ```
+
+The host makes a screen of the same size as yours, unless you add something like
+`--mode 1920x1080@60`. Start with `--fullscreen`, or press Ctrl+Alt+Shift+F to switch. The
+window says what it is waiting for when something takes long.
 
 On Windows you also need
 [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver),

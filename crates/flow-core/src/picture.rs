@@ -106,6 +106,11 @@ impl Picture {
         self.unusable += 1;
     }
 
+    /// Whether the newest frame that is known of could not be passed on so far.
+    pub fn is_behind(&self) -> bool {
+        self.shown.is_none() || self.shown != self.newest
+    }
+
     /// Whether to ask the host for a keyframe now. Returns the number to send in
     /// `Recover`. Call this when `next_frame` has returned `None`.
     pub fn recover(&mut self, now: Duration) -> Option<u32> {
@@ -201,7 +206,9 @@ mod tests {
         }
         assert_eq!(numbers(&mut picture, ms(1)), [0, 1]);
         assert_eq!(picture.recover(ms(900)), None);
+        assert!(!picture.is_behind());
         picture.damaged();
+        assert!(picture.is_behind());
         assert_eq!(picture.recover(ms(900)), Some(1));
         assert_eq!(picture.recover(ms(901)), None);
         add(&mut picture, 2, false, ms(902));

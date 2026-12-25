@@ -668,6 +668,7 @@ dependencies = [
  "ash-window",
  "ffmpeg-sys-next",
  "naga",
+ "noto-sans-mono-bitmap",
  "raw-window-handle",
 ]
 
@@ -1158,6 +1159,12 @@ dependencies = [
  "memchr",
  "minimal-lexical",
 ]
+
+[[package]]
+name = "noto-sans-mono-bitmap"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09b7b72dee69e4110d1b91fb8d497c1b74a54082da5738dff84136142c4f767b"
 
 [[package]]
 name = "num-traits"

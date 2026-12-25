@@ -57,8 +57,14 @@ impl Player {
         self.screen.show(Some(picture), size)
     }
 
-    /// Makes a window of this size black.
+    /// Makes a window of this size black, except for a notice.
     pub fn clear(&mut self, size: (u32, u32)) -> Result<bool, Error> {
         self.screen.show(None, size)
+    }
+
+    /// Changes the text that is on top of everything drawn from now on, in a window of
+    /// this size.
+    pub fn notice(&mut self, text: Option<&str>, size: (u32, u32)) -> Result<(), Error> {
+        self.screen.notice(text, size)
     }
 }

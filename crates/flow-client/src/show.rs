@@ -16,7 +16,7 @@ use flow_platform_linux::now;
 use tokio::sync::{Notify, oneshot};
 use winit::window::Window;
 
-use crate::say;
+use crate::{board::Board, say};
 
 /// How often to look whether the window has a new size while no video comes.
 const LOOK: Duration = Duration::from_millis(50);
@@ -55,9 +55,13 @@ pub fn show(
     ready: oneshot::Sender<()>,
     frames: &Receiver<Arrived>,
     damaged: &Notify,
+    board: &Board,
 ) -> Result<(), Box<dyn Error>> {
     let mut at = size.get();
     let mut player = Player::new(window, at, method)?;
+    let mut said: Option<String> = None;
+    // Something changed that is not on the screen yet.
+    let mut due = false;
     say(&format!(
         "decoding on {} with {}",
         player.chip(),
@@ -71,18 +75,23 @@ pub fn show(
     let mut broken = false;
     loop {
         let first = match frames.recv_timeout(LOOK) {
-            Ok(frame) => frame,
-            Err(RecvTimeoutError::Timeout) => {
-                if at != size.get() {
-                    at = size.get();
-                    match &last {
-                        Some(picture) => player.show(picture, at)?,
-                        None => player.clear(at)?,
-                    };
-                }
-                continue;
-            }
+            Ok(frame) => Some(frame),
+            Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => break,
+        };
+        let text = board.text(now());
+        if said != text || at != size.get() {
+            (said, at, due) = (text, size.get(), true);
+            player.notice(said.as_deref(), at)?;
+        }
+        let Some(first) = first else {
+            if due {
+                due = !match &last {
+                    Some(picture) => player.show(picture, at)?,
+                    None => player.clear(at)?,
+                };
+            }
+            continue;
         };
         // Every frame has to be decoded, but only the newest one is worth showing.
         let mut newest = None;
@@ -118,9 +127,9 @@ pub fn show(
         let Some((picture, arrived, delay)) = newest else {
             continue;
         };
-        at = size.get();
         let start = now();
         if player.show(&picture, at)? {
+            due = false;
             let end = now();
             report.shown += 1;
             report.draw.add(end.saturating_sub(start));

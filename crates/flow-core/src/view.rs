@@ -17,6 +17,18 @@ use crate::{
 
 /// How often the clocks are compared.
 const PING: Duration = Duration::from_millis(200);
+/// After this long, the user should know that something is wrong. The host answers every
+/// ping, so more than a few lost ones mean that the network is in trouble.
+const LONG: Duration = Duration::from_secs(1);
+
+/// Why there is no new picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// Nothing at all comes from the host.
+    Silent,
+    /// The host answers, but no whole picture comes.
+    NoPicture,
+}
 
 pub enum Event {
     /// Video in this format follows.
@@ -27,6 +39,8 @@ pub enum Event {
         /// From being shown on the host until now, once the clocks are compared.
         delay: Option<Duration>,
     },
+    /// Something has been wrong for a while, or not any more.
+    Trouble(Option<Trouble>),
 }
 
 /// Runs until the connection ends, and returns why. `event` must return quickly, because
@@ -48,6 +62,9 @@ pub async fn view(
     let mut picture: Option<(u16, Picture)> = None;
     let mut clock = Clock::default();
     let mut ping = time::interval(PING);
+    let mut heard = now();
+    let mut good = now();
+    let mut trouble = None;
     if let Err(error) = sender.send(&Message::Start { mode }).await {
         return last_words(&mut receiver, error).await;
     }
@@ -56,13 +73,16 @@ pub async fn view(
         let wait = wake.map(|wake| wake.saturating_sub(now()));
         let result = tokio::select! {
             datagram = datagrams.receive() => datagram.map(|datagram| {
+                heard = now();
                 // Before `Started`, it is not known what this belongs to. If something
                 // is missing then, the host is asked for it later. A bad packet is lost.
                 if let Some((_, picture)) = &mut picture {
                     let _ = picture.packet(datagram.as_ref(), now());
                 }
             }),
-            message = receiver.next() => match message {
+            message = receiver.next() => {
+              heard = now();
+              match message {
                 Ok(Message::Started { stream, codec, mode }) => {
                     picture = Some((stream, Picture::new(stream)));
                     event(Event::Started { codec, mode });
@@ -81,9 +101,28 @@ pub async fn view(
                 Ok(Message::Refused { reason }) => Err(Error::Refused(reason)),
                 Ok(_) => Ok(()),
                 Err(error) => Err(error),
+              }
             },
             _ = ping.tick() => {
-                sender.send(&Message::Ping { sent: now().as_micros() as u64 }).await
+                let now = now();
+                // Before `Started`, the host is still making the screen.
+                let behind = picture.as_ref().is_some_and(|(_, picture)| picture.is_behind());
+                if !behind {
+                    good = now;
+                }
+                let long = |since: Duration| now.saturating_sub(since) >= LONG;
+                let found = if long(heard) {
+                    Some(Trouble::Silent)
+                } else if long(good) {
+                    Some(Trouble::NoPicture)
+                } else {
+                    None
+                };
+                if found != trouble {
+                    trouble = found;
+                    event(Event::Trouble(trouble));
+                }
+                sender.send(&Message::Ping { sent: now.as_micros() as u64 }).await
             }
             () = damaged.notified() => {
                 if let Some((_, picture)) = &mut picture {
@@ -107,6 +146,7 @@ pub async fn view(
                 let micros = here - i128::from(frame.info.captured);
                 Duration::from_micros(micros.clamp(0, u64::MAX.into()) as u64)
             });
+            good = now();
             event(Event::Frame { frame, delay });
         }
         if let Some(number) = picture.recover(now()) {

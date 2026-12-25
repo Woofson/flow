@@ -139,7 +139,8 @@ The native client is the full product. The web client covers convenience and lig
 **Native requirements**
 
 - An on-screen overlay shows latency per stage, loss, bitrate and codec.
-- A key combination always releases the mouse and keyboard.
+- A key combination always releases the mouse and keyboard. Ctrl+Alt+Shift+F switches full screen on and off.
+- The window opens at once. When something takes long or goes wrong, it says what, in plain words.
 - Clients report their decoders at connect, and the host never sends a format the client cannot decode.
 
 ## USB gateway

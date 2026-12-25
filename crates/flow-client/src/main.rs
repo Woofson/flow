@@ -10,6 +10,8 @@ use flow_core::{
 };
 
 #[cfg(target_os = "linux")]
+mod board;
+#[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 mod show;
@@ -47,8 +49,12 @@ struct ConnectArgs {
     #[arg(long)]
     key: Fingerprint,
     /// Size and refresh rate of the screen that the host makes, as WIDTHxHEIGHT@HZ.
-    #[arg(long, default_value = "1920x1080@60")]
-    mode: DisplayMode,
+    /// Normally the same as the screen that the window is on.
+    #[arg(long)]
+    mode: Option<DisplayMode>,
+    /// Start in full screen. Ctrl+Alt+Shift+F switches it on and off.
+    #[arg(long)]
+    fullscreen: bool,
     /// How to decode: vulkan or vaapi. Normally the best one for the graphics chip.
     #[arg(long)]
     decoder: Option<String>,

@@ -17,7 +17,7 @@ use flow_core::{
     encode::{Encoded, Encoder},
     identity::Identity,
     live::{End, Live, Report, stream},
-    view::{Event, view},
+    view::{Event, Trouble, view},
 };
 use flow_proto::control::{Capability, Mode};
 use tokio::{sync::Notify, task, time};
@@ -137,12 +137,15 @@ struct Seen {
     pictures: Vec<(u32, Duration, Duration)>,
     /// The last frame that was decoded.
     decoded: u32,
+    troubles: Vec<Option<Trouble>>,
 }
 
 impl Seen {
     fn event(&mut self, event: Event) {
-        let Event::Frame { frame, delay } = event else {
-            return;
+        let (frame, delay) = match event {
+            Event::Started { .. } => return,
+            Event::Trouble(trouble) => return self.troubles.push(trouble),
+            Event::Frame { frame, delay } => (frame, delay),
         };
         let number = |at: usize| u32::from_be_bytes(frame.data[at..at + 4].try_into().unwrap());
         let (count, needs, picture) = (number(0), number(4), number(8));
@@ -245,6 +248,31 @@ async fn run<F: Future<Output = ()>>(
         end,
         reason,
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_client_knows_when_the_host_is_silent() {
+    let outcome = run(12.5e6, 10_000_000, u32::MAX, |down, _| async move {
+        // Too short to mention, and then too long.
+        for (up, gone) in [(1000, 300), (1000, 2000)] {
+            time::sleep(Duration::from_millis(up)).await;
+            down.store(true, Ordering::Relaxed);
+            time::sleep(Duration::from_millis(gone)).await;
+            down.store(false, Ordering::Relaxed);
+        }
+        // QUIC tries again after longer and longer pauses, up to about as long as the
+        // network was gone.
+        time::sleep(Duration::from_millis(3000)).await;
+    })
+    .await;
+    let troubles = outcome.seen.troubles;
+    assert_eq!(
+        troubles.first(),
+        Some(&Some(Trouble::Silent)),
+        "{troubles:?}"
+    );
+    assert_eq!(troubles.last(), Some(&None), "{troubles:?}");
+    assert!(troubles.len() <= 3, "{troubles:?}");
 }
 
 /// The reason and the end of the connection arrive almost together.
