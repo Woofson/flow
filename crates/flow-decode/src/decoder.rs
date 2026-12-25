@@ -23,6 +23,12 @@ const ONLY: &str = "only 8-bit 4:2:0 video can be shown so far";
 /// The processor gets slower again with too many threads.
 const MAX_THREADS: usize = 16;
 
+/// Pictures in use besides those that the decoder needs: the one on the screen, and the
+/// one that is drawn next.
+const SPARE: i32 = 2;
+/// The same if another thread feeds the decoder: some more are on their way.
+const SPARE_AHEAD: i32 = SPARE + 4;
+
 /// How video is decoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
@@ -404,6 +410,35 @@ impl Picture {
     }
 }
 
+/// A frame that the graphics chip may still be working on.
+pub struct Fed(Frame);
+
+// SAFETY: this is the only owner of the `AVFrame`. What it points to is shared through
+// FFmpeg's reference counts and pools, which may be used from any thread.
+unsafe impl Send for Fed {}
+
+/// Gives frames to the graphics chip on a thread of its own, so that the chip can start
+/// with the next one while the last one is drawn.
+pub struct Feeder(Decoder);
+
+// SAFETY: nobody else has this decoder's context and packet, and it is only used through
+// `&mut self`. It shares the open chip through reference counts. It is always one for
+// VAAPI, whose displays may be used by several threads, and never touches the Vulkan
+// queue, which belongs to the thread that draws.
+unsafe impl Send for Feeder {}
+
+impl Feeder {
+    /// Takes one whole frame, under the same rules as `Player::decode`.
+    pub fn feed(&mut self, frame: &[u8]) -> Result<Option<Fed>, Error> {
+        self.0.feed(frame)
+    }
+
+    /// Whether the graphics chip cannot decode this video at all.
+    pub fn is_refused(&self) -> bool {
+        self.0.is_refused()
+    }
+}
+
 pub struct Decoder {
     context: *mut ff::AVCodecContext,
     packet: *mut ff::AVPacket,
@@ -416,6 +451,10 @@ pub struct Decoder {
 
 impl Decoder {
     pub fn new(vulkan: Vulkan) -> Result<Self, Error> {
+        Self::with_spare(vulkan, SPARE)
+    }
+
+    fn with_spare(vulkan: Vulkan, spare: i32) -> Result<Self, Error> {
         // SAFETY: the calls get valid pointers, and all results are checked. `Drop` frees
         // what there is if a later step fails.
         unsafe {
@@ -446,8 +485,7 @@ impl Decoder {
             }
             // More threads would each hold back a frame.
             context.thread_count = 1;
-            // The one that is on the screen, besides those that the decoder needs.
-            context.extra_hw_frames = 2;
+            context.extra_hw_frames = spare;
             let (device, choose) = match &decoder.vulkan.vaapi {
                 Some(vaapi) => (vaapi, choose_vaapi as unsafe extern "C" fn(_, _) -> _),
                 None => (&decoder.vulkan.buffer, choose_vulkan as _),
@@ -478,7 +516,25 @@ impl Decoder {
         Self::new(vulkan)
     }
 
+    /// One for another thread, which decodes from then on while this one only does
+    /// `finish`. `None` if that is not possible: with Vulkan, decoding and drawing share
+    /// queues, and on the processor, nothing would be left to wait for.
+    pub fn feeder(&self) -> Result<Option<Feeder>, Error> {
+        let Some(vaapi) = &self.vulkan.vaapi else {
+            return Ok(None);
+        };
+        let mut vulkan = self.vulkan.another()?;
+        vulkan.vaapi = Some(vaapi.another()?);
+        Self::with_spare(vulkan, SPARE_AHEAD).map(|decoder| Some(Feeder(decoder)))
+    }
+
     pub fn decode(&mut self, data: &[u8]) -> Result<Option<Picture>, Error> {
+        let fed = self.feed(data)?;
+        fed.map(|fed| self.finish(fed)).transpose()
+    }
+
+    /// Starts to decode. The graphics chip may go on after this has returned.
+    fn feed(&mut self, data: &[u8]) -> Result<Option<Fed>, Error> {
         let size = i32::try_from(data.len()).map_err(|_| Error::Missing("a smaller frame"))?;
         let decoded = Frame::new()?;
         // SAFETY: `av_new_packet` makes room for `size` bytes, which are copied from a
@@ -495,7 +551,11 @@ impl Decoder {
             return Ok(None);
         }
         check("decoding", code)?;
+        Ok(Some(Fed(decoded)))
+    }
 
+    /// Makes a picture that can be drawn. With VAAPI, this waits for the graphics chip.
+    pub fn finish(&mut self, Fed(decoded): Fed) -> Result<Picture, Error> {
         let about = decoded.get();
         let size = (about.width.max(0) as u32, about.height.max(0) as u32);
         let standard = match about.colorspace {
@@ -522,13 +582,13 @@ impl Decoder {
                 if size.0 == 0 || size.1 == 0 || !planes.into_iter().all(good) {
                     return Err(Error::Missing("the decoder made an empty picture"));
                 }
-                return Ok(Some(Picture {
+                return Ok(Picture {
                     frame: decoded,
                     size,
                     stored: size,
                     standard,
                     full_range,
-                }));
+                });
             }
             Method::Vaapi => self.share(&decoded)?,
         };
@@ -545,13 +605,13 @@ impl Decoder {
         if pool.sw_format != ff::AVPixelFormat::AV_PIX_FMT_NV12 {
             return Err(Error::Missing(ONLY));
         }
-        Ok(Some(Picture {
+        Ok(Picture {
             stored: (pool.width.max(1) as u32, pool.height.max(1) as u32),
             frame,
             size,
             standard,
             full_range,
-        }))
+        })
     }
 
     /// Makes a VAAPI frame visible in Vulkan. The picture itself is not copied.

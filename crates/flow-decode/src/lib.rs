@@ -19,7 +19,7 @@ mod screen;
 mod upload;
 
 #[cfg(target_os = "linux")]
-pub use decoder::{Method, Picture};
+pub use decoder::{Fed, Feeder, Method, Picture};
 #[cfg(target_os = "linux")]
 pub use error::Error;
 #[cfg(target_os = "linux")]

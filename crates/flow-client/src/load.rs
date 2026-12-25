@@ -28,6 +28,9 @@ const TRIAL: Duration = Duration::from_secs(20);
 const BUSY: u32 = 70;
 /// With twice as many pictures, it may become this busy.
 const ROOM: u32 = 75;
+/// The same if decoding and drawing overlap. They count as one after the other, so all of
+/// the time is not the limit yet.
+const ROOM_OVERLAPPING: u32 = 110;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Step {
@@ -48,6 +51,7 @@ struct State {
     every: u16,
     asked: Option<Duration>,
     deaf: bool,
+    room_ends: u32,
     /// About the look that goes on now.
     since: Duration,
     arrived: u32,
@@ -72,6 +76,7 @@ impl Default for State {
             every: 1,
             asked: None,
             deaf: false,
+            room_ends: ROOM,
             since: Duration::ZERO,
             arrived: 0,
             late: 0,
@@ -104,6 +109,11 @@ impl Load {
         let mut state = self.state();
         state.refresh_hz = refresh_hz;
         state.look_again(now);
+    }
+
+    /// Whether the next picture is decoded while one is drawn.
+    pub fn overlaps(&self, overlaps: bool) {
+        self.state().room_ends = if overlaps { ROOM_OVERLAPPING } else { ROOM };
     }
 
     pub fn arrived(&self) {
@@ -197,7 +207,12 @@ impl Load {
         // Less than the host may send says nothing about more than that.
         let full = f64::from(arrived) / time.as_secs_f64()
             >= f64::from(state.refresh_hz / state.every) * 0.75;
-        if state.every == 1 || state.deaf || !full || late * 50 > arrived || percent * 2 > ROOM {
+        if state.every == 1
+            || state.deaf
+            || !full
+            || late * 50 > arrived
+            || percent * 2 > state.room_ends
+        {
             state.room = Duration::ZERO;
             return None;
         }
@@ -293,6 +308,19 @@ mod tests {
         let steps = pretend.run(60);
         assert_eq!(steps.len(), 1, "{steps:?}");
         assert!((9..=12).contains(&steps[0].0) && steps[0].1 == Step::Ask(1));
+    }
+
+    #[test]
+    fn overlapping_leaves_more_room() {
+        // 8 ms for each picture is half of the time at 60 per second.
+        let more = |overlaps| {
+            let mut pretend = Pretend::new(12_000);
+            pretend.load.overlaps(overlaps);
+            pretend.run(5);
+            pretend.cost = Duration::from_millis(8);
+            pretend.run(15).len()
+        };
+        assert_eq!((more(false), more(true)), (0, 1));
     }
 
     #[test]

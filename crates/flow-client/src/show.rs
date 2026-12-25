@@ -3,16 +3,16 @@
 use std::{
     error::Error,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     thread,
     time::Duration,
 };
 
 use flow_core::{stats::Times, view::Wishes};
-use flow_decode::{Artist, Method, Notice, Picture, Player, Scene, Tone};
+use flow_decode::{Artist, Fed, Feeder, Method, Notice, Picture, Player, Scene, Tone};
 use flow_platform_linux::now;
 use tokio::sync::oneshot;
 use winit::window::Window;
@@ -137,7 +137,7 @@ pub fn show(
     window: Arc<Window>,
     method: Option<Method>,
     ready: oneshot::Sender<()>,
-    frames: &Receiver<Arrived>,
+    frames: Receiver<Arrived>,
     shared: &Shared,
 ) -> Result<(), Box<dyn Error>> {
     let artist = Artist::new()?;
@@ -188,66 +188,196 @@ fn play(
     window: Arc<Window>,
     method: Option<Method>,
     ready: oneshot::Sender<()>,
-    frames: &Receiver<Arrived>,
+    frames: Receiver<Arrived>,
     shared: &Shared,
     scene: &Mutex<Arc<Scene>>,
 ) -> Result<(), Box<dyn Error>> {
-    let Shared {
-        size,
-        wishes,
-        board,
-        pace,
-        meter,
-        load,
-    } = shared;
-    let mut at = size.get();
-    let mut player = Player::new(window, at, method)?;
-    let mut above = Arc::<Scene>::default();
-    // Something changed that is not on the screen yet.
-    let mut due = false;
+    let at = shared.size.get();
+    let player = Player::new(window, at, method)?;
     say(&format!(
         "decoding on {} with {}",
         player.chip(),
         player.method()
     ));
-    let mut method = player.method();
-    meter.decodes_with(method);
+    shared.meter.decodes_with(player.method());
+    let feeder = player.feeder()?;
+    let mut stage = Stage {
+        player,
+        shared,
+        scene,
+        above: Arc::default(),
+        at,
+        due: false,
+        last: None,
+        busy_until: Duration::ZERO,
+        report: Report::default(),
+    };
     let _ = ready.send(());
-    let mut report = Report::default();
-    // Kept to draw it again when the window changes its size.
-    let mut last: Option<Picture> = None;
+    let left = match feeder {
+        Some(feeder) => overlapping(&mut stage, feeder, frames)?,
+        None => Some((None, frames)),
+    };
+    if let Some((first, frames)) = left {
+        in_turn(&mut stage, first, &frames)?;
+    }
+    stage.report.print();
+    let busy = shared.load.percent();
+    say(&format!("busy at the end: {busy}% of the time"));
+    Ok(())
+}
+
+/// When the parts of the way of one picture began.
+struct Way {
+    arrived: Duration,
+    /// The decoder got it.
+    begin: Duration,
+    decoded: Duration,
+    network: Option<Duration>,
+}
+
+/// The window, with what is in it now.
+struct Stage<'a> {
+    /// Kept to draw it again when the window changes its size. Gone before the player.
+    last: Option<Picture>,
+    player: Player,
+    shared: &'a Shared<'a>,
+    /// What should lie on top, and what does.
+    scene: &'a Mutex<Arc<Scene>>,
+    above: Arc<Scene>,
+    /// The size of the window.
+    at: (u32, u32),
+    /// Something changed that is not on the screen yet.
+    due: bool,
+    /// Until then, the time counts as busy already.
+    busy_until: Duration,
+    report: Report,
+}
+
+impl Stage<'_> {
+    /// How long to wait for a picture before something else may have to be drawn.
+    fn patience(&self) -> Duration {
+        if self.above.is_moving() {
+            LOOK_CLOSER
+        } else {
+            LOOK
+        }
+    }
+
+    fn look_for_changes(&mut self) -> Result<(), Box<dyn Error>> {
+        let scene = self.scene;
+        // Let go of at once, because the other thread must not wait for the drawing.
+        let newest = scene.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if !Arc::ptr_eq(&self.above, &newest) {
+            self.above = newest;
+            self.due = true;
+            self.player.lay_over(&self.above)?;
+        }
+        let size = self.shared.size.get();
+        if self.at != size {
+            self.at = size;
+            self.due = true;
+        }
+        Ok(())
+    }
+
+    /// Draws the last picture again if something around it has changed.
+    fn draw_again(&mut self) -> Result<(), Box<dyn Error>> {
+        if !self.due {
+            return Ok(());
+        }
+        // The desktop can hold us up here too, for example with the overlay on top of a
+        // picture that stands still.
+        let start = now();
+        self.shared.pace.draws();
+        self.due = !match &self.last {
+            Some(picture) => self.player.show(picture, self.at)?,
+            None => self.player.clear(self.at)?,
+        };
+        self.shared.pace.has_drawn(start, now());
+        Ok(())
+    }
+
+    /// A newer picture is there already.
+    fn replaced(&mut self) {
+        self.report.replaced += 1;
+        self.shared.load.late();
+        self.shared.meter.skipped();
+    }
+
+    fn draw(&mut self, picture: Picture, times: &Way) -> Result<(), Box<dyn Error>> {
+        let Shared {
+            pace, meter, load, ..
+        } = self.shared;
+        let start = now();
+        pace.draws();
+        let shown = self.player.show(&picture, self.at)?;
+        let end = now();
+        pace.has_drawn(start, end);
+        load.worked(times.begin.max(self.busy_until), start, end);
+        self.busy_until = end;
+        self.last = Some(picture);
+        if !shown {
+            self.report.hidden += 1;
+            load.held_up();
+            meter.skipped();
+            return Ok(());
+        }
+        self.due = false;
+        // On the graphics chip, decoding can go on during the drawing.
+        let decoded = self.player.decoded().map_or(times.decoded, |at| {
+            end.saturating_sub(at.elapsed()).max(times.decoded)
+        });
+        let shown = Shown {
+            network: times.network,
+            decode: decoded.saturating_sub(times.arrived),
+            show: end.saturating_sub(decoded),
+        };
+        meter.shown(shown, end);
+        let report = &mut self.report;
+        report.shown += 1;
+        report.decode.add(shown.decode);
+        report.draw.add(shown.show);
+        let here = end.saturating_sub(times.arrived);
+        report.here.add(here);
+        if let Some(network) = times.network {
+            report.total.add(network + here);
+        }
+        Ok(())
+    }
+}
+
+/// Decodes and draws one after the other, until no more frames can come. `first` was
+/// taken from `frames` before.
+fn in_turn(
+    stage: &mut Stage,
+    mut first: Option<Arrived>,
+    frames: &Receiver<Arrived>,
+) -> Result<(), Box<dyn Error>> {
+    let Shared {
+        wishes,
+        board,
+        pace,
+        meter,
+        load,
+        ..
+    } = stage.shared;
+    load.overlaps(false);
+    let mut method = stage.player.method();
     // After an error, only a keyframe can be decoded.
     let mut broken = false;
     loop {
         keep_up(load, wishes, board);
-        let look = if above.is_moving() { LOOK_CLOSER } else { LOOK };
-        let first = match frames.recv_timeout(look) {
-            Ok(frame) => Some(frame),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => break,
+        let first = match first.take() {
+            Some(frame) => Some(frame),
+            None => match frames.recv_timeout(stage.patience()) {
+                Ok(frame) => Some(frame),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            },
         };
-        let newest = scene.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        if !Arc::ptr_eq(&above, &newest) {
-            above = newest;
-            due = true;
-            player.lay_over(&above)?;
-        }
-        if at != size.get() {
-            at = size.get();
-            due = true;
-        }
+        stage.look_for_changes()?;
         let Some(first) = first else {
-            if due {
-                // The desktop can hold us up here too, for example with the overlay on
-                // top of a picture that stands still.
-                let start = now();
-                pace.draws();
-                due = !match &last {
-                    Some(picture) => player.show(picture, at)?,
-                    None => player.clear(at)?,
-                };
-                pace.has_drawn(start, now());
-            }
+            stage.draw_again()?;
             continue;
         };
         // Every frame has to be decoded, but only the newest one is worth showing.
@@ -255,17 +385,14 @@ fn play(
         let mut newest = None;
         for frame in waiting_now(first, frames, pace) {
             pace.taken();
-            report.frames += 1;
-            if let Some(delay) = frame.delay {
-                report.network.add(delay);
-            }
+            stage.report.came(&frame);
             if broken && !frame.keyframe {
                 meter.skipped();
                 continue;
             }
-            let decoded = player.decode(&frame.data);
-            if method != player.method() {
-                method = player.method();
+            let decoded = stage.player.decode(&frame.data);
+            if method != stage.player.method() {
+                method = stage.player.method();
                 meter.decodes_with(method);
                 let text = "The graphics chip cannot decode this video, so the processor does \
                             it. That is slower.";
@@ -275,11 +402,14 @@ fn play(
             match decoded {
                 Ok(Some(picture)) => {
                     broken = false;
-                    let times = (frame.at, now(), frame.delay);
+                    let times = Way {
+                        arrived: frame.at,
+                        begin,
+                        decoded: now(),
+                        network: frame.delay,
+                    };
                     if newest.replace((picture, times)).is_some() {
-                        report.replaced += 1;
-                        load.late();
-                        meter.skipped();
+                        stage.replaced();
                     }
                 }
                 Ok(None) => {}
@@ -288,52 +418,173 @@ fn play(
                     if !broken {
                         say(&format!("a frame could not be decoded: {e}"));
                     }
-                    report.errors += 1;
+                    stage.report.errors += 1;
                     meter.skipped();
                     broken = true;
                     wishes.damaged();
                 }
             }
         }
-        let Some((picture, (arrived, decoded, network))) = newest else {
+        if let Some((picture, times)) = newest {
+            stage.draw(picture, &times)?;
+        }
+    }
+}
+
+/// Frames that nobody has decoded yet: maybe one that was taken out already, and the others.
+type Rest = (Option<Arrived>, Receiver<Arrived>);
+
+/// So many frames may be between the two threads. They are in the graphics chip already,
+/// and more would only wait there.
+const BETWEEN: usize = 2;
+
+/// Another thread gives the frames to the graphics chip, so that it decodes the next one
+/// while this thread draws. Returns once no more frames can come, or with the rest of them
+/// if the chip cannot decode this video.
+fn overlapping(
+    stage: &mut Stage,
+    feeder: Feeder,
+    frames: Receiver<Arrived>,
+) -> Result<Option<Rest>, Box<dyn Error>> {
+    let shared = stage.shared;
+    shared.load.overlaps(true);
+    let (give, take) = mpsc::sync_channel(BETWEEN);
+    thread::scope(|threads| {
+        // Gone when the drawing ends, also after an error, so that the other thread ends.
+        let drawing = Arc::new(());
+        let watch = Arc::downgrade(&drawing);
+        let feeding = thread::Builder::new().name("decoder".into());
+        let feeding =
+            feeding.spawn_scoped(threads, move || feed(feeder, frames, &give, &watch, shared))?;
+        let result = draw_decoded(stage, &take);
+        drop((take, drawing));
+        let fed = feeding.join().map_err(|_| "the decoder crashed")?;
+        result?;
+        // This is always the first part, so there is nothing of these yet.
+        stage.report.frames = fed.report.frames;
+        stage.report.network = fed.report.network;
+        stage.report.errors += fed.report.errors;
+        Ok(fed.refused)
+    })
+}
+
+struct FeedEnd {
+    report: Report,
+    /// The frame that the graphics chip cannot decode, and what follows.
+    refused: Option<Rest>,
+}
+
+fn feed(
+    mut feeder: Feeder,
+    frames: Receiver<Arrived>,
+    give: &SyncSender<(Fed, Way)>,
+    drawing: &Weak<()>,
+    shared: &Shared,
+) -> FeedEnd {
+    let Shared {
+        wishes,
+        pace,
+        meter,
+        ..
+    } = shared;
+    let mut report = Report::default();
+    let mut refused = None;
+    // After an error, only a keyframe can be decoded.
+    let mut broken = false;
+    while drawing.strong_count() > 0 {
+        let frame = match frames.recv_timeout(LOOK) {
+            Ok(frame) => frame,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        if broken && !frame.keyframe {
+            pace.taken();
+            report.came(&frame);
+            meter.skipped();
+            continue;
+        }
+        let begin = now();
+        let fed = feeder.feed(&frame.data);
+        if fed.is_err() && feeder.is_refused() {
+            // Still counted as waiting, because it has to be decoded again.
+            refused = Some((Some(frame), frames));
+            break;
+        }
+        pace.taken();
+        report.came(&frame);
+        match fed {
+            Ok(Some(fed)) => {
+                broken = false;
+                let times = Way {
+                    arrived: frame.at,
+                    begin,
+                    decoded: begin,
+                    network: frame.delay,
+                };
+                if give.send((fed, times)).is_err() {
+                    break;
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                if !broken {
+                    say(&format!("a frame could not be decoded: {e}"));
+                }
+                report.errors += 1;
+                meter.skipped();
+                broken = true;
+                wishes.damaged();
+            }
+        }
+    }
+    FeedEnd { report, refused }
+}
+
+/// Draws what the other thread has given to the graphics chip, until that ends.
+fn draw_decoded(stage: &mut Stage, decoded: &Receiver<(Fed, Way)>) -> Result<(), Box<dyn Error>> {
+    let Shared {
+        wishes,
+        board,
+        meter,
+        load,
+        ..
+    } = stage.shared;
+    let mut broken = false;
+    loop {
+        keep_up(load, wishes, board);
+        let next = match decoded.recv_timeout(stage.patience()) {
+            Ok(next) => Some(next),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        };
+        stage.look_for_changes()?;
+        let Some(mut newest) = next else {
+            stage.draw_again()?;
             continue;
         };
-        let start = now();
-        pace.draws();
-        let shown = player.show(&picture, at)?;
-        let end = now();
-        pace.has_drawn(start, end);
-        load.worked(begin, start, end);
-        if shown {
-            due = false;
-            report.shown += 1;
-            // On the graphics chip, decoding goes on during the drawing.
-            let decoded = player
-                .decoded()
-                .map_or(decoded, |at| end.saturating_sub(at.elapsed()).max(decoded));
-            let times = Shown {
-                network,
-                decode: decoded.saturating_sub(arrived),
-                show: end.saturating_sub(decoded),
-            };
-            meter.shown(times, end);
-            report.decode.add(times.decode);
-            report.draw.add(times.show);
-            let here = end.saturating_sub(arrived);
-            report.here.add(here);
-            if let Some(network) = network {
-                report.total.add(network + here);
-            }
-        } else {
-            report.hidden += 1;
-            load.held_up();
-            meter.skipped();
+        // One is decoded while another is drawn. If there are more, we are late.
+        for newer in decoded.try_iter().take(BETWEEN) {
+            newest = newer;
+            stage.replaced();
         }
-        last = Some(picture);
+        let (fed, mut times) = newest;
+        match stage.player.finish(fed) {
+            Ok(picture) => {
+                broken = false;
+                times.decoded = now();
+                stage.draw(picture, &times)?;
+            }
+            Err(e) => {
+                if !broken {
+                    say(&format!("a frame could not be decoded: {e}"));
+                }
+                stage.report.errors += 1;
+                meter.skipped();
+                broken = true;
+                wishes.damaged();
+            }
+        }
     }
-    report.print();
-    say(&format!("busy at the end: {}% of the time", load.percent()));
-    Ok(())
 }
 
 /// Asks the host for fewer pictures if this computer cannot show all of them, and for
@@ -357,6 +608,13 @@ fn keep_up(load: &Load, wishes: &Wishes, board: &Board) {
 }
 
 impl Report {
+    fn came(&mut self, frame: &Arrived) {
+        self.frames += 1;
+        if let Some(delay) = frame.delay {
+            self.network.add(delay);
+        }
+    }
+
     fn print(&self) {
         say(&format!(
             "{} frames arrived, {} shown, {} replaced by a newer one, {} not taken by the \

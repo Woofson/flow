@@ -184,7 +184,7 @@ impl App {
                     meter: &meter,
                     load: &load,
                 };
-                let result = show(window, method, ready, &waiting, &shared);
+                let result = show(window, method, ready, waiting, &shared);
                 if let Err(e) = result {
                     let _ = quit.send_event(End::Blind(format!("showing the video: {e}")));
                 }

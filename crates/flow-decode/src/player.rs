@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Instant};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 use crate::{
-    decoder::{Decoder, Method, Picture, Vulkan},
+    decoder::{Decoder, Fed, Feeder, Method, Picture, Vulkan},
     error::Error,
     look::Scene,
     screen::Screen,
@@ -58,6 +58,17 @@ impl Player {
         }
         self.decoder = self.decoder.on_processor()?;
         self.decoder.decode(frame)
+    }
+
+    /// Something that decodes on another thread while this one draws, if this method can
+    /// do that. All frames have to go there then, and what comes out of it to `finish`.
+    pub fn feeder(&self) -> Result<Option<Feeder>, Error> {
+        self.decoder.feeder()
+    }
+
+    /// Waits until a frame from the feeder is decoded.
+    pub fn finish(&mut self, fed: Fed) -> Result<Picture, Error> {
+        self.decoder.finish(fed)
     }
 
     /// Draws a picture into a window of this size and waits until the graphics chip is
