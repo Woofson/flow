@@ -102,6 +102,14 @@ graphics card in many ways, including Vulkan Video and VAAPI.
 
 In Flow: **in use** in the client, for decoding. The host does not need it.
 
+### Software decoding
+
+The processor decodes the video, not the graphics card. It works for nearly everything,
+but it is slower and keeps the processor busy.
+
+In Flow: **in use** as a fallback, if the graphics card cannot decode the video. The window
+says so when that happens.
+
 ## Graphics
 
 ### Vulkan and Vulkan Video

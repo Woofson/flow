@@ -10,7 +10,7 @@ use crate::{
     error::{Context, Error},
     player::Window,
     text::draw,
-    upload::{Plane, Upload},
+    upload::Upload,
 };
 
 /// How long the graphics chip or the desktop may take before we give up on a picture.
@@ -43,7 +43,11 @@ pub struct Screen {
     descriptors: vk::DescriptorPool,
     /// For the picture and for the notice.
     sets: [vk::DescriptorSet; 2],
-    notice: Option<Notice>,
+    notice: Option<Upload>,
+    /// For pictures that the processor decoded.
+    video: Option<Upload>,
+    /// The desktop did not give us an image the last time.
+    hidden: bool,
     commands: vk::CommandPool,
     buffer: vk::CommandBuffer,
     /// Signalled when the desktop has given us an image to draw into.
@@ -59,12 +63,6 @@ pub struct Screen {
     // Used last, in this order, when everything above is gone.
     vulkan: Vulkan,
     _window: Arc<dyn Window>,
-}
-
-/// Text on top of the picture.
-struct Notice {
-    size: (u32, u32),
-    upload: Upload,
 }
 
 /// One image of the window.
@@ -98,6 +96,8 @@ impl Screen {
             descriptors: vk::DescriptorPool::null(),
             sets: [vk::DescriptorSet::null(); 2],
             notice: None,
+            video: None,
+            hidden: false,
             commands: vk::CommandPool::null(),
             buffer: vk::CommandBuffer::null(),
             free: vk::Semaphore::null(),
@@ -442,7 +442,7 @@ impl Screen {
     pub fn notice(&mut self, text: Option<&str>, window: (u32, u32)) -> Result<(), Error> {
         if let Some(old) = self.notice.take() {
             // SAFETY: every drawing was waited for, so the chip is done with it.
-            unsafe { old.upload.destroy(&self.vulkan.device) };
+            unsafe { old.destroy(&self.vulkan.device) };
         }
         let Some(text) = text else {
             return Ok(());
@@ -451,22 +451,45 @@ impl Screen {
         let size = (grey.width, grey.height);
         // The shader wants colour too. One neutral pixel is enough for all of it.
         let planes = [
-            Plane {
-                size,
-                format: vk::Format::R8_UNORM,
-                bytes: &grey.pixels,
-            },
-            Plane {
-                size: (1, 1),
-                format: vk::Format::R8G8_UNORM,
-                bytes: &[128, 128],
-            },
+            (size, vk::Format::R8_UNORM),
+            ((1, 1), vk::Format::R8G8_UNORM),
         ];
-        let upload = Upload::new(&self.vulkan, &planes)?;
+        let mut upload = Upload::new(&self.vulkan, &planes)?;
         let views: Vec<_> = upload.views().collect();
-        self.notice = Some(Notice { size, upload });
-        // SAFETY: the views were just made, and no drawing is going on.
-        unsafe { self.describe(self.sets[1], &views) };
+        // SAFETY: the buffer and the views were just made, and no drawing is going on.
+        unsafe {
+            upload.fill(|planes| {
+                planes[0].copy_from_slice(&grey.pixels);
+                planes[1].fill(128);
+            });
+            self.describe(self.sets[1], &views);
+        }
+        self.notice = Some(upload);
+        Ok(())
+    }
+
+    /// Puts a picture that is in normal memory where the graphics chip can reach it.
+    fn load(&mut self, picture: &Picture) -> Result<(), Error> {
+        let size = picture.size();
+        if self.video.as_ref().is_none_or(|video| video.size() != size) {
+            if let Some(old) = self.video.take() {
+                // SAFETY: every drawing was waited for, so the chip is done with it.
+                unsafe { old.destroy(&self.vulkan.device) };
+            }
+            let half = (size.0.div_ceil(2), size.1.div_ceil(2));
+            let planes = [(size, vk::Format::R8_UNORM), (half, vk::Format::R8G8_UNORM)];
+            self.video = Some(Upload::new(&self.vulkan, &planes)?);
+        }
+        if let Some(video) = &mut self.video {
+            // SAFETY: as above.
+            unsafe {
+                video.fill(|planes| {
+                    if let [luma, chroma] = planes {
+                        picture.copy(luma, chroma);
+                    }
+                });
+            }
+        }
         Ok(())
     }
 
@@ -558,25 +581,35 @@ impl Screen {
             if self.swapchain == vk::SwapchainKHR::null() || self.stale {
                 return Ok(false);
             }
+            // While the window cannot be seen, waiting again and again would hold up the
+            // decoder, and frames would be lost.
+            let patience = if self.hidden { 0 } else { HIDDEN };
             // SAFETY: the semaphore is not in use: every image we got so far was drawn
             // into, and that was waited for.
             let next = unsafe {
                 self.swapchains.acquire_next_image(
                     self.swapchain,
-                    HIDDEN,
+                    patience,
                     self.free,
                     vk::Fence::null(),
                 )
             };
             let index = match next {
                 Ok((index, _)) => index,
-                Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => return Ok(false),
+                Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => {
+                    self.hidden = true;
+                    return Ok(false);
+                }
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                     self.stale = true;
                     continue;
                 }
                 Err(e) => return Err(Error::Vulkan("the next image", e)),
             };
+            self.hidden = false;
+            if let Some(picture) = picture.filter(|picture| picture.is_in_memory()) {
+                self.load(picture)?;
+            }
             return self.draw(picture, index).map(|()| true);
         }
         Ok(false)
@@ -612,7 +645,10 @@ impl Screen {
         // so the command buffer, the descriptors and `picture` are not in use elsewhere.
         // All handles belong to this device, and all descriptions outlive their calls.
         unsafe {
-            if let Some(picture) = picture {
+            let video = self.video.as_ref().filter(|_| turns.is_empty());
+            if let Some(video) = video.filter(|_| picture.is_some()) {
+                self.describe(self.sets[0], &video.views().collect::<Vec<_>>());
+            } else if let Some(picture) = picture {
                 let formats = [vk::Format::R8_UNORM, vk::Format::R8G8_UNORM];
                 for (plane, format) in picture.planes().iter().zip(formats) {
                     let mut usage =
@@ -633,10 +669,10 @@ impl Screen {
             device
                 .begin_command_buffer(self.buffer, &once)
                 .context("commands")?;
-            if let Some(notice) = &self.notice
-                && !notice.upload.done
-            {
-                notice.upload.record(device, self.buffer);
+            for upload in [&self.notice, &self.video].into_iter().flatten() {
+                if !upload.done {
+                    upload.record(device, self.buffer);
+                }
             }
             let barriers: Vec<_> = turns
                 .iter()
@@ -685,8 +721,8 @@ impl Screen {
                 self.paint(self.sets[0], place, for_picture(picture));
             }
             if let Some(notice) = &self.notice {
-                let place = place(notice.size, self.size, picture.is_some());
-                self.paint(self.sets[1], place, for_notice(notice.size));
+                let place = place(notice.size(), self.size, picture.is_some());
+                self.paint(self.sets[1], place, for_notice(notice.size()));
             }
             device.cmd_end_render_pass(self.buffer);
             device.end_command_buffer(self.buffer).context("commands")?;
@@ -731,8 +767,8 @@ impl Screen {
                 .wait_for_fences(&[self.done], true, PATIENCE)
                 .context("drawing")?;
             device.reset_fences(&[self.done]).context("drawing")?;
-            if let Some(notice) = &mut self.notice {
-                notice.upload.done = true;
+            for upload in [&mut self.notice, &mut self.video].into_iter().flatten() {
+                upload.done = true;
             }
             match shown {
                 Ok(poor) => self.stale = poor,
@@ -825,8 +861,11 @@ impl Drop for Screen {
         // things that were never made, are ignored. The device itself lives longer.
         unsafe {
             let _ = device.device_wait_idle();
-            if let Some(notice) = self.notice.take() {
-                notice.upload.destroy(device);
+            for upload in [self.notice.take(), self.video.take()]
+                .into_iter()
+                .flatten()
+            {
+                upload.destroy(device);
             }
             for target in self.targets.drain(..) {
                 target.destroy(device);

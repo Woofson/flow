@@ -4,7 +4,7 @@ use std::{
     error::Error,
     sync::{
         Arc,
-        atomic::AtomicU64,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         mpsc::{Receiver, RecvTimeoutError},
     },
     time::Duration,
@@ -21,6 +21,9 @@ use crate::{board::Board, say};
 /// How often to look whether the window has a new size while no video comes.
 const LOOK: Duration = Duration::from_millis(50);
 
+/// How long a message about the decoder stays.
+const READ: Duration = Duration::from_secs(8);
+
 /// A frame as it came from the network.
 pub struct Arrived {
     pub data: Vec<u8>,
@@ -28,6 +31,54 @@ pub struct Arrived {
     pub at: Duration,
     /// From being shown on the host until `at`.
     pub delay: Option<Duration>,
+}
+
+/// Frames that arrived but are not decoded yet. More than this means that the decoder
+/// cannot keep up, and waiting frames would only add delay.
+const WAITING: usize = 4;
+/// More frames than can come while the desktop holds us up.
+pub const MOST: usize = 128;
+/// Drawing never takes this long, unless the desktop does not take the picture. Some
+/// desktops do that while the window cannot be seen.
+const HELD_UP: Duration = Duration::from_millis(30);
+
+/// Decides whether another frame may wait. The thread that receives asks, and the one
+/// that decodes says how it is doing.
+#[derive(Default)]
+pub struct Pace {
+    waiting: AtomicUsize,
+    /// Until this time, in microseconds, more frames may wait: during a drawing, and
+    /// afterwards while the decoder catches up.
+    until: AtomicU64,
+}
+
+impl Pace {
+    pub fn has_room(&self, now: Duration) -> bool {
+        let held_up = (now.as_micros() as u64) < self.until.load(Ordering::Relaxed);
+        self.waiting.load(Ordering::Relaxed) < if held_up { MOST } else { WAITING }
+    }
+
+    /// Call this before the frame is sent, so that it is never taken before it is counted.
+    pub fn arrived(&self) {
+        self.waiting.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Has to follow `arrived`, once for each frame.
+    pub fn taken(&self) {
+        self.waiting.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    fn draws(&self) {
+        self.until.store(u64::MAX, Ordering::Relaxed);
+    }
+
+    fn has_drawn(&self, start: Duration, end: Duration) {
+        let took = end.saturating_sub(start);
+        // Catching up may take as long as the frames were held up.
+        let until = if took < HELD_UP { end } else { end + took };
+        self.until
+            .store(until.as_micros() as u64, Ordering::Relaxed);
+    }
 }
 
 /// The size of the window, width and height in one number so that they always match.
@@ -47,16 +98,29 @@ struct Report {
     total: Times,
 }
 
+/// What the thread that shows video has in common with the others.
+pub struct Shared<'a> {
+    pub size: &'a Size,
+    /// Notified when a frame could not be decoded.
+    pub damaged: &'a Notify,
+    pub board: &'a Board,
+    pub pace: &'a Pace,
+}
+
 /// Runs until no more frames can come. Says on `ready` when it can take the first one.
 pub fn show(
     window: Arc<Window>,
-    size: &Size,
     method: Option<Method>,
     ready: oneshot::Sender<()>,
     frames: &Receiver<Arrived>,
-    damaged: &Notify,
-    board: &Board,
+    shared: &Shared,
 ) -> Result<(), Box<dyn Error>> {
+    let Shared {
+        size,
+        damaged,
+        board,
+        pace,
+    } = shared;
     let mut at = size.get();
     let mut player = Player::new(window, at, method)?;
     let mut said: Option<String> = None;
@@ -67,6 +131,7 @@ pub fn show(
         player.chip(),
         player.method()
     ));
+    let mut method = player.method();
     let _ = ready.send(());
     let mut report = Report::default();
     // Kept to draw it again when the window changes its size.
@@ -96,6 +161,7 @@ pub fn show(
         // Every frame has to be decoded, but only the newest one is worth showing.
         let mut newest = None;
         for frame in std::iter::once(first).chain(frames.try_iter()) {
+            pace.taken();
             report.frames += 1;
             if let Some(delay) = frame.delay {
                 report.network.add(delay);
@@ -104,7 +170,15 @@ pub fn show(
                 continue;
             }
             let start = now();
-            match player.decode(&frame.data) {
+            let decoded = player.decode(&frame.data);
+            if method != player.method() {
+                method = player.method();
+                let text = "The graphics chip cannot decode this video, so the processor does \
+                            it. That is slower.";
+                say(text);
+                board.until(text.into(), now() + READ);
+            }
+            match decoded {
                 Ok(Some(picture)) => {
                     report.decode.add(now().saturating_sub(start));
                     broken = false;
@@ -128,9 +202,12 @@ pub fn show(
             continue;
         };
         let start = now();
-        if player.show(&picture, at)? {
+        pace.draws();
+        let shown = player.show(&picture, at)?;
+        let end = now();
+        pace.has_drawn(start, end);
+        if shown {
             due = false;
-            let end = now();
             report.shown += 1;
             report.draw.add(end.saturating_sub(start));
             let here = end.saturating_sub(arrived);
@@ -165,5 +242,41 @@ impl Report {
                 say(&format!("{name}: {summary}"));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn frames_may_wait_only_while_the_desktop_holds_us_up() {
+        let pace = Pace::default();
+        for _ in 0..WAITING {
+            assert!(pace.has_room(ms(1)));
+            pace.arrived();
+        }
+        assert!(!pace.has_room(ms(1)));
+        pace.draws();
+        assert!(pace.has_room(ms(50)));
+        // A normal drawing changes nothing, a long one gives time to catch up.
+        pace.has_drawn(ms(50), ms(52));
+        assert!(!pace.has_room(ms(53)));
+        pace.has_drawn(ms(60), ms(220));
+        assert!(pace.has_room(ms(379)));
+        assert!(!pace.has_room(ms(381)));
+        for _ in 0..WAITING {
+            pace.taken();
+        }
+        assert!(pace.has_room(ms(381)));
+        pace.draws();
+        for _ in 0..MOST {
+            pace.arrived();
+        }
+        assert!(!pace.has_room(ms(400)));
     }
 }

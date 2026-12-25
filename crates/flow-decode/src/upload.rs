@@ -1,5 +1,7 @@
-//! Bringing a small picture from normal memory to the graphics chip. Video does not go
-//! this way: it is on the chip already.
+//! Bringing pictures from normal memory to the graphics chip: text, and video that the
+//! processor had to decode. Other video is on the chip already.
+
+use std::{ops::Range, ptr, slice};
 
 use ash::vk;
 
@@ -16,12 +18,8 @@ const WHOLE: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
     layer_count: 1,
 };
 
-/// Pixels for one image: one byte each for brightness, two for colour.
-pub struct Plane<'a> {
-    pub size: (u32, u32),
-    pub format: vk::Format,
-    pub bytes: &'a [u8],
-}
+/// One image: width, height, and what a pixel is.
+pub type Plane = ((u32, u32), vk::Format);
 
 #[derive(Default)]
 struct Part {
@@ -29,22 +27,32 @@ struct Part {
     memory: vk::DeviceMemory,
     view: vk::ImageView,
     size: (u32, u32),
-    offset: u64,
+    /// Where its pixels are in the buffer.
+    bytes: Range<usize>,
 }
 
-/// Images on the chip that are filled by the next drawing.
-#[derive(Default)]
+/// Images on the chip, and a buffer that both can reach. A drawing copies from one to the
+/// other.
 pub struct Upload {
     buffer: vk::Buffer,
     memory: vk::DeviceMemory,
+    /// The buffer, as this program sees it.
+    start: *mut u8,
     parts: Vec<Part>,
+    /// Whether the images have what is in the buffer.
     pub done: bool,
 }
 
 impl Upload {
     /// Has to be freed with `destroy`.
     pub fn new(vulkan: &Vulkan, planes: &[Plane]) -> Result<Self, Error> {
-        let mut upload = Self::default();
+        let mut upload = Self {
+            buffer: vk::Buffer::null(),
+            memory: vk::DeviceMemory::null(),
+            start: ptr::null_mut(),
+            parts: Vec::new(),
+            done: false,
+        };
         let result = upload.make(vulkan, planes);
         if let Err(e) = result {
             // SAFETY: the chip has not used any of it.
@@ -56,24 +64,31 @@ impl Upload {
 
     fn make(&mut self, vulkan: &Vulkan, planes: &[Plane]) -> Result<(), Error> {
         let device = &vulkan.device;
-        let mut bytes = Vec::new();
+        let mut len = 0;
         // SAFETY: the descriptions are complete, everything belongs to this device, and
-        // `self` keeps what was made so that it is freed after an error. The memory is
-        // mapped with the size of `bytes`, which is copied there.
+        // `self` keeps what was made so that it is freed after an error.
         unsafe {
-            for plane in planes {
+            for (size, format) in planes.iter().copied() {
+                let pixel = if format == vk::Format::R8G8_UNORM {
+                    2
+                } else {
+                    1
+                };
+                let bytes = len..len + pixel * size.0 as usize * size.1 as usize;
+                // Copies have to start at a whole pixel.
+                len = bytes.end.next_multiple_of(4);
                 let image = vk::ImageCreateInfo::default()
                     .image_type(vk::ImageType::TYPE_2D)
-                    .format(plane.format)
-                    .extent(extent(plane.size))
+                    .format(format)
+                    .extent(extent(size))
                     .mip_levels(1)
                     .array_layers(1)
                     .samples(vk::SampleCountFlags::TYPE_1)
                     .tiling(vk::ImageTiling::OPTIMAL)
                     .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST);
                 self.parts.push(Part {
-                    size: plane.size,
-                    offset: bytes.len() as u64,
+                    size,
+                    bytes,
                     ..Part::default()
                 });
                 let Some(part) = self.parts.last_mut() else {
@@ -88,15 +103,12 @@ impl Upload {
                 let view = vk::ImageViewCreateInfo::default()
                     .image(part.image)
                     .view_type(vk::ImageViewType::TYPE_2D)
-                    .format(plane.format)
+                    .format(format)
                     .subresource_range(WHOLE);
                 part.view = device.create_image_view(&view, None).context("a view")?;
-                bytes.extend_from_slice(plane.bytes);
-                // Copies have to start at a whole pixel.
-                bytes.resize(bytes.len().next_multiple_of(4), 0);
             }
             let buffer = vk::BufferCreateInfo::default()
-                .size(bytes.len() as u64)
+                .size(len as u64)
                 .usage(vk::BufferUsageFlags::TRANSFER_SRC);
             self.buffer = device.create_buffer(&buffer, None).context("a buffer")?;
             let needs = device.get_buffer_memory_requirements(self.buffer);
@@ -106,18 +118,34 @@ impl Upload {
             device
                 .bind_buffer_memory(self.buffer, self.memory, 0)
                 .context("a buffer")?;
-            let to = device
-                .map_memory(
-                    self.memory,
-                    0,
-                    bytes.len() as u64,
-                    vk::MemoryMapFlags::empty(),
-                )
-                .context("a buffer")?;
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), to.cast::<u8>(), bytes.len());
-            device.unmap_memory(self.memory);
+            let none = vk::MemoryMapFlags::empty();
+            let start = device.map_memory(self.memory, 0, len as u64, none);
+            self.start = start.context("a buffer")?.cast();
+            // So that all of it has a value, which `fill` relies on.
+            ptr::write_bytes(self.start, 0, len);
         }
         Ok(())
+    }
+
+    /// Changes the pixels, which the next `record` copies. `write` gets them for one plane
+    /// after the other.
+    ///
+    /// # Safety
+    ///
+    /// The graphics chip must be done with the copy before.
+    pub unsafe fn fill(&mut self, write: impl FnOnce(&mut [&mut [u8]])) {
+        let planes = self.parts.iter().map(|part| {
+            // SAFETY: the buffer stays mapped until `destroy` and is at least this large.
+            // The parts do not overlap, and the caller promises that nobody reads it.
+            unsafe { slice::from_raw_parts_mut(self.start.add(part.bytes.start), part.bytes.len()) }
+        });
+        write(&mut planes.collect::<Vec<_>>());
+        self.done = false;
+    }
+
+    /// The size of the first image.
+    pub fn size(&self) -> (u32, u32) {
+        self.parts.first().map_or((0, 0), |part| part.size)
     }
 
     pub fn views(&self) -> impl Iterator<Item = vk::ImageView> {
@@ -151,7 +179,7 @@ impl Upload {
                 .old_layout(to)
                 .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
             let region = vk::BufferImageCopy::default()
-                .buffer_offset(part.offset)
+                .buffer_offset(part.bytes.start as u64)
                 .image_subresource(vk::ImageSubresourceLayers {
                     aspect_mask: vk::ImageAspectFlags::COLOR,
                     mip_level: 0,
@@ -183,6 +211,7 @@ impl Upload {
                 device.free_memory(part.memory, None);
             }
             device.destroy_buffer(self.buffer, None);
+            // This also ends the mapping.
             device.free_memory(self.memory, None);
         }
     }

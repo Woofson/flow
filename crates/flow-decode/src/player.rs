@@ -47,7 +47,15 @@ impl Player {
 
     /// Takes one whole frame. Frames have to come in order, without gaps, and start
     /// with a keyframe.
+    ///
+    /// If the graphics chip cannot decode this video, the processor does it from then on,
+    /// and `method` changes. That starts with this frame, so it should be a keyframe.
     pub fn decode(&mut self, frame: &[u8]) -> Result<Option<Picture>, Error> {
+        let result = self.decoder.decode(frame);
+        if result.is_ok() || !self.decoder.is_refused() {
+            return result;
+        }
+        self.decoder = self.decoder.on_processor()?;
         self.decoder.decode(frame)
     }
 

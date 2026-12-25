@@ -1,6 +1,7 @@
 //! The connection and the window on Linux.
 
 use std::{
+    collections::VecDeque,
     error::Error,
     sync::{
         Arc, OnceLock,
@@ -40,18 +41,18 @@ use crate::{
     ConnectArgs,
     board::Board,
     identity, say,
-    show::{Arrived, Size, show},
+    show::{Arrived, MOST, Pace, Shared, Size, show},
 };
 
-/// Frames that arrived but are not decoded yet. More than this means that the graphics
-/// chip cannot keep up, and waiting frames would only add delay.
-const WAITING: usize = 4;
 /// The desktop says which screen a window is on once it is visible. It may never be, so
 /// after this long, any screen will do.
 const FIND_SCREEN: Duration = Duration::from_secs(1);
 const LOOK_AGAIN: Duration = Duration::from_millis(10);
 /// How long the way out of full screen is explained.
 const EXPLAIN: Duration = Duration::from_secs(4);
+/// This many lost frames within this time are more than a hiccup.
+const TOO_MANY: usize = 5;
+const TOO_SOON: Duration = Duration::from_secs(3);
 const LEAVE: &str = "Ctrl+Alt+Shift+F leaves full screen";
 
 /// What ends the client, or the connection.
@@ -166,17 +167,24 @@ impl App {
         let board = self.board.clone();
         board.waiting(format!("Connecting to {address} ..."), now());
 
-        let (frames, waiting) = sync_channel(WAITING);
+        let (frames, waiting) = sync_channel(MOST);
         self.frames = Some(frames.clone());
         let damaged = Arc::new(Notify::new());
+        let pace = Arc::new(Pace::default());
         let (ready, started) = oneshot::channel();
         let (size, method) = (self.size.clone(), self.method);
         let (quit, unusable) = (self.quit.clone(), damaged.clone());
         let player = thread::Builder::new().name("player".into());
         self.player = Some(player.spawn({
-            let board = board.clone();
+            let (board, pace) = (board.clone(), pace.clone());
             move || {
-                let result = show(window, &size, method, ready, &waiting, &unusable, &board);
+                let shared = Shared {
+                    size: &size,
+                    damaged: &unusable,
+                    board: &board,
+                    pace: &pace,
+                };
+                let result = show(window, method, ready, &waiting, &shared);
                 if let Err(e) = result {
                     let _ = quit.send_event(End::Blind(format!("showing the video: {e}")));
                 }
@@ -215,7 +223,9 @@ impl App {
             };
             let mut receiver = Receiver {
                 frames,
+                pace,
                 skipping: false,
+                late: VecDeque::new(),
                 pictures: false,
                 explain,
             };
@@ -284,9 +294,12 @@ fn screen_mode((width, height): (u32, u32), millihertz: Option<u32>) -> Option<D
 /// Passes on what comes from the host, without ever waiting.
 struct Receiver {
     frames: SyncSender<Arrived>,
+    pace: Arc<Pace>,
     /// Set after a frame that did not fit, until the next keyframe, because the frames in
     /// between would be decoded wrong.
     skipping: bool,
+    /// When the last frames did not fit.
+    late: VecDeque<Duration>,
     /// Whether there was a picture already.
     pictures: bool,
     explain: bool,
@@ -324,11 +337,36 @@ impl Receiver {
                     at: now(),
                     delay,
                 };
-                self.skipping = matches!(self.frames.try_send(arrived), Err(TrySendError::Full(_)));
+                self.skipping = !self.pace.has_room(now());
+                if !self.skipping {
+                    self.pace.arrived();
+                    let sent = self.frames.try_send(arrived);
+                    if sent.is_err() {
+                        self.pace.taken();
+                    }
+                    self.skipping = matches!(sent, Err(TrySendError::Full(_)));
+                }
                 if self.skipping {
                     damaged.notify_one();
+                    self.fell_behind(now(), board);
                 }
             }
+        }
+    }
+}
+
+impl Receiver {
+    /// Tells the user if this happens often.
+    fn fell_behind(&mut self, now: Duration, board: &Board) {
+        self.late.push_back(now);
+        if self.late.len() < TOO_MANY {
+            return;
+        }
+        let first = self.late.pop_front().unwrap_or_default();
+        if now.saturating_sub(first) <= TOO_SOON {
+            let text = "This computer cannot keep up with the video. A smaller picture or \
+                        fewer pictures per second would help.";
+            board.until(text.into(), now + EXPLAIN);
         }
     }
 }
@@ -417,7 +455,9 @@ mod tests {
         let (damaged, board) = (Notify::new(), Board::default());
         let mut receiver = Receiver {
             frames,
+            pace: Arc::default(),
             skipping: false,
+            late: VecDeque::new(),
             pictures: false,
             explain: false,
         };

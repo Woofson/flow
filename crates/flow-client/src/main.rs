@@ -55,7 +55,8 @@ struct ConnectArgs {
     /// Start in full screen. Ctrl+Alt+Shift+F switches it on and off.
     #[arg(long)]
     fullscreen: bool,
-    /// How to decode: vulkan or vaapi. Normally the best one for the graphics chip.
+    /// How to decode: vulkan, vaapi or software. Normally the best one for the graphics
+    /// chip, and software if it cannot decode the video.
     #[arg(long)]
     decoder: Option<String>,
     /// Stop after this many seconds.

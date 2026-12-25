@@ -71,7 +71,8 @@ power mode, and other desktops than Hyprland.
 
 FFmpeg decodes and Vulkan draws. On NVIDIA, FFmpeg decodes with Vulkan Video. On other
 makes it decodes with VAAPI, and with Vulkan Video if there is no VAAPI. `--decoder`
-overrides this. Software decoding comes later, as a fallback that is logged.
+overrides this. If the chip refuses the video, the processor decodes it
+from that frame on, and the window says so.
 
 - The code is in its own crate, `flow-decode`, like `flow-encode` for hosts. It needs
   unsafe code, and hosts should not need FFmpeg.
@@ -86,3 +87,12 @@ client's screen, variable refresh rate, and tearing as an option for games.
 
 We go back to this if FFmpeg cannot keep up at higher resolutions, or if Vulkan Video on
 AMD becomes as steady as VAAPI. Then one method would be enough.
+
+Added while building it, measured on Griffon on 2026-12-25 with the test picture, about
+2 Mbit/s and 120 fps:
+
+- Software decoding uses several threads on one frame, never on several frames at once,
+  because that would hold frames back. Shown on the host to drawn: median 7.0 ms and p95
+  11.6 ms at 1920x1080, 14.0 and 16.2 ms at 5120x1440. Demanding video was not tested.
+- Without the `MAILBOX` mode, the NVIDIA driver holds a hidden window up for about 160 ms
+  at a time. Frames may wait then, and the client catches up without a new keyframe.
