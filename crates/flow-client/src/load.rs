@@ -141,7 +141,8 @@ impl Load {
     /// second that were and are, if it is a change.
     pub fn answered(&self, every: u16, now: Duration) -> Option<(u16, u16)> {
         let mut state = self.state();
-        state.asked = None;
+        // It may have come late, but this host does know the question.
+        (state.asked, state.deaf) = (None, false);
         let every = every.max(1);
         let before = std::mem::replace(&mut state.every, every);
         state.look_again(now);
@@ -345,6 +346,19 @@ mod tests {
         assert_eq!(steps[0].1, Step::Ask(2));
         assert!(steps.len() > 5);
         assert!(steps[1..].iter().all(|(_, step)| *step == Step::Cannot));
+    }
+
+    #[test]
+    fn a_late_answer_still_counts() {
+        let mut slow = Pretend::new(12_000);
+        slow.answers = false;
+        assert_eq!(slow.run(4)[0].1, Step::Ask(2));
+        // The answer comes after we gave up on it.
+        (slow.answers, slow.every) = (true, 2);
+        slow.load.answered(2, slow.now);
+        slow.cost = Duration::from_millis(3);
+        let steps = slow.run(15);
+        assert!(matches!(steps[..], [(_, Step::Ask(1))]), "{steps:?}");
     }
 
     #[test]

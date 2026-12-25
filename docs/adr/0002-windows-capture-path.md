@@ -92,10 +92,14 @@ then nothing, and no error. Windows Graphics Capture was not tried while locked.
 **Not tested**
 
 - Runs longer than 30 seconds, memory growth, and real content such as CAD
-- 4:4:4 together with capture, HDR, and other resolutions or refresh rates
+- 4:4:4 together with capture, and HDR
 - The lock screen and UAC prompt with Windows Graphics Capture
-- Whether the display stays off after a restart, and cleanup after a hard kill
+- Whether the display stays off after a restart
 - Other virtual display drivers, and other versions of this one
+
+Tried later, on a PC with an RTX 3050 on 2026-12-25: 1920x1080, 2560x1440 and 3840x2160
+at 60 Hz, and 2560x1440 at 120 Hz. 5120x1440 at 120 Hz works, but the card encodes only
+80 to 90 pictures per second. After a hard kill, the normal screen is back in 0.7 s.
 
 ## Options
 
