@@ -1,10 +1,11 @@
 //! Which screens are on, and where they are.
 
+use flow_core::display::DisplayMode;
 use windows::Win32::{
     Devices::Display::{
         DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
         DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO,
-        DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, DISPLAYCONFIG_PATH_INFO,
+        DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_RATIONAL,
         DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_SOURCE_MODE,
         DISPLAYCONFIG_TARGET_DEVICE_NAME, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
         QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig, SDC_ALLOW_CHANGES, SDC_APPLY,
@@ -17,6 +18,9 @@ use crate::Error;
 
 /// Part of the monitor name that Virtual Display Driver reports.
 const VIRTUAL_MONITOR: &str = "#MTT1337#";
+
+/// Says that the details of a mode are not given. From `wingdi.h`; the bindings lack it.
+const DISPLAYCONFIG_PATH_MODE_IDX_INVALID: u32 = 0xffff_ffff;
 
 /// The screens that are on, in the form that Windows takes back.
 pub struct Layout {
@@ -39,6 +43,11 @@ pub struct Screen {
 impl Screen {
     pub fn is_virtual(&self) -> bool {
         self.monitor.to_ascii_uppercase().contains(VIRTUAL_MONITOR)
+    }
+
+    pub fn has_mode(&self, mode: DisplayMode) -> bool {
+        (self.width, self.height) == (mode.width(), mode.height())
+            && self.refresh_hz == mode.refresh_hz()
     }
 }
 
@@ -120,11 +129,12 @@ impl Layout {
         }
     }
 
-    /// The same layout with the virtual display as the only screen, and the name
-    /// that programs know that screen by.
-    pub fn only_virtual(&self) -> Result<(Self, String), Error> {
+    /// The same layout with the virtual display as the only screen and in this mode, and
+    /// the name that programs know that screen by.
+    pub fn only_virtual(&self, wanted: DisplayMode) -> Result<(Self, String), Error> {
         for path in &self.paths {
-            if !self.screen(path)?.is_virtual() {
+            let screen = self.screen(path)?;
+            if !screen.is_virtual() {
                 continue;
             }
             // SAFETY: as in `source_mode`.
@@ -143,16 +153,25 @@ impl Layout {
             // The main screen, and so also the only one, has to be at 0,0.
             let mut mode = self.source_mode(path)?;
             mode.position = POINTL { x: 0, y: 0 };
-            let (mut path, mut source) = (*path, source);
+            let mut path = *path;
             path.sourceInfo.Anonymous.modeInfoIdx = 0;
             path.targetInfo.Anonymous.modeInfoIdx = 1;
-            source.Anonymous.sourceMode = mode;
+            let mut modes = vec![source, target];
+            if !screen.has_mode(wanted) {
+                // Windows starts a new screen at 1920x1080, even if that is not one of its
+                // modes. Without the details of the signal, it finds those that fit.
+                (mode.width, mode.height) = (wanted.width(), wanted.height());
+                path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                path.targetInfo.refreshRate = DISPLAYCONFIG_RATIONAL {
+                    Numerator: wanted.refresh_hz(),
+                    Denominator: 1,
+                };
+                modes.truncate(1);
+            }
+            modes[0].Anonymous.sourceMode = mode;
             let name = display_name(&path)?;
-            let only = Self {
-                paths: vec![path],
-                modes: vec![source, target],
-            };
-            return Ok((only, name));
+            let paths = vec![path];
+            return Ok((Self { paths, modes }, name));
         }
         Err(Error::Timeout("found"))
     }

@@ -143,14 +143,14 @@ impl DisplayBackend for VirtualScreenBackend {
         display.device.switch_on()?;
         wait_for("ready", || {
             let screens = Layout::current()?.screens()?;
-            Ok(screens.iter().any(|s| s.is_virtual() && has_mode(s, mode)))
+            Ok(screens.iter().any(Screen::is_virtual))
         })?;
-        let (only, name) = Layout::current()?.only_virtual()?;
+        let (only, name) = Layout::current()?.only_virtual(mode)?;
         display.name = name;
         only.apply()?;
         wait_for("the only screen", || {
             let screens = Layout::current()?.screens()?;
-            Ok(matches!(&screens[..], [s] if s.is_virtual() && has_mode(s, mode)))
+            Ok(matches!(&screens[..], [s] if s.is_virtual() && s.has_mode(mode)))
         })?;
         Ok(display)
     }
@@ -225,11 +225,6 @@ fn write_settings(path: &Path, mode: DisplayMode) -> Result<(), Error> {
         fs::rename(&temporary, path)?;
     }
     Ok(())
-}
-
-fn has_mode(screen: &Screen, mode: DisplayMode) -> bool {
-    (screen.width, screen.height) == (mode.width(), mode.height())
-        && screen.refresh_hz == mode.refresh_hz()
 }
 
 /// The screens, if at least one is on and none of them is the virtual display.
