@@ -164,18 +164,27 @@ macro_rules! call {
     }};
 }
 
-/// Makes the card work at full speed whenever `program`, such as `host.exe`, uses it.
-/// Has to be called before the program uses the card. The driver remembers it.
+/// Makes the card work at full speed whenever this program uses it. Has to be called
+/// before that. The driver remembers it, by the name of the program's file.
 ///
 /// Leaves it alone if the user has chosen something for this program. Returns whether
 /// anything was changed.
-pub fn keep_awake(program: &str) -> Result<bool, Error> {
+pub fn keep_awake() -> Result<bool, Error> {
+    let program = std::env::current_exe().ok();
+    let name = program
+        .as_deref()
+        .and_then(|path| path.file_name()?.to_str());
+    let strange = || Error::Settings("look for this program", "it has a strange name".into());
+    let program = name.ok_or_else(strange)?;
     let driver = Driver::open()?;
-    let profile = match driver.profile_of(program)? {
+    let known = driver.profile_of(program)?;
+    let profile = match known {
         Some(profile) => profile,
         None => driver.make_profile(program)?,
     };
-    if driver.has_power_mode(profile)? {
+    // Our profile may have the setting already, for another program. This one still has to
+    // be saved then.
+    if known.is_some() && driver.has_power_mode(profile)? {
         return Ok(false);
     }
     let mut setting = Setting::new(POWER_MODE, FULL_SPEED);

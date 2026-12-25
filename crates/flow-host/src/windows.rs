@@ -62,15 +62,10 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
 
 /// Without this, it still works, but every frame may take longer to encode.
 fn avoid_power_saving() {
-    let program = std::env::current_exe().ok();
-    let name = program
-        .as_deref()
-        .and_then(|path| path.file_name()?.to_str());
-    match name.map(keep_awake) {
-        Some(Ok(true)) => say("told the NVIDIA driver not to save power during a stream"),
-        Some(Ok(false)) => {}
-        Some(Err(e)) => say(&format!("the graphics card may save power: {e}")),
-        None => say("the graphics card may save power: this program has a strange name"),
+    match keep_awake() {
+        Ok(true) => say("told the NVIDIA driver not to save power during a stream"),
+        Ok(false) => {}
+        Err(e) => say(&format!("the graphics card may save power: {e}")),
     }
 }
 
