@@ -5,7 +5,7 @@ use std::{
     error::Error,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
         mpsc::{SyncSender, TrySendError, sync_channel},
     },
     thread::{self, JoinHandle},
@@ -18,7 +18,7 @@ use flow_core::{
     identity::Identity,
     view::{Event, Trouble, view},
 };
-use flow_decode::Method;
+use flow_decode::{Method, Tone};
 use flow_platform_linux::now;
 pub use flow_platform_linux::private_files::*;
 use flow_proto::control::{Capability, Mode};
@@ -48,12 +48,10 @@ use crate::{
 /// after this long, any screen will do.
 const FIND_SCREEN: Duration = Duration::from_secs(1);
 const LOOK_AGAIN: Duration = Duration::from_millis(10);
-/// How long the way out of full screen is explained.
-const EXPLAIN: Duration = Duration::from_secs(4);
 /// This many lost frames within this time are more than a hiccup.
 const TOO_MANY: usize = 5;
 const TOO_SOON: Duration = Duration::from_secs(3);
-const LEAVE: &str = "Ctrl+Alt+Shift+F leaves full screen";
+const FULLSCREEN_KEYS: &[&str] = &["Ctrl", "Alt", "Shift", "F"];
 
 /// What ends the client, or the connection.
 enum End {
@@ -162,10 +160,11 @@ impl App {
             .with_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
         let window = Arc::new(events.create_window(about)?);
         self.size.set(window.inner_size().into());
+        self.size.set_scale(window.scale_factor());
         self.window = Some(window.clone());
         self.opened = Instant::now();
         let board = self.board.clone();
-        board.waiting(format!("Connecting to {address} ..."), now());
+        board.waiting("Connecting", &format!("Looking for {address}"), now());
 
         let (frames, waiting) = sync_channel(MOST);
         self.frames = Some(frames.clone());
@@ -204,14 +203,17 @@ impl App {
             let session = match connection::connect(address, key, &own, &offer).await {
                 Ok(session) => session,
                 Err(e) => {
-                    let _ = quit.send_event(End::Lost(format!("{address}: {e}")));
+                    let _ = quit.send_event(End::Lost(reason(e)));
                     return;
                 }
             };
             say(&format!("connected to {address}"));
             let _ = link.set(session.datagrams.clone());
-            let next = format!("Connected. The host prepares a screen, {wanted} Hz ...");
-            board.waiting(next.clone(), now());
+            let next = (
+                "Preparing the screen",
+                format!("Connected. The host makes a screen with {wanted} Hz"),
+            );
+            board.waiting(next.0, &next.1, now());
             // The limits of `DisplayMode` are far below these.
             let small = |n: u32| u16::try_from(n).unwrap_or(u16::MAX);
             let mode = Mode {
@@ -225,13 +227,14 @@ impl App {
                 skipping: false,
                 late: VecDeque::new(),
                 next,
+                trouble: None,
                 pictures: false,
                 explain,
             };
             let end = view(session, mode, now, &damaged, |event| {
                 receiver.receive(event, &damaged, &board);
             });
-            let _ = quit.send_event(End::Lost(end.await.to_string()));
+            let _ = quit.send_event(End::Lost(reason(end.await)));
         });
         Ok(())
     }
@@ -276,10 +279,7 @@ impl App {
 
 impl Board {
     fn explain(&self) {
-        // What we wait for is more important.
-        if self.text(now()).is_none() {
-            self.until(LEAVE.into(), now() + EXPLAIN);
-        }
+        self.say_keys(Tone::Info, FULLSCREEN_KEYS, "leaves full screen", now());
     }
 }
 
@@ -288,6 +288,19 @@ fn screen_mode((width, height): (u32, u32), millihertz: Option<u32>) -> Option<D
     // 59.94 Hz and the like count as the whole number next to them.
     let hz = millihertz.map_or(60, |rate| (rate + 500) / 1000);
     DisplayMode::new(width & !1, height & !1, hz.clamp(1, 500)).ok()
+}
+
+/// Why the connection ended, as a sentence for the user.
+fn reason(error: connection::Error) -> String {
+    let text = match error {
+        // The host has written this for the user.
+        connection::Error::Refused(text) => text,
+        error => error.to_string(),
+    };
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }
 
 /// Passes on what comes from the host, without ever waiting.
@@ -299,8 +312,9 @@ struct Receiver {
     skipping: bool,
     /// When the last frames did not fit.
     late: VecDeque<Duration>,
-    /// What we wait for before the first picture.
-    next: String,
+    /// What we wait for before the first picture: a title and more about it.
+    next: (&'static str, String),
+    trouble: Option<Trouble>,
     /// Whether there was a picture already.
     pictures: bool,
     explain: bool,
@@ -312,19 +326,30 @@ impl Receiver {
             Event::Started { mode, .. } => {
                 let mode = format!("{}x{}@{}", mode.width, mode.height, mode.refresh_hz);
                 say(&format!("the host sends {mode}"));
-                self.next = "Waiting for the first picture ...".into();
-                board.waiting(self.next.clone(), now());
+                let text = format!("The host sends {mode} Hz");
+                self.next = ("Waiting for the first picture", text);
+                board.waiting(self.next.0, &self.next.1, now());
             }
-            Event::Trouble(None) if self.pictures => board.clear(),
-            // Without a picture, the window would be black and say nothing.
-            Event::Trouble(None) => board.waiting(self.next.clone(), now()),
-            Event::Trouble(Some(trouble)) => {
-                let text = match trouble {
-                    Trouble::Silent => "The host does not answer. Waiting for it ...",
-                    Trouble::NoPicture => "The picture is late. The network may be slow ...",
+            Event::Trouble(None) if self.pictures => {
+                board.clear();
+                let text = match self.trouble.take() {
+                    Some(Trouble::Silent) => "The connection is back",
+                    Some(Trouble::NoPicture) => "The picture is back",
+                    None => return,
                 };
                 say(text);
-                board.waiting(text.into(), now());
+                board.say(Tone::Success, text, now());
+            }
+            // Without a picture, the window would be black and say nothing.
+            Event::Trouble(None) => board.waiting(self.next.0, &self.next.1, now()),
+            Event::Trouble(Some(trouble)) => {
+                self.trouble = Some(trouble);
+                let (title, text) = match trouble {
+                    Trouble::Silent => ("The host does not answer", "Waiting for it to come back"),
+                    Trouble::NoPicture => ("The picture is late", "The network may be slow"),
+                };
+                say(&format!("{title}. {text}"));
+                board.waiting(title, text, now());
             }
             Event::Frame { frame, .. } if self.skipping && !frame.info.keyframe => {}
             Event::Frame { frame, delay } => {
@@ -370,7 +395,7 @@ impl Receiver {
         if now.saturating_sub(first) <= TOO_SOON {
             let text = "This computer cannot keep up with the video. A smaller picture or \
                         fewer pictures per second would help.";
-            board.until(text.into(), now + EXPLAIN);
+            board.say(Tone::Warning, text, now);
         }
     }
 }
@@ -392,9 +417,8 @@ impl ApplicationHandler<End> for App {
             End::Wanted => events.exit(),
             End::Lost(why) => {
                 say(&format!("the connection ended: {why}"));
-                self.board.last(format!(
-                    "The connection ended\n\n{why}\n\nClose this window"
-                ));
+                let text = format!("{why}\n\nYou can close this window.");
+                self.board.over("The connection ended", &text);
                 self.end = Some(why);
             }
             End::Blind(why) => {
@@ -408,6 +432,9 @@ impl ApplicationHandler<End> for App {
         match event {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::Resized(size) => self.size.set(size.into()),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.size.set_scale(scale_factor);
+            }
             WindowEvent::ModifiersChanged(keys) => self.keys = keys.state(),
             WindowEvent::KeyboardInput {
                 event:
@@ -429,18 +456,30 @@ impl ApplicationHandler<End> for App {
 impl Size {
     pub fn set(&self, (width, height): (u32, u32)) {
         let both = u64::from(width) << 32 | u64::from(height);
-        self.0.store(both, Ordering::Relaxed);
+        self.both.store(both, Ordering::Relaxed);
     }
 
     pub fn get(&self) -> (u32, u32) {
-        let both = self.0.load(Ordering::Relaxed);
+        let both = self.both.load(Ordering::Relaxed);
         ((both >> 32) as u32, both as u32)
+    }
+
+    fn set_scale(&self, scale: f64) {
+        self.scale
+            .store((scale as f32).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn scale(&self) -> f32 {
+        f32::from_bits(self.scale.load(Ordering::Relaxed))
     }
 }
 
 impl Default for Size {
     fn default() -> Self {
-        Self(AtomicU64::new(0))
+        Self {
+            both: AtomicU64::new(0),
+            scale: AtomicU32::new(1.0_f32.to_bits()),
+        }
     }
 }
 
@@ -454,6 +493,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reasons_are_sentences() {
+        let refused = |text: &str| reason(connection::Error::Refused(text.into()));
+        assert_eq!(refused("the host stopped"), "The host stopped");
+        assert_eq!(refused(""), "");
+        assert!(reason(connection::Error::TimedOut).starts_with("The other computer"));
+    }
+
+    #[test]
     fn the_window_never_stays_black_without_a_word() {
         let (frames, _waiting) = sync_channel(1);
         let (damaged, board) = (Notify::new(), Board::default());
@@ -462,13 +509,14 @@ mod tests {
             pace: Arc::default(),
             skipping: false,
             late: VecDeque::new(),
-            next: "Preparing".into(),
+            next: ("Preparing", String::new()),
+            trouble: None,
             pictures: false,
             explain: false,
         };
         let trouble = |receiver: &mut Receiver, trouble| {
             receiver.receive(Event::Trouble(trouble), &damaged, &board);
-            board.text(now())
+            board.notice(now()).card.map(|card| card.title)
         };
         assert!(trouble(&mut receiver, Some(Trouble::Silent)).is_some());
         let text = trouble(&mut receiver, None);
@@ -488,7 +536,8 @@ mod tests {
             pace: Arc::default(),
             skipping: false,
             late: VecDeque::new(),
-            next: String::new(),
+            next: Default::default(),
+            trouble: None,
             pictures: false,
             explain: false,
         };

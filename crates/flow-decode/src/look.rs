@@ -1,0 +1,570 @@
+//! What lies on top of the video: short messages, and a card for longer waits. Colours,
+//! icons and sizes are those of Remote and Brum.
+
+use std::sync::Arc;
+
+use crate::{
+    canvas::{Area, Canvas, Colour, Fonts, Stroke},
+    error::Error,
+};
+
+const fn hex(rgb: u32) -> Colour {
+    let [_, red, green, blue] = rgb.to_be_bytes();
+    [
+        red as f32 / 255.0,
+        green as f32 / 255.0,
+        blue as f32 / 255.0,
+    ]
+}
+
+/// The theme "Woofsons Amber Charcoal".
+const PANEL: Colour = hex(0x18181b);
+const HEADER: Colour = hex(0x202024);
+const ACTIVE: Colour = hex(0x27272a);
+const BORDER: Colour = hex(0x3f3f46);
+const TEXT: Colour = hex(0xf4f4f5);
+const MUTED: Colour = hex(0xa1a1aa);
+const AMBER: Colour = hex(0xf59e0b);
+const GREEN: Colour = hex(0x10b981);
+const RED: Colour = hex(0xef4444);
+const BLUE: Colour = hex(0x38bdf8);
+const WHITE: Colour = [1.0; 3];
+const BLACK: Colour = [0.0; 3];
+
+/// Remote blurs what is behind its messages. That would cost time for every picture, so
+/// they are more solid here.
+const SOLID: f32 = 0.93;
+
+/// Room for shadows on every side.
+const MARGIN: f32 = 40.0;
+/// Between a message and the edges of the window.
+const EDGE: f32 = 16.0;
+const TOAST_WIDTH: f32 = 560.0;
+const CARD_WIDTH: f32 = 400.0;
+const MOST_LINES: usize = 6;
+/// One card and the newest messages.
+pub const LAYERS: usize = 4;
+
+/// What kind of message it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Info,
+    Success,
+    Warning,
+    Danger,
+}
+
+/// A short message that goes away by itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Toast {
+    pub tone: Tone,
+    /// Keys to press together, shown before the text.
+    pub keys: &'static [&'static str],
+    pub text: String,
+}
+
+/// Stays while we wait, or for good when the connection has ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Card {
+    pub kind: Kind,
+    pub title: String,
+    pub text: String,
+    /// Small, at the right of the title.
+    pub aside: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// The icon turns, one eighth with each step.
+    Waiting {
+        step: u8,
+    },
+    Ended,
+}
+
+/// Everything that lies on top of the video at one moment.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Notice {
+    pub card: Option<Card>,
+    /// From top to bottom, with how much of each has come in or is left, from 0 to 1.
+    pub toasts: Vec<(Toast, f32)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Piece {
+    Toast(Toast),
+    Card(Card),
+}
+
+/// How large things are in this window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Room {
+    /// Pixels for each unit of the design.
+    scale: f32,
+    /// The width of the window in units.
+    width: f32,
+}
+
+impl Room {
+    fn new(window: (u32, u32), scale: f32) -> Self {
+        let scale = if scale.is_finite() {
+            scale.clamp(0.5, 5.0)
+        } else {
+            1.0
+        };
+        // Wider windows make no difference, so nothing has to be drawn again for them.
+        let width = (window.0 as f32 / scale).min(TOAST_WIDTH + 2.0 * EDGE);
+        Self { scale, width }
+    }
+
+    fn at_most(self, width: f32) -> f32 {
+        width.min(self.width - 2.0 * EDGE).max(120.0)
+    }
+}
+
+impl Tone {
+    fn colour(self) -> Colour {
+        match self {
+            Self::Info => BLUE,
+            Self::Success => GREEN,
+            Self::Warning => AMBER,
+            Self::Danger => RED,
+        }
+    }
+
+    /// The icons of Remote's messages.
+    fn icon(self) -> &'static [Stroke] {
+        use Stroke::{Line, Ring};
+        match self {
+            Self::Info => &[
+                Ring([12.0, 12.0, 9.0]),
+                Line([12.0, 11.0, 12.0, 16.0]),
+                Line([12.0, 8.0, 12.01, 8.0]),
+            ],
+            Self::Success => &[Line([6.0, 12.5, 10.0, 16.5]), Line([10.0, 16.5, 18.0, 8.0])],
+            Self::Warning => &[
+                Line([12.0, 4.0, 3.0, 20.0]),
+                Line([3.0, 20.0, 21.0, 20.0]),
+                Line([21.0, 20.0, 12.0, 4.0]),
+                Line([12.0, 10.0, 12.0, 14.0]),
+                Line([12.0, 17.0, 12.01, 17.0]),
+            ],
+            Self::Danger => &[Line([8.0, 8.0, 16.0, 16.0]), Line([16.0, 8.0, 8.0, 16.0])],
+        }
+    }
+}
+
+/// The icon `loader` of Lucide, clockwise from the top.
+const SPOKES: [[f32; 4]; 8] = [
+    [12.0, 2.0, 12.0, 6.0],
+    [16.2, 7.8, 19.1, 4.9],
+    [18.0, 12.0, 22.0, 12.0],
+    [16.2, 16.2, 19.1, 19.1],
+    [12.0, 18.0, 12.0, 22.0],
+    [4.9, 19.1, 7.8, 16.2],
+    [2.0, 12.0, 6.0, 12.0],
+    [4.9, 4.9, 7.8, 7.8],
+];
+
+/// The icon `circle-x` of Lucide.
+const CROSS: [Stroke; 3] = [
+    Stroke::Ring([12.0, 12.0, 10.0]),
+    Stroke::Line([15.0, 9.0, 9.0, 15.0]),
+    Stroke::Line([9.0, 9.0, 15.0, 15.0]),
+];
+
+/// A finished drawing, which may be shown for a long time.
+pub(crate) struct Drawing {
+    pub size: (u32, u32),
+    /// Red, green, blue and how solid it is, for each pixel.
+    pub bytes: Vec<u8>,
+}
+
+pub(crate) struct Layer {
+    pub drawing: Arc<Drawing>,
+    pub place: Place,
+    /// From 0 to 1.
+    pub visible: f32,
+}
+
+/// Everything on top of the video, ready to be shown.
+#[derive(Default)]
+pub struct Scene(pub(crate) Vec<Layer>);
+
+impl Scene {
+    /// Whether it changes again right away.
+    pub fn is_moving(&self) -> bool {
+        self.0.iter().any(|layer| layer.visible < 1.0)
+    }
+}
+
+/// Makes the drawings. This takes several milliseconds, so it should not happen on the
+/// thread that shows video.
+pub struct Artist {
+    fonts: Fonts,
+    /// What is visible now, because most of it only moves or stays.
+    done: Vec<(Piece, Room, Arc<Drawing>)>,
+}
+
+impl Artist {
+    pub fn new() -> Result<Self, Error> {
+        Ok(Self {
+            fonts: Fonts::new()?,
+            done: Vec::new(),
+        })
+    }
+
+    /// `scale` is how large the desktop wants things to be, usually 1.
+    pub fn paint(&mut self, notice: Notice, window: (u32, u32), scale: f32) -> Scene {
+        let room = Room::new(window, scale);
+        let has_card = notice.card.is_some();
+        let card = notice.card.map(|card| (Piece::Card(card), 1.0));
+        // The newest are at the end.
+        let skipped = notice.toasts.len().saturating_sub(LAYERS - 1);
+        let toasts = notice.toasts.into_iter().skip(skipped);
+        let toasts = toasts.map(|(toast, visible)| (Piece::Toast(toast), visible));
+
+        let old = std::mem::take(&mut self.done);
+        let mut parts = Vec::new();
+        for (piece, visible) in card.into_iter().chain(toasts) {
+            let same = old.iter().find(|(p, r, _)| *p == piece && *r == room);
+            let drawing = same.map_or_else(
+                || {
+                    let canvas = draw(&piece, room, &self.fonts);
+                    Arc::new(Drawing {
+                        size: canvas.size(),
+                        bytes: canvas.bytes(),
+                    })
+                },
+                |(_, _, drawing)| drawing.clone(),
+            );
+            parts.push((drawing.clone(), visible.clamp(0.0, 1.0)));
+            self.done.push((piece, room, drawing));
+        }
+        let sizes: Vec<_> = parts.iter().map(|(d, part)| (d.size, *part)).collect();
+        let (first, toasts) = sizes.split_at(usize::from(has_card));
+        let card = first.first().map(|(size, _)| *size);
+        let (card, toasts) = arrange(card, toasts, window, room.scale);
+        let places = card.into_iter().chain(toasts);
+        let layers = parts.into_iter().zip(places);
+        Scene(
+            layers
+                .map(|((drawing, visible), place)| Layer {
+                    drawing,
+                    place,
+                    visible,
+                })
+                .collect(),
+        )
+    }
+}
+
+fn mix(a: Colour, part: f32, b: Colour) -> Colour {
+    [0, 1, 2].map(|i| a[i] * part + b[i] * (1.0 - part))
+}
+
+/// How far the drawing reaches beyond what it shows, in pixels.
+fn margin(scale: f32) -> f32 {
+    (MARGIN * scale).round()
+}
+
+fn draw(piece: &Piece, room: Room, fonts: &Fonts) -> Canvas {
+    match piece {
+        Piece::Toast(toast) => draw_toast(toast, room, fonts),
+        Piece::Card(card) => draw_card(card, room, fonts),
+    }
+}
+
+/// Room for a box of this size in units, and the box itself.
+fn start(scale: f32, width: f32, height: f32) -> (Canvas, Area) {
+    let (width, height) = ((width * scale).ceil(), (height * scale).ceil());
+    let margin = margin(scale);
+    let whole = |length: f32| (length + 2.0 * margin) as usize;
+    let canvas = Canvas::new(whole(width), whole(height));
+    (canvas, Area::new(margin, margin, width, height))
+}
+
+fn draw_toast(toast: &Toast, room: Room, fonts: &Fonts) -> Canvas {
+    const SIZE: f32 = 12.5;
+    const LINE: f32 = SIZE * 1.4;
+    const ICON: f32 = 20.0;
+    const GAP: f32 = 10.0;
+    const KEY: f32 = 20.0;
+    const BETWEEN_KEYS: f32 = 4.0;
+    // At the left, right, and both above and below, with the border.
+    const PADDING: [f32; 3] = [13.0, 17.0, 10.0];
+
+    let s = room.scale;
+    let words = fonts.words(SIZE);
+    let caps = fonts.numbers(11.0);
+    let key_width = |key: &str| (caps.width(key) + 14.0).max(18.0);
+    let keys: f32 = toast
+        .keys
+        .iter()
+        .map(|key| key_width(key) + BETWEEN_KEYS)
+        .sum();
+    let keys = if keys > 0.0 {
+        keys - BETWEEN_KEYS + GAP
+    } else {
+        0.0
+    };
+    let before = PADDING[0] + ICON + GAP + keys;
+    let space = (room.at_most(TOAST_WIDTH) - before - PADDING[1]).max(80.0);
+    let lines = words.wrap(&toast.text, space, MOST_LINES);
+    let text = lines.iter().map(|line| words.width(line));
+    let text = text.fold(0.0, f32::max);
+    let inner = (lines.len() as f32 * LINE).max(ICON);
+    let (width, height) = (before + text + PADDING[1], inner + 2.0 * PADDING[2]);
+
+    let (mut canvas, area) = start(s, width, height);
+    let (tone, radius) = (toast.tone.colour(), 10.0 * s);
+    canvas.shadow(area, radius, (10.0 * s, 30.0 * s), BLACK, 0.35);
+    canvas.shadow(area, radius, (0.0, 18.0 * s), tone, 0.16);
+    canvas.fill(area, radius, |x, y| {
+        let down = (y - area.top) / (area.bottom - area.top);
+        let light = 0.07 * (1.0 - down / 0.6).max(0.0);
+        let inside = mix(WHITE, light, PANEL);
+        // The coloured edge, and its glow.
+        let along = (x - area.left) / s;
+        let glow = 0.35 * (1.0 - (along - 3.0) / 8.0).clamp(0.0, 1.0);
+        let edge = (3.5 - along).clamp(0.0, 1.0);
+        let solid = SOLID + (1.0 - SOLID) * edge;
+        (mix(tone, edge.max(glow), inside), solid)
+    });
+    canvas.border(area, radius, s.max(1.0), mix(tone, 0.42, BORDER), 1.0);
+
+    let at = |x: f32, y: f32| (area.left + x * s, area.top + y * s);
+    let middle = height / 2.0;
+    let (left, top) = at(PADDING[0], middle - ICON / 2.0);
+    let round = Area::new(left, top, ICON * s, ICON * s);
+    canvas.fill(round, ICON / 2.0 * s, |_, _| (tone, 0.16));
+    let icon = toast.tone.icon().iter().map(|stroke| (*stroke, 1.0));
+    canvas.icon((left + 4.0 * s, top + 4.0 * s), 12.0 * s, 2.6, tone, icon);
+
+    let mut x = PADDING[0] + ICON + GAP;
+    for key in toast.keys {
+        let (left, top) = at(x, middle - KEY / 2.0);
+        let (left, top) = (left.round(), top.round());
+        let cap = Area::new(left, top, (key_width(key) * s).round(), (KEY * s).round());
+        canvas.fill(cap, 4.0 * s, |_, _| (ACTIVE, 1.0));
+        canvas.border(cap, 4.0 * s, s.max(1.0), BORDER, 1.0);
+        // The lower edge is thicker, so that it looks like a key.
+        let low = cap.bottom - 2.0 * s;
+        canvas.fill(cap, 4.0 * s, |_, y| {
+            (BORDER, if y > low { 1.0 } else { 0.0 })
+        });
+        let inside = (key_width(key) - caps.width(key)) / 2.0 * s;
+        let letters = fonts.numbers(11.0 * s);
+        canvas.write(letters, key, (left + inside, top), (KEY - 1.0) * s, TEXT);
+        x += key_width(key) + BETWEEN_KEYS;
+    }
+    let first = middle - lines.len() as f32 * LINE / 2.0;
+    for (i, line) in lines.iter().enumerate() {
+        let place = at(before, first + i as f32 * LINE);
+        canvas.write(fonts.words(SIZE * s), line, place, LINE * s, TEXT);
+    }
+    canvas
+}
+
+fn draw_card(card: &Card, room: Room, fonts: &Fonts) -> Canvas {
+    const TITLE: f32 = 42.0;
+    const PADDING: f32 = 16.0;
+    const SIZE: f32 = 13.0;
+    const LINE: f32 = SIZE * 1.5;
+    const ICON: f32 = 14.0;
+    const GAP: f32 = 8.0;
+    const ASIDE: f32 = 12.0;
+
+    let s = room.scale;
+    let width = room.at_most(CARD_WIDTH);
+    let lines = fonts
+        .words(SIZE)
+        .wrap(&card.text, width - 2.0 * PADDING, MOST_LINES);
+    let height = TITLE + 2.0 * PADDING + lines.len() as f32 * LINE;
+    let (mut canvas, area) = start(s, width, height);
+    let radius = 8.0 * s;
+    canvas.shadow(area, radius, (8.0 * s, 30.0 * s), BLACK, 0.6);
+    let line = area.top + (TITLE * s).round();
+    canvas.fill(area, radius, |_, y| {
+        let thick = s.max(1.0).round();
+        let colour = if y < line - thick {
+            HEADER
+        } else if y < line {
+            BORDER
+        } else {
+            PANEL
+        };
+        (colour, SOLID)
+    });
+    canvas.border(area, radius, s.max(1.0), BORDER, 1.0);
+
+    let at = |x: f32, y: f32| (area.left + x * s, area.top + y * s);
+    let place = at(PADDING, (TITLE - ICON) / 2.0);
+    match card.kind {
+        Kind::Waiting { step } => {
+            let spokes = SPOKES.iter().enumerate().map(|(i, spoke)| {
+                // The one that is at `step` is bright, those behind it fade.
+                let behind = (usize::from(step % 8) + 8 - i) % 8;
+                (Stroke::Line(*spoke), 1.0 - behind as f32 * 0.11)
+            });
+            canvas.icon(place, ICON * s, 2.0, AMBER, spokes);
+        }
+        Kind::Ended => {
+            let cross = CROSS.map(|stroke| (stroke, 1.0));
+            canvas.icon(place, ICON * s, 2.0, RED, cross);
+        }
+    }
+    let aside = fonts.numbers(ASIDE).width(&card.aside);
+    let space = width - 2.0 * PADDING - ICON - GAP - aside - GAP;
+    let title = fonts.titles(14.0).wrap(&card.title, space, 1);
+    if let Some(title) = title.first() {
+        let place = at(PADDING + ICON + GAP, 0.0);
+        canvas.write(fonts.titles(14.0 * s), title, place, TITLE * s, TEXT);
+    }
+    let place = at(width - PADDING - aside, 0.0);
+    let letters = fonts.numbers(ASIDE * s);
+    canvas.write(letters, &card.aside, place, TITLE * s, MUTED);
+    for (i, line) in lines.iter().enumerate() {
+        let place = at(PADDING, TITLE + PADDING + i as f32 * LINE);
+        canvas.write(fonts.words(SIZE * s), line, place, LINE * s, MUTED);
+    }
+    canvas
+}
+
+/// A place in the window: x, y, width and height.
+pub type Place = [f32; 4];
+
+/// Where the card and the messages go, whose drawings have these sizes. Messages slide in
+/// from above. Everything gets smaller only if the window is too small.
+fn arrange(
+    card: Option<(u32, u32)>,
+    toasts: &[((u32, u32), f32)],
+    window: (u32, u32),
+    scale: f32,
+) -> (Option<Place>, Vec<Place>) {
+    const TOP: f32 = 20.0;
+    const GAP: f32 = 8.0;
+    const SLIDE: f32 = 12.0;
+    let (right, bottom) = (window.0 as f32, window.1 as f32);
+    let margin = margin(scale);
+    let fit = |(width, height): (u32, u32)| {
+        let (width, height) = (width as f32, height as f32);
+        // The shadow may be cut off.
+        let inside = |length: f32| (length - 2.0 * margin).max(1.0);
+        let small = (right / inside(width)).min(bottom / inside(height));
+        let small = small.min(1.0);
+        (width * small, height * small, margin * small)
+    };
+    let card = card.map(|size| {
+        let (width, height, _) = fit(size);
+        let middle = |all: f32, length: f32| ((all - length) / 2.0).floor();
+        [middle(right, width), middle(bottom, height), width, height]
+    });
+    let mut top = TOP * scale;
+    let toasts = toasts.iter().map(|(size, visible)| {
+        let (width, height, margin) = fit(*size);
+        let mut y = top - margin - SLIDE * scale * (1.0 - visible);
+        if *visible >= 1.0 {
+            y = y.floor();
+        }
+        // The next one moves up while this one leaves.
+        top += (height - 2.0 * margin + GAP * scale) * visible;
+        [((right - width) / 2.0).floor(), y, width, height]
+    });
+    (card, toasts.collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn toast(text: &str) -> Piece {
+        Piece::Toast(Toast {
+            tone: Tone::Info,
+            keys: &["Ctrl", "F"],
+            text: text.into(),
+        })
+    }
+
+    fn card(text: &str) -> Piece {
+        Piece::Card(Card {
+            kind: Kind::Waiting { step: 200 },
+            title: text.into(),
+            text: text.into(),
+            aside: "5 s".into(),
+        })
+    }
+
+    #[test]
+    fn a_message_has_the_size_it_has_in_remote() {
+        let fonts = Fonts::new().unwrap();
+        for scale in [1.0, 1.5, 2.0] {
+            let room = Room::new((1920, 1080), scale);
+            let (_, height) = draw(&toast("Hello"), room, &fonts).size();
+            assert_eq!(height as f32 - 2.0 * margin(scale), 40.0 * scale);
+        }
+    }
+
+    #[test]
+    fn strange_text_and_windows_do_no_harm() {
+        let fonts = Fonts::new().unwrap();
+        let long = "x".repeat(100_000);
+        for text in ["", "\u{1F600}\u{7}\t\u{202E}æøå", "\n\n\n", &long] {
+            for window in [(0, 0), (1920, 1080)] {
+                for scale in [f32::NAN, -1.0, 1.25, 1e9] {
+                    let room = Room::new(window, scale);
+                    for piece in [toast(text), card(text)] {
+                        let canvas = draw(&piece, room, &fonts);
+                        let (width, height) = canvas.size();
+                        assert_eq!(canvas.bytes().len(), (width * height * 4) as usize);
+                        assert!(width < 4000 && height < 4000, "{width}x{height}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_what_is_new_is_drawn() {
+        let mut artist = Artist::new().unwrap();
+        let toast = |text: &str| Toast {
+            tone: Tone::Danger,
+            keys: &[],
+            text: text.into(),
+        };
+        let mut paint = |texts: &[&str], part, window| {
+            let toasts = texts.iter().map(|text| (toast(text), part));
+            let notice = Notice {
+                card: None,
+                toasts: toasts.collect(),
+            };
+            artist.paint(notice, window, 1.0)
+        };
+        let same = |a: &Layer, b: &Layer| Arc::ptr_eq(&a.drawing, &b.drawing);
+        let first = paint(&["a", "b"], 0.5, (1920, 1080));
+        let second = paint(&["b", "c"], 1.0, (2560, 1440));
+        assert!(first.is_moving() && !second.is_moving());
+        assert!(same(&first.0[1], &second.0[0]));
+        assert!(!same(&first.0[0], &second.0[1]));
+        // A narrow window needs other lines.
+        let narrow = paint(&["b"], 1.0, (300, 1440));
+        assert!(!same(&second.0[0], &narrow.0[0]));
+        let many = paint(&["1", "2", "3", "4", "5"], 1.0, (1920, 1080));
+        assert_eq!(many.0.len(), LAYERS - 1);
+    }
+
+    #[test]
+    fn messages_are_at_the_top_and_move_up() {
+        let size = (480, 120);
+        let window = (1920, 1080);
+        let (card, toasts) = arrange(Some((480, 280)), &[(size, 1.0), (size, 1.0)], window, 1.0);
+        assert_eq!(card, Some([720.0, 400.0, 480.0, 280.0]));
+        // 20 below the edge, without the margin for the shadow. 40 high, and 8 between.
+        assert_eq!(toasts[0], [720.0, -20.0, 480.0, 120.0]);
+        assert_eq!(toasts[1][1], 28.0);
+        let (_, half) = arrange(None, &[(size, 0.5), (size, 1.0)], window, 1.0);
+        assert_eq!((half[0][1], half[1][1]), (-26.0, 4.0));
+        let (_, small) = arrange(None, &[(size, 1.0)], (200, 1080), 1.0);
+        assert_eq!(small[0][2], 240.0);
+    }
+}

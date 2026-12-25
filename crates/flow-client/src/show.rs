@@ -3,26 +3,26 @@
 use std::{
     error::Error,
     sync::{
-        Arc,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
-        mpsc::{Receiver, RecvTimeoutError},
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError},
     },
+    thread,
     time::Duration,
 };
 
 use flow_core::stats::Times;
-use flow_decode::{Method, Picture, Player};
+use flow_decode::{Artist, Method, Notice, Picture, Player, Scene, Tone};
 use flow_platform_linux::now;
 use tokio::sync::{Notify, oneshot};
 use winit::window::Window;
 
 use crate::{board::Board, say};
 
-/// How often to look whether the window has a new size while no video comes.
-const LOOK: Duration = Duration::from_millis(50);
-
-/// How long a message about the decoder stays.
-const READ: Duration = Duration::from_secs(8);
+/// How often to look for a new size of the window or new messages while no video comes.
+const LOOK: Duration = Duration::from_millis(25);
+/// The same while a message moves.
+const LOOK_CLOSER: Duration = Duration::from_millis(8);
 
 /// A frame as it came from the network.
 pub struct Arrived {
@@ -93,8 +93,13 @@ fn waiting_now(
     std::iter::once(first).chain(frames.try_iter().take(behind))
 }
 
-/// The size of the window, width and height in one number so that they always match.
-pub struct Size(pub AtomicU64);
+/// The size of the window.
+pub struct Size {
+    /// Width and height in one number, so that they always match.
+    pub both: AtomicU64,
+    /// How large the desktop wants things to be, as the bits of an `f32`.
+    pub scale: AtomicU32,
+}
 
 #[derive(Default)]
 struct Report {
@@ -127,6 +132,44 @@ pub fn show(
     frames: &Receiver<Arrived>,
     shared: &Shared,
 ) -> Result<(), Box<dyn Error>> {
+    let artist = Artist::new()?;
+    let scene = &Mutex::default();
+    let (going, stopped) = mpsc::channel();
+    thread::scope(|threads| {
+        threads.spawn(move || paint(artist, &stopped, shared, scene));
+        // Dropped at the end, also after an error, which stops the other thread.
+        let _going = going;
+        play(window, method, ready, frames, shared, scene)
+    })
+}
+
+/// Paints what lies on top of the video, so that the video never waits for it. Runs until
+/// the other side of `stopped` is gone.
+fn paint(mut artist: Artist, stopped: &Receiver<()>, shared: &Shared, scene: &Mutex<Arc<Scene>>) {
+    let mut before = None;
+    let mut wait = Duration::ZERO;
+    while stopped.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
+        let Shared { size, board, .. } = shared;
+        let now: (Notice, _, _) = (board.notice(now()), size.get(), size.scale());
+        if before.as_ref() == Some(&now) {
+            wait = LOOK;
+            continue;
+        }
+        before = Some(now.clone());
+        let new = Arc::new(artist.paint(now.0, now.1, now.2));
+        wait = if new.is_moving() { LOOK_CLOSER } else { LOOK };
+        *scene.lock().unwrap_or_else(PoisonError::into_inner) = new;
+    }
+}
+
+fn play(
+    window: Arc<Window>,
+    method: Option<Method>,
+    ready: oneshot::Sender<()>,
+    frames: &Receiver<Arrived>,
+    shared: &Shared,
+    scene: &Mutex<Arc<Scene>>,
+) -> Result<(), Box<dyn Error>> {
     let Shared {
         size,
         damaged,
@@ -135,7 +178,7 @@ pub fn show(
     } = shared;
     let mut at = size.get();
     let mut player = Player::new(window, at, method)?;
-    let mut said: Option<String> = None;
+    let mut above = Arc::<Scene>::default();
     // Something changed that is not on the screen yet.
     let mut due = false;
     say(&format!(
@@ -151,15 +194,21 @@ pub fn show(
     // After an error, only a keyframe can be decoded.
     let mut broken = false;
     loop {
-        let first = match frames.recv_timeout(LOOK) {
+        let look = if above.is_moving() { LOOK_CLOSER } else { LOOK };
+        let first = match frames.recv_timeout(look) {
             Ok(frame) => Some(frame),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => break,
         };
-        let text = board.text(now());
-        if said != text || at != size.get() {
-            (said, at, due) = (text, size.get(), true);
-            player.notice(said.as_deref(), at)?;
+        let newest = scene.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if !Arc::ptr_eq(&above, &newest) {
+            above = newest;
+            due = true;
+            player.lay_over(&above)?;
+        }
+        if at != size.get() {
+            at = size.get();
+            due = true;
         }
         let Some(first) = first else {
             if due {
@@ -188,7 +237,7 @@ pub fn show(
                 let text = "The graphics chip cannot decode this video, so the processor does \
                             it. That is slower.";
                 say(text);
-                board.until(text.into(), now() + READ);
+                board.say(Tone::Warning, text, now());
             }
             match decoded {
                 Ok(Some(picture)) => {

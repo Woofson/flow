@@ -5,11 +5,11 @@ use std::sync::Arc;
 use ash::{khr, util::read_spv, vk};
 
 use crate::{
-    colour::{Standard, fit, rows},
+    colour::{fit, rows},
     decoder::{Picture, Vulkan},
     error::{Context, Error},
+    look::{self, LAYERS, Place, Scene},
     player::Window,
-    text::draw,
     upload::Upload,
 };
 
@@ -39,11 +39,13 @@ pub struct Screen {
     layout: vk::PipelineLayout,
     pass: vk::RenderPass,
     pipeline: vk::Pipeline,
+    /// For what lies on top of the picture.
+    layering: vk::Pipeline,
     sampler: vk::Sampler,
     descriptors: vk::DescriptorPool,
-    /// For the picture and for the notice.
-    sets: [vk::DescriptorSet; 2],
-    notice: Option<Upload>,
+    /// For the picture, and then for the layers.
+    sets: Vec<vk::DescriptorSet>,
+    layers: Vec<Layer>,
     /// For pictures that the processor decoded.
     video: Option<Upload>,
     /// The desktop did not give us an image the last time.
@@ -63,6 +65,16 @@ pub struct Screen {
     // Used last, in this order, when everything above is gone.
     vulkan: Vulkan,
     _window: Arc<dyn Window>,
+}
+
+/// Something on top of the picture.
+struct Layer {
+    drawing: Arc<look::Drawing>,
+    upload: Upload,
+    set: vk::DescriptorSet,
+    place: Place,
+    /// From 0 to 1.
+    visible: f32,
 }
 
 /// One image of the window.
@@ -92,10 +104,11 @@ impl Screen {
             layout: vk::PipelineLayout::null(),
             pass: vk::RenderPass::null(),
             pipeline: vk::Pipeline::null(),
+            layering: vk::Pipeline::null(),
             sampler: vk::Sampler::null(),
             descriptors: vk::DescriptorPool::null(),
-            sets: [vk::DescriptorSet::null(); 2],
-            notice: None,
+            sets: Vec::new(),
+            layers: Vec::new(),
             video: None,
             hidden: false,
             commands: vk::CommandPool::null(),
@@ -225,11 +238,21 @@ impl Screen {
         let blends = [vk::PipelineColorBlendAttachmentState::default()
             .color_write_mask(vk::ColorComponentFlags::RGBA)];
         let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blends);
+        let (all, rest) = (vk::BlendFactor::ONE, vk::BlendFactor::ONE_MINUS_SRC_ALPHA);
+        let above = [blends[0]
+            .blend_enable(true)
+            .src_color_blend_factor(all)
+            .dst_color_blend_factor(rest)
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(all)
+            .dst_alpha_blend_factor(rest)
+            .alpha_blend_op(vk::BlendOp::ADD)];
+        let above = vk::PipelineColorBlendStateCreateInfo::default().attachments(&above);
         let changing = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
         let changing = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&changing);
 
         // SAFETY: the descriptions above are complete and outlive the calls. The shader
-        // has these two entry points, and its settings and bindings match the layout.
+        // has these entry points, and its settings and bindings match the layout.
         unsafe {
             self.pass = device.create_render_pass(&pass, None).context("a pass")?;
             self.set_layout = device
@@ -245,18 +268,20 @@ impl Screen {
             let module = device
                 .create_shader_module(&module, None)
                 .context("the shader")?;
-            let stages = [
-                vk::PipelineShaderStageCreateInfo::default()
-                    .stage(vk::ShaderStageFlags::VERTEX)
-                    .module(module)
-                    .name(c"corner"),
-                vk::PipelineShaderStageCreateInfo::default()
-                    .stage(pixel)
-                    .module(module)
-                    .name(c"pixel"),
-            ];
+            let stages = [c"pixel", c"layer"].map(|name| {
+                [
+                    vk::PipelineShaderStageCreateInfo::default()
+                        .stage(vk::ShaderStageFlags::VERTEX)
+                        .module(module)
+                        .name(c"corner"),
+                    vk::PipelineShaderStageCreateInfo::default()
+                        .stage(pixel)
+                        .module(module)
+                        .name(name),
+                ]
+            });
             let pipeline = vk::GraphicsPipelineCreateInfo::default()
-                .stages(&stages)
+                .stages(&stages[0])
                 .vertex_input_state(&vertices)
                 .input_assembly_state(&assembly)
                 .viewport_state(&viewport)
@@ -266,11 +291,22 @@ impl Screen {
                 .dynamic_state(&changing)
                 .layout(self.layout)
                 .render_pass(self.pass);
+            let pipelines = [
+                pipeline,
+                pipeline.stages(&stages[1]).color_blend_state(&above),
+            ];
             let made =
-                device.create_graphics_pipelines(vk::PipelineCache::null(), &[pipeline], None);
+                device.create_graphics_pipelines(vk::PipelineCache::null(), &pipelines, None);
             device.destroy_shader_module(module, None);
-            let made = made.map_err(|(_, e)| Error::Vulkan("the drawing program", e))?;
-            self.pipeline = made[0];
+            // After an error, some of them may exist.
+            let (made, failed) = match made {
+                Ok(made) => (made, None),
+                Err((made, e)) => (made, Some(e)),
+            };
+            (self.pipeline, self.layering) = (made[0], made[1]);
+            if let Some(e) = failed {
+                return Err(Error::Vulkan("the drawing program", e));
+            }
         }
         Ok(())
     }
@@ -284,16 +320,17 @@ impl Screen {
             .address_mode_u(edge)
             .address_mode_v(edge)
             .address_mode_w(edge);
+        let sets = 1 + LAYERS as u32;
         let sizes = [
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::SAMPLED_IMAGE)
-                .descriptor_count(4),
+                .descriptor_count(2 * sets),
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::SAMPLER)
-                .descriptor_count(2),
+                .descriptor_count(sets),
         ];
         let pool = vk::DescriptorPoolCreateInfo::default()
-            .max_sets(2)
+            .max_sets(sets)
             .pool_sizes(&sizes);
         let commands = vk::CommandPoolCreateInfo::default()
             .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER)
@@ -306,14 +343,13 @@ impl Screen {
             self.descriptors = device
                 .create_descriptor_pool(&pool, None)
                 .context("descriptors")?;
-            let layouts = [self.set_layout; 2];
+            let layouts = [self.set_layout; 1 + LAYERS];
             let sets = vk::DescriptorSetAllocateInfo::default()
                 .descriptor_pool(self.descriptors)
                 .set_layouts(&layouts);
-            let sets = device
+            self.sets = device
                 .allocate_descriptor_sets(&sets)
                 .context("descriptors")?;
-            self.sets = [sets[0], sets[1]];
             self.commands = device
                 .create_command_pool(&commands, None)
                 .context("commands")?;
@@ -437,35 +473,72 @@ impl Screen {
         Ok(())
     }
 
-    /// Changes the text that is drawn on top of every picture from now on, for a window
-    /// of this size.
-    pub fn notice(&mut self, text: Option<&str>, window: (u32, u32)) -> Result<(), Error> {
-        if let Some(old) = self.notice.take() {
+    /// Changes what is drawn on top of every picture from now on.
+    pub fn lay_over(&mut self, scene: &Scene) -> Result<(), Error> {
+        let mut old = std::mem::take(&mut self.layers);
+        let result = scene.0.iter().take(LAYERS).try_for_each(|new| {
+            // Most of them only move, or stay as they are.
+            let same = |layer: &Layer| Arc::ptr_eq(&layer.drawing, &new.drawing);
+            let mut layer = match old.iter().position(same) {
+                Some(i) => old.swap_remove(i),
+                None => self.make_layer(&new.drawing, &mut old)?,
+            };
+            (layer.place, layer.visible) = (new.place, new.visible);
+            self.layers.push(layer);
+            Ok(())
+        });
+        for layer in old {
             // SAFETY: every drawing was waited for, so the chip is done with it.
-            unsafe { old.destroy(&self.vulkan.device) };
+            unsafe { layer.upload.destroy(&self.vulkan.device) };
         }
-        let Some(text) = text else {
-            return Ok(());
+        result
+    }
+
+    /// Prepares something that is new. Takes the place of one of `old` if there is one,
+    /// because there are only so many descriptors.
+    fn make_layer(
+        &self,
+        drawing: &Arc<look::Drawing>,
+        old: &mut Vec<Layer>,
+    ) -> Result<Layer, Error> {
+        let size = drawing.size;
+        // An image of the same size is used again, such as for a card that counts.
+        let fitting = old.iter().position(|layer| layer.upload.size() == size);
+        let mut upload = match fitting {
+            Some(i) => old.swap_remove(i).upload,
+            None => Upload::new(&self.vulkan, &[(size, vk::Format::R8G8B8A8_UNORM)])?,
         };
-        let grey = draw(text, window);
-        let size = (grey.width, grey.height);
-        // The shader wants colour too. One neutral pixel is enough for all of it.
-        let planes = [
-            (size, vk::Format::R8_UNORM),
-            ((1, 1), vk::Format::R8G8_UNORM),
-        ];
-        let mut upload = Upload::new(&self.vulkan, &planes)?;
-        let views: Vec<_> = upload.views().collect();
-        // SAFETY: the buffer and the views were just made, and no drawing is going on.
-        unsafe {
-            upload.fill(|planes| {
-                planes[0].copy_from_slice(&grey.pixels);
-                planes[1].fill(128);
-            });
-            self.describe(self.sets[1], &views);
+        let in_use = |set: &vk::DescriptorSet| {
+            let mut layers = self.layers.iter().chain(old.iter());
+            layers.any(|layer| layer.set == *set)
+        };
+        let mut set = self.sets.iter().skip(1).copied().find(|set| !in_use(set));
+        if set.is_none()
+            && let Some(layer) = old.pop()
+        {
+            set = Some(layer.set);
+            // SAFETY: every drawing was waited for, so the chip is done with it.
+            unsafe { layer.upload.destroy(&self.vulkan.device) };
         }
-        self.notice = Some(upload);
-        Ok(())
+        let Some(set) = set else {
+            // SAFETY: as above.
+            unsafe { upload.destroy(&self.vulkan.device) };
+            return Err(Error::Missing("too much lies on top of the picture"));
+        };
+        // SAFETY: no drawing is going on, and no other layer has this set. The view is
+        // given twice because the layout has two, of which the shader reads one.
+        unsafe {
+            upload.fill(|planes| planes[0].copy_from_slice(&drawing.bytes));
+            let views: Vec<_> = upload.views().chain(upload.views()).collect();
+            self.describe(set, &views);
+        }
+        Ok(Layer {
+            drawing: drawing.clone(),
+            upload,
+            set,
+            place: [0.0; 4],
+            visible: 1.0,
+        })
     }
 
     /// Puts a picture that is in normal memory where the graphics chip can reach it.
@@ -523,7 +596,7 @@ impl Screen {
         unsafe { self.vulkan.device.update_descriptor_sets(&writes, &[]) };
     }
 
-    /// Adds the drawing of one picture at this place.
+    /// Adds the drawing of one picture or layer at this place.
     ///
     /// # Safety
     ///
@@ -531,6 +604,7 @@ impl Screen {
     /// have been described.
     unsafe fn paint(
         &self,
+        pipeline: vk::Pipeline,
         set: vk::DescriptorSet,
         [x, y, width, height]: [f32; 4],
         settings: [f32; SETTINGS],
@@ -545,23 +619,14 @@ impl Screen {
             max_depth: 1.0,
         };
         // The triangle is larger than the picture, so it is cut off here.
-        let cut = vk::Rect2D {
-            offset: vk::Offset2D {
-                x: x as i32,
-                y: y as i32,
-            },
-            extent: vk::Extent2D {
-                width: width as u32,
-                height: height as u32,
-            },
-        };
+        let cut = cut([x, y, width, height], self.size);
         let graphics = vk::PipelineBindPoint::GRAPHICS;
         let pixel = vk::ShaderStageFlags::FRAGMENT;
         let settings: Vec<u8> = settings.into_iter().flat_map(f32::to_ne_bytes).collect();
         // SAFETY: the caller promises that commands can be added here. The rest belongs
         // to this device, and the settings have the size that the layout says.
         unsafe {
-            device.cmd_bind_pipeline(self.buffer, graphics, self.pipeline);
+            device.cmd_bind_pipeline(self.buffer, graphics, pipeline);
             device.cmd_set_viewport(self.buffer, 0, &[viewport]);
             device.cmd_set_scissor(self.buffer, 0, &[cut]);
             device.cmd_bind_descriptor_sets(self.buffer, graphics, self.layout, 0, &[set], &[]);
@@ -669,7 +734,8 @@ impl Screen {
             device
                 .begin_command_buffer(self.buffer, &once)
                 .context("commands")?;
-            for upload in [&self.notice, &self.video].into_iter().flatten() {
+            let layers = self.layers.iter().map(|layer| &layer.upload);
+            for upload in layers.chain(&self.video) {
                 if !upload.done {
                     upload.record(device, self.buffer);
                 }
@@ -718,11 +784,12 @@ impl Screen {
             device.cmd_begin_render_pass(self.buffer, &pass, vk::SubpassContents::INLINE);
             if let Some(picture) = picture {
                 let place = fit(picture.size(), (self.size.width, self.size.height));
-                self.paint(self.sets[0], place, for_picture(picture));
+                self.paint(self.pipeline, self.sets[0], place, for_picture(picture));
             }
-            if let Some(notice) = &self.notice {
-                let place = place(notice.size(), self.size, picture.is_some());
-                self.paint(self.sets[1], place, for_notice(notice.size()));
+            for layer in &self.layers {
+                let mut settings = [0.0; SETTINGS];
+                settings[0] = layer.visible;
+                self.paint(self.layering, layer.set, layer.place, settings);
             }
             device.cmd_end_render_pass(self.buffer);
             device.end_command_buffer(self.buffer).context("commands")?;
@@ -767,7 +834,8 @@ impl Screen {
                 .wait_for_fences(&[self.done], true, PATIENCE)
                 .context("drawing")?;
             device.reset_fences(&[self.done]).context("drawing")?;
-            for upload in [&mut self.notice, &mut self.video].into_iter().flatten() {
+            let layers = self.layers.iter_mut().map(|layer| &mut layer.upload);
+            for upload in layers.chain(&mut self.video) {
                 upload.done = true;
             }
             match shown {
@@ -817,27 +885,22 @@ fn for_picture(picture: &Picture) -> [f32; SETTINGS] {
     settings(size, stored, last_chroma, rows(standard, full_range))
 }
 
-fn for_notice(size: (u32, u32)) -> [f32; SETTINGS] {
-    settings(size, size, [0.5; 2], rows(Standard::Bt709, true))
-}
-
-/// Where a notice goes: in the middle, or near the bottom if there is a picture. It is
-/// only made smaller if the window is too small.
-fn place(notice: (u32, u32), window: vk::Extent2D, picture: bool) -> [f32; 4] {
-    let (right, bottom) = (window.width as f32, window.height as f32);
-    let scale = (right / notice.0 as f32).min(bottom / notice.1 as f32);
-    let scale = scale.min(1.0);
-    let (width, height) = (
-        (notice.0 as f32 * scale).floor(),
-        (notice.1 as f32 * scale).floor(),
-    );
-    let down = if picture { 0.95 } else { 0.5 };
-    [
-        ((right - width) / 2.0).floor(),
-        ((bottom - height) * down).floor(),
-        width,
-        height,
-    ]
+/// The part of a place that is inside of the window, which is all that may be drawn to.
+fn cut([x, y, width, height]: Place, window: vk::Extent2D) -> vk::Rect2D {
+    let inside = |at: f32, most: u32| (at.max(0.0) as u32).min(most);
+    let (left, top) = (inside(x, window.width), inside(y, window.height));
+    let right = inside((x + width).ceil(), window.width);
+    let bottom = inside((y + height).ceil(), window.height);
+    vk::Rect2D {
+        offset: vk::Offset2D {
+            x: left as i32,
+            y: top as i32,
+        },
+        extent: vk::Extent2D {
+            width: right.saturating_sub(left),
+            height: bottom.saturating_sub(top),
+        },
+    }
 }
 
 impl Target {
@@ -861,10 +924,8 @@ impl Drop for Screen {
         // things that were never made, are ignored. The device itself lives longer.
         unsafe {
             let _ = device.device_wait_idle();
-            for upload in [self.notice.take(), self.video.take()]
-                .into_iter()
-                .flatten()
-            {
+            let layers = self.layers.drain(..).map(|layer| layer.upload);
+            for upload in layers.chain(self.video.take()) {
                 upload.destroy(device);
             }
             for target in self.targets.drain(..) {
@@ -877,6 +938,7 @@ impl Drop for Screen {
             device.destroy_descriptor_pool(self.descriptors, None);
             device.destroy_sampler(self.sampler, None);
             device.destroy_pipeline(self.pipeline, None);
+            device.destroy_pipeline(self.layering, None);
             device.destroy_pipeline_layout(self.layout, None);
             device.destroy_descriptor_set_layout(self.set_layout, None);
             device.destroy_render_pass(self.pass, None);
@@ -890,19 +952,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn notices_stay_inside_the_window() {
-        let window = |width, height| vk::Extent2D { width, height };
-        assert_eq!(
-            place((400, 100), window(1920, 1080), false),
-            [760.0, 490.0, 400.0, 100.0]
-        );
-        assert_eq!(
-            place((400, 100), window(1920, 1080), true),
-            [760.0, 931.0, 400.0, 100.0]
-        );
-        assert_eq!(
-            place((400, 100), window(200, 300), false),
-            [0.0, 125.0, 200.0, 50.0]
-        );
+    fn nothing_is_drawn_outside_of_the_window() {
+        let window = vk::Extent2D {
+            width: 100,
+            height: 50,
+        };
+        let part = |place| {
+            let cut = cut(place, window);
+            let (from, size) = (cut.offset, cut.extent);
+            (from.x, from.y, size.width, size.height)
+        };
+        assert_eq!(part([10.0, 5.0, 20.0, 10.0]), (10, 5, 20, 10));
+        assert_eq!(part([-10.0, -5.5, 200.0, 10.0]), (0, 0, 100, 5));
+        assert_eq!(part([90.0, 45.0, 20.0, 20.0]), (90, 45, 10, 5));
+        assert_eq!(part([200.0, -20.0, 20.0, 10.0]), (100, 0, 0, 0));
     }
 }

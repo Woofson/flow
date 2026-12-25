@@ -25,6 +25,7 @@ flow-encode = { path = "crates/flow-encode" }
 flow-platform-linux = { path = "crates/flow-platform-linux" }
 flow-platform-windows = { path = "crates/flow-platform-windows" }
 flow-proto = { path = "crates/flow-proto" }
+ab_glyph = { version = "0.2", default-features = false, features = ["std"] }
 aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys"] }
 ash = "0.38"
 ash-window = "0.13"
@@ -34,7 +35,6 @@ ffmpeg-sys-next = { version = "9.1.1", default-features = false, features = ["av
 gbm = { version = "0.18", default-features = false }
 libloading = "0.8"
 naga = { version = "31", features = ["spv-out", "wgsl-in"] }
-noto-sans-mono-bitmap = { version = "0.4", default-features = false, features = ["regular", "size_24", "size_32", "unicode-basic-latin", "unicode-latin-1-supplement"] }
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 quinn-proto = { version = "0.11.19", default-features = false }
 raw-window-handle = "0.6"

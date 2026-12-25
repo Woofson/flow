@@ -7,6 +7,7 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use crate::{
     decoder::{Decoder, Method, Picture, Vulkan},
     error::Error,
+    look::Scene,
     screen::Screen,
 };
 
@@ -70,9 +71,8 @@ impl Player {
         self.screen.show(None, size)
     }
 
-    /// Changes the text that is on top of everything drawn from now on, in a window of
-    /// this size.
-    pub fn notice(&mut self, text: Option<&str>, size: (u32, u32)) -> Result<(), Error> {
-        self.screen.notice(text, size)
+    /// Changes what is on top of everything drawn from now on.
+    pub fn lay_over(&mut self, scene: &Scene) -> Result<(), Error> {
+        self.screen.lay_over(scene)
     }
 }

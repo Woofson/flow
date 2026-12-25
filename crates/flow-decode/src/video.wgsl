@@ -35,3 +35,10 @@ fn pixel(corner: Corner) -> @location(0) vec4f {
     let ycc = vec4f(y, c, 1.0);
     return vec4f(dot(settings.red, ycc), dot(settings.green, ycc), dot(settings.blue, ycc), 1.0);
 }
+
+// Something to lay on top, whose colours are multiplied with how solid it is already.
+// `settings.used.x` is how much of it is visible.
+@fragment
+fn layer(corner: Corner) -> @location(0) vec4f {
+    return textureSample(luma, between, corner.at) * settings.used.x;
+}
