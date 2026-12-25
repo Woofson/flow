@@ -10,7 +10,7 @@ use std::{
 };
 
 use flow_proto::{
-    control::{Capability, Message, Mode},
+    control::{Capability, HostTimes, MAX_TEXT, MAX_TIMES, Message, Mode, Numbers},
     video::{DEFAULT_PIECE, FrameInfo, HEADER_LEN, Packetizer, Profile},
 };
 use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle, time::timeout};
@@ -36,6 +36,8 @@ const STILL: Duration = Duration::from_millis(30);
 const STUCK: Duration = Duration::from_millis(50);
 /// Fewer waiting bytes than this are normal.
 const SMALL: usize = 16 * 1024;
+/// How often the client hears how the host is doing.
+const TELL: Duration = Duration::from_millis(500);
 const NOTHING: u64 = u64::MAX;
 
 /// Reads the clock that the capture uses for its times.
@@ -65,6 +67,9 @@ pub struct Live {
     wants_key: bool,
     busy_since: Option<Duration>,
     bitrate: Bitrate,
+    /// Of the frames that the client has not heard about.
+    times: Vec<HostTimes>,
+    last_told: Duration,
 }
 
 impl Live {
@@ -130,6 +135,8 @@ impl Live {
             wants_key: false,
             busy_since: None,
             bitrate: Bitrate::new(max, now()),
+            times: Vec::new(),
+            last_told: now(),
         })
     }
 
@@ -141,6 +148,32 @@ impl Live {
     /// Why the client is gone, if it is.
     pub fn end_reason(&self) -> Option<Error> {
         self.datagrams.end_reason()
+    }
+
+    /// Tells the client what people call this computer.
+    pub fn introduce(&self, name: &str) {
+        let mut name = name.to_owned();
+        while name.len() > MAX_TEXT {
+            name.pop();
+        }
+        self.say(Message::About { name });
+    }
+
+    /// Tells the client now and then how this side is doing.
+    fn tell(&mut self, now: Duration) {
+        if now.saturating_sub(self.last_told) < TELL {
+            return;
+        }
+        self.last_told = now;
+        let (sent, lost) = self.datagrams.packets();
+        let frames = std::mem::take(&mut self.times);
+        self.say(Message::Numbers(Numbers {
+            stream: STREAM,
+            limit: self.bitrate.current(),
+            sent,
+            lost,
+            frames,
+        }));
     }
 
     /// Tells the client why this ends, and waits a moment until it has read that. Not
@@ -362,12 +395,13 @@ where
             report.lowest = report.lowest.min(bits);
             report.last = bits;
         }
+        live.tell(start);
         if busy {
             continue;
         }
         let key = live.needs_key();
         let frame = newest.take();
-        let (encoded, shown) = match &frame {
+        let (encoded, shown, ready) = match &frame {
             Some(frame) => {
                 let info = frame.info();
                 if let Some(time) = info.presented.and_then(|p| info.ready.checked_sub(p)) {
@@ -375,16 +409,26 @@ where
                 }
                 report.wait.add(start.saturating_sub(info.ready));
                 let shown = info.presented.map_or(info.ready, |p| p.min(info.ready));
-                (encoder.encode(frame.image(), key)?, shown)
+                (encoder.encode(frame.image(), key)?, shown, info.ready)
             }
             // The picture is still, but the client has lost it.
-            None if key && live.last_key.is_some() => (encoder.repeat(true)?, start),
+            None if key && live.last_key.is_some() => (encoder.repeat(true)?, start, start),
             None => {
                 live.is_still(start);
                 continue;
             }
         };
         let done = now();
+        if live.times.len() < MAX_TIMES {
+            let part = |from: Duration, to: Duration| {
+                u32::try_from(to.saturating_sub(from).as_micros()).unwrap_or(u32::MAX)
+            };
+            live.times.push(HostTimes {
+                number: live.next,
+                capture: part(shown, ready),
+                encode: part(ready, done),
+            });
+        }
         if let Err(error) = live.send(&encoded, shown) {
             return live
                 .end_reason()

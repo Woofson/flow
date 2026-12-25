@@ -9,11 +9,11 @@ use flow_core::{
     live::{End, Live, Report, stream},
 };
 use flow_encode::nvidia::NvencEncoder;
-pub use flow_platform_linux::private_files::*;
 use flow_platform_linux::{
     capture::ScreenCapture, guard::Guard, headless::HeadlessBackend, hyprland::Hyprland, now,
     test_picture::TestPicture,
 };
+pub use flow_platform_linux::{host_name, private_files::*};
 
 use crate::{
     Command as HostCommand, display,

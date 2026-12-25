@@ -18,6 +18,8 @@ pub struct Frame {
     /// Frames missing between the previous one and this one. If this is not zero and
     /// this is not a keyframe, the decoder may lack what it needs.
     pub lost_before: u32,
+    /// Some of its packets did not come in time, and extra ones replaced them.
+    pub repaired: bool,
 }
 
 /// Packets that were not used, by reason.
@@ -36,6 +38,7 @@ struct Pending {
     received: usize,
     /// When its first packet came.
     since: Duration,
+    repaired: bool,
     /// The frame and when it was complete.
     whole: Option<(Vec<u8>, Duration)>,
 }
@@ -105,6 +108,8 @@ impl Assembler {
         frame.pieces[packet.index] = Some(packet.piece.into());
         frame.received += 1;
         if frame.received == frame.layout.data {
+            let originals = &frame.pieces[..frame.layout.data];
+            frame.repaired = originals.iter().any(Option::is_none);
             match frame.join(&mut self.decoder) {
                 Some(data) => frame.whole = Some((data, now)),
                 // The checks above rule this out. Without its pieces, the frame ends
@@ -163,6 +168,7 @@ impl Assembler {
             info: frame.info,
             data: frame.whole?.0,
             lost_before,
+            repaired: frame.repaired,
         })
     }
 
@@ -211,6 +217,7 @@ impl Pending {
             pieces,
             received: 0,
             since,
+            repaired: false,
             whole: None,
         }
     }

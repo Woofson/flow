@@ -31,6 +31,8 @@ pub struct Options {
     /// The highest bitrate in bits per second.
     pub max_bits: u32,
     pub test_picture: bool,
+    /// What clients call this host.
+    pub name: String,
 }
 
 /// Serves clients until a stop is requested. `show` sets up a screen for one client,
@@ -78,6 +80,7 @@ pub fn serve(
         }
         let (key, mode) = (live.peer.key, live.mode);
         say(&format!("streaming {mode} to {key}"));
+        live.introduce(&options.name);
         let start = Instant::now();
         let mut report = Report::default();
         let mut stop = || {

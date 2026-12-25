@@ -90,6 +90,7 @@ impl ServeArgs {
         serve::Options {
             listen: self.listen,
             max_bits: self.bitrate * 1_000_000,
+            name: system::host_name(),
             test_picture: self.test_picture,
         }
     }

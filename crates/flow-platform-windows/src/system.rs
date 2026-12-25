@@ -31,6 +31,11 @@ pub fn now() -> Duration {
     Duration::from_nanos(nanoseconds as u64)
 }
 
+/// The name of this computer, or nothing if Windows does not tell.
+pub fn host_name() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_default()
+}
+
 /// Memory that only this program uses.
 pub fn normal_memory_kb() -> Option<u64> {
     let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();

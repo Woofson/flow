@@ -14,3 +14,9 @@ pub fn now() -> std::time::Duration {
     let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
 }
+
+/// The name of this computer.
+pub fn host_name() -> String {
+    let about = rustix::system::uname();
+    about.nodename().to_string_lossy().into_owned()
+}

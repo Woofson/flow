@@ -340,6 +340,8 @@ impl Receiver {
                 self.next = ("Waiting for the first picture", text);
                 board.waiting(self.next.0, &self.next.1, now());
             }
+            Event::Name(name) => self.meter.host_is(&name),
+            Event::Numbers(numbers) => self.meter.host_says(&numbers, now()),
             Event::Trouble(None) if self.pictures => {
                 board.clear();
                 let text = match self.trouble.take() {
@@ -362,8 +364,7 @@ impl Receiver {
                 board.waiting(title, text, now());
             }
             Event::Frame { frame, delay } => {
-                self.meter
-                    .arrived(frame.data.len(), frame.lost_before, now());
+                self.meter.arrived(&frame, delay, now());
                 if self.skipping && !frame.info.keyframe {
                     self.meter.skipped();
                     return;
@@ -575,6 +576,7 @@ mod tests {
                 info,
                 data: vec![number as u8],
                 lost_before: 0,
+                repaired: false,
             };
             let event = Event::Frame { frame, delay: None };
             receiver.receive(event, &damaged, &board);

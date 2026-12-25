@@ -460,6 +460,12 @@ impl Datagrams {
         }
     }
 
+    /// Packets that were sent so far, and how many of them were lost.
+    pub fn packets(&self) -> (u64, u64) {
+        let path = self.0.stats().path;
+        (path.sent_packets, path.lost_packets)
+    }
+
     /// Why the connection has ended, if it has.
     pub fn end_reason(&self) -> Option<Error> {
         self.0.close_reason().map(Error::from)

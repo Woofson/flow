@@ -6,10 +6,11 @@
 
 use crate::{Error, read::Reader};
 
-pub const VERSION: Version = Version { major: 0, minor: 1 };
+pub const VERSION: Version = Version { major: 0, minor: 2 };
 pub const MAX_BODY: usize = 64 * 1024;
 pub const MAX_CAPABILITIES: usize = 256;
 pub const MAX_TEXT: usize = 1024;
+pub const MAX_TIMES: usize = 1024;
 
 const HEADER_LEN: usize = 6;
 const HELLO: u16 = 1;
@@ -20,6 +21,9 @@ const START: u16 = 5;
 const STARTED: u16 = 6;
 const NEWEST: u16 = 7;
 const RECOVER: u16 = 8;
+// Since version 0.2.
+const ABOUT: u16 = 9;
+const NUMBERS: u16 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {
@@ -55,6 +59,29 @@ pub struct Mode {
     pub refresh_hz: u16,
 }
 
+/// How long the host needed for one frame, in microseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostTimes {
+    pub number: u32,
+    /// From being shown until the host had the picture.
+    pub capture: u32,
+    /// From then until it was ready to be sent.
+    pub encode: u32,
+}
+
+/// How the host is doing. Only for people to look at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Numbers {
+    pub stream: u16,
+    /// The most that the video may use now, in bits per second.
+    pub limit: u32,
+    /// Packets since the connection began, and how many of them were lost.
+    pub sent: u64,
+    pub lost: u64,
+    /// For every frame since the last time.
+    pub frames: Vec<HostTimes>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
     /// The first message in both directions.
@@ -87,6 +114,10 @@ pub enum Message {
     /// The client cannot go on without a new keyframe. `number` is the newest frame it
     /// knows of: a keyframe after that one is already on its way.
     Recover { stream: u16, number: u32 },
+    /// What people call the host.
+    About { name: String },
+    /// Comes regularly while video runs.
+    Numbers(Numbers),
     /// A type that this version does not know. To be skipped.
     Unknown(u16),
 }
@@ -107,6 +138,24 @@ impl Mode {
     }
 }
 
+fn write_text(text: &str, body: &mut Vec<u8>) -> Result<(), Error> {
+    if text.len() > MAX_TEXT {
+        return Err(Error::TooLarge("text"));
+    }
+    body.extend((text.len() as u16).to_be_bytes());
+    body.extend(text.as_bytes());
+    Ok(())
+}
+
+fn read_text(body: &mut Reader<'_>) -> Result<String, Error> {
+    let len = body.u16()?.into();
+    if len > MAX_TEXT {
+        return Err(Error::TooLarge("text"));
+    }
+    let text = str::from_utf8(body.bytes(len)?).map_err(|_| Error::Invalid("text"))?;
+    Ok(text.into())
+}
+
 impl Message {
     pub fn to_bytes(&self) -> Result<Vec<u8>, Error> {
         let mut body = Vec::new();
@@ -124,11 +173,7 @@ impl Message {
                 HELLO
             }
             Self::Refused { reason } => {
-                if reason.len() > MAX_TEXT {
-                    return Err(Error::TooLarge("text"));
-                }
-                body.extend((reason.len() as u16).to_be_bytes());
-                body.extend(reason.as_bytes());
+                write_text(reason, &mut body)?;
                 REFUSED
             }
             Self::Ping { sent } => {
@@ -167,6 +212,24 @@ impl Message {
                 } else {
                     RECOVER
                 }
+            }
+            Self::About { name } => {
+                write_text(name, &mut body)?;
+                ABOUT
+            }
+            Self::Numbers(numbers) => {
+                if numbers.frames.len() > MAX_TIMES {
+                    return Err(Error::TooLarge("number of times"));
+                }
+                body.extend(numbers.stream.to_be_bytes());
+                body.extend(numbers.limit.to_be_bytes());
+                body.extend(numbers.sent.to_be_bytes());
+                body.extend(numbers.lost.to_be_bytes());
+                body.extend((numbers.frames.len() as u16).to_be_bytes());
+                let frames = numbers.frames.iter();
+                let all = frames.flat_map(|f| [f.number, f.capture, f.encode]);
+                all.for_each(|number| body.extend(number.to_be_bytes()));
+                NUMBERS
             }
             Self::Unknown(_) => return Err(Error::Invalid("message type")),
         };
@@ -208,17 +271,9 @@ impl Message {
                     capabilities: capabilities.collect::<Result<_, _>>()?,
                 }
             }
-            REFUSED => {
-                let len = body.u16()?.into();
-                if len > MAX_TEXT {
-                    return Err(Error::TooLarge("text"));
-                }
-                let reason =
-                    str::from_utf8(body.bytes(len)?).map_err(|_| Error::Invalid("text"))?;
-                Self::Refused {
-                    reason: reason.into(),
-                }
-            }
+            REFUSED => Self::Refused {
+                reason: read_text(&mut body)?,
+            },
             PING => Self::Ping { sent: body.u64()? },
             PONG => Self::Pong {
                 sent: body.u64()?,
@@ -241,6 +296,31 @@ impl Message {
                 stream: body.u16()?,
                 number: body.u32()?,
             },
+            ABOUT => Self::About {
+                name: read_text(&mut body)?,
+            },
+            NUMBERS => {
+                let (stream, limit) = (body.u16()?, body.u32()?);
+                let (sent, lost) = (body.u64()?, body.u64()?);
+                let count = body.u16()?.into();
+                if count > MAX_TIMES {
+                    return Err(Error::TooLarge("number of times"));
+                }
+                let frames = (0..count).map(|_| {
+                    Ok(HostTimes {
+                        number: body.u32()?,
+                        capture: body.u32()?,
+                        encode: body.u32()?,
+                    })
+                });
+                Self::Numbers(Numbers {
+                    stream,
+                    limit,
+                    sent,
+                    lost,
+                    frames: frames.collect::<Result<_, Error>>()?,
+                })
+            }
             other => Self::Unknown(other),
         };
         Ok(Some((message, HEADER_LEN + len)))

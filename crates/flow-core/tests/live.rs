@@ -19,7 +19,7 @@ use flow_core::{
     live::{End, Live, Report, stream},
     view::{Event, Trouble, view},
 };
-use flow_proto::control::{Capability, Mode};
+use flow_proto::control::{Capability, HostTimes, Mode};
 use tokio::{sync::Notify, task, time};
 
 mod network;
@@ -138,6 +138,9 @@ struct Seen {
     /// The last frame that was decoded.
     decoded: u32,
     troubles: Vec<Option<Trouble>>,
+    name: String,
+    times: Vec<HostTimes>,
+    lost: u64,
 }
 
 impl Seen {
@@ -145,6 +148,11 @@ impl Seen {
         let (frame, delay) = match event {
             Event::Started { .. } => return,
             Event::Trouble(trouble) => return self.troubles.push(trouble),
+            Event::Name(name) => return self.name = name,
+            Event::Numbers(numbers) => {
+                self.lost = numbers.lost;
+                return self.times.extend(numbers.frames);
+            }
             Event::Frame { frame, delay } => (frame, delay),
         };
         let number = |at: usize| u32::from_be_bytes(frame.data[at..at + 4].try_into().unwrap());
@@ -193,6 +201,7 @@ async fn run<F: Future<Output = ()>>(
         }
     });
     let mut live = Live::begin(at_host.unwrap(), max, now).await.unwrap();
+    live.introduce("a host");
     let (stop, shown) = (
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicU32::new(0)),
@@ -248,6 +257,23 @@ async fn run<F: Future<Output = ()>>(
         end,
         reason,
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_client_hears_how_the_host_is_doing() {
+    let outcome = run(12.5e6, 10_000_000, u32::MAX, |_, _| {
+        time::sleep(Duration::from_millis(2200))
+    })
+    .await;
+    let seen = outcome.seen;
+    assert_eq!(seen.name, "a host");
+    // Four times, for every frame until then and in order.
+    assert!(seen.times.len() > 200, "{}", seen.times.len());
+    let in_order = |(at, times): (usize, &HostTimes)| times.number == at as u32;
+    assert!(seen.times.iter().enumerate().all(in_order));
+    assert!(seen.times.iter().all(|times| times.capture == 0));
+    // This network always loses some.
+    assert!(seen.lost > 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -14,7 +14,7 @@ use flow_core::{
 };
 use flow_proto::{
     assemble::Assembler,
-    control::{Capability, Message, Version},
+    control::{Capability, Message, VERSION, Version},
     video::{DEFAULT_PIECE, FrameInfo, HEADER_LEN, Packet, Packetizer, Profile},
 };
 use tokio::{net::UdpSocket, time};
@@ -171,7 +171,8 @@ async fn another_major_version_is_refused_with_a_reason() {
             minor: 3
         }))
     ));
-    let reason = "the host runs version 0.1 and the client 99.3";
+    let Version { major, minor } = VERSION;
+    let reason = format!("the host runs version {major}.{minor} and the client 99.3");
     assert!(matches!(at_client, Err(Error::Refused(text)) if text == reason));
     assert!(
         start.elapsed() < Duration::from_secs(2),

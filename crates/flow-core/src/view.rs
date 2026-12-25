@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use flow_proto::{
     assemble::Frame,
-    control::{Capability, Message, Mode},
+    control::{Capability, Message, Mode, Numbers},
 };
 use tokio::{sync::Notify, time};
 
@@ -39,6 +39,10 @@ pub enum Event {
         /// From being shown on the host until now, once the clocks are compared.
         delay: Option<Duration>,
     },
+    /// What people call the host.
+    Name(String),
+    /// How the host is doing. Comes regularly from hosts since version 0.2.
+    Numbers(Numbers),
     /// Something has been wrong for a while, or not any more.
     Trouble(Option<Trouble>),
 }
@@ -91,6 +95,16 @@ pub async fn view(
                 Ok(Message::Newest { stream, number }) => {
                     if let Some((ours, picture)) = &mut picture && *ours == stream {
                         picture.newest(number, now());
+                    }
+                    Ok(())
+                }
+                Ok(Message::About { name }) => {
+                    event(Event::Name(name));
+                    Ok(())
+                }
+                Ok(Message::Numbers(numbers)) => {
+                    if picture.as_ref().is_some_and(|(ours, _)| *ours == numbers.stream) {
+                        event(Event::Numbers(numbers));
                     }
                     Ok(())
                 }

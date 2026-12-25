@@ -8,7 +8,10 @@ use std::{env, time::Duration};
 
 use flow_proto::{
     assemble::{Assembler, MAX_PENDING},
-    control::{Capability, MAX_CAPABILITIES, MAX_TEXT, Message, Mode, VERSION},
+    control::{
+        Capability, HostTimes, MAX_CAPABILITIES, MAX_TEXT, MAX_TIMES, Message, Mode, Numbers,
+        VERSION,
+    },
     video::{FrameInfo, MAX_FRAME, MAX_PACKETS, MAX_PIECE, Packet, Packetizer, Profile},
 };
 
@@ -72,7 +75,29 @@ fn control_messages() {
             refresh_hz: random.next() as u16,
         };
         let number = random.next() as u32;
-        let mut data = match random.below(8) {
+        let mut data = match random.below(10) {
+            8 => Message::About {
+                name: "ø".repeat(random.below(99)),
+            }
+            .to_bytes()
+            .unwrap(),
+            9 => {
+                let frames = (0..random.below(9)).map(|n| HostTimes {
+                    number: n as u32,
+                    capture: number,
+                    encode: number,
+                });
+                let frames = frames.collect();
+                Message::Numbers(Numbers {
+                    stream: 1,
+                    limit: number,
+                    sent: 9,
+                    lost: 9,
+                    frames,
+                })
+                .to_bytes()
+                .unwrap()
+            }
             4 => Message::Start { mode }.to_bytes().unwrap(),
             5 => Message::Started {
                 stream: 1,
@@ -113,7 +138,10 @@ fn control_messages() {
                 Message::Hello { capabilities, .. } => {
                     assert!(capabilities.len() <= MAX_CAPABILITIES);
                 }
-                Message::Refused { reason } => assert!(reason.len() <= MAX_TEXT),
+                Message::Refused { reason: text } | Message::About { name: text } => {
+                    assert!(text.len() <= MAX_TEXT);
+                }
+                Message::Numbers(numbers) => assert!(numbers.frames.len() <= MAX_TIMES),
                 Message::Ping { .. }
                 | Message::Pong { .. }
                 | Message::Start { .. }

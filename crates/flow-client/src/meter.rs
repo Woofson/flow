@@ -1,6 +1,7 @@
 //! The numbers in the overlay: how the stream has been doing in the last seconds.
 
 use std::{
+    collections::VecDeque,
     sync::{
         Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU8, Ordering},
@@ -10,16 +11,26 @@ use std::{
 
 use flow_core::stats::{Recent, Summary};
 use flow_decode::{Method, Row, Stats, Tone};
-use flow_proto::control::{Capability, Mode};
+use flow_proto::{
+    assemble::Frame,
+    control::{Capability, Mode, Numbers as HostNumbers},
+};
 
 /// Long enough to be steady, short enough to see what a change does.
 const PERIOD: Duration = Duration::from_secs(3);
 
 /// The latency budget of the specification, in milliseconds, for 95% of all pictures.
-const TO_HERE: f64 = 9.0;
+const CAPTURE: f64 = 2.0;
+const ENCODE: f64 = 5.0;
+const NETWORK: f64 = 2.0;
 const DECODE: f64 = 4.0;
 const SHOW: f64 = 8.0;
 const TOTAL: f64 = 21.0;
+
+/// Pictures that wait to hear from the host, which tells about them twice per second.
+const MOST: usize = 2000;
+/// Letters in the name of a host.
+const LONGEST_NAME: usize = 64;
 
 /// Where the time of one picture went.
 #[derive(Clone, Copy, Debug)]
@@ -35,7 +46,20 @@ pub struct Shown {
 struct Numbers {
     about: Option<(Capability, Mode)>,
     method: Option<Method>,
+    name: Option<String>,
+    /// From being shown on the host until it arrived.
+    to_here: Recent<Duration>,
+    /// The parts of that, if the host tells.
+    capture: Recent<Duration>,
+    encode: Recent<Duration>,
     network: Recent<Duration>,
+    /// The number and `to_here` of pictures that the host has not told about yet.
+    waiting: VecDeque<(u32, Option<Duration>)>,
+    /// The bitrate that the host allows, in bits per second.
+    limit: Option<u32>,
+    /// Packets that were sent and lost up to the last time, and since then.
+    packets_before: (u64, u64),
+    packets: Recent<(u64, u64)>,
     decode: Recent<Duration>,
     show: Recent<Duration>,
     total: Recent<Duration>,
@@ -43,8 +67,11 @@ struct Numbers {
     received: Recent<usize>,
     /// Pictures that arrived but were never shown, since the start.
     skipped: u64,
-    /// Pictures that never arrived, since the start.
+    /// Pictures that never arrived, or were useless without those, since the start.
     lost: u64,
+    /// Pictures that were complete only because of extra packets, since the start.
+    repaired: u64,
+    last: Option<u32>,
 }
 
 /// Written by the connection and the thread that shows video, and read by the one that
@@ -64,13 +91,23 @@ impl Meter {
             numbers: Mutex::new(Numbers {
                 about: None,
                 method: None,
+                name: None,
+                to_here: Recent::new(PERIOD),
+                capture: Recent::new(PERIOD),
+                encode: Recent::new(PERIOD),
                 network: Recent::new(PERIOD),
+                waiting: VecDeque::new(),
+                limit: None,
+                packets_before: (0, 0),
+                packets: Recent::new(PERIOD),
                 decode: Recent::new(PERIOD),
                 show: Recent::new(PERIOD),
                 total: Recent::new(PERIOD),
                 received: Recent::new(PERIOD),
                 skipped: 0,
                 lost: 0,
+                repaired: 0,
+                last: None,
             }),
         }
     }
@@ -97,11 +134,56 @@ impl Meter {
         self.numbers().method = Some(method);
     }
 
-    /// `lost` is how many pictures are missing before this one.
-    pub fn arrived(&self, bytes: usize, lost: u32, now: Duration) {
+    /// The name comes from the network, so only a short and plain one is shown.
+    pub fn host_is(&self, name: &str) {
+        let plain = name.chars().filter(|c| !c.is_control());
+        let name: String = plain.take(LONGEST_NAME).collect();
+        let name = name.trim();
+        self.numbers().name = (!name.is_empty()).then(|| name.to_owned());
+    }
+
+    /// `delay` is the time since this was shown on the host, if that is known.
+    pub fn arrived(&self, frame: &Frame, delay: Option<Duration>, now: Duration) {
         let mut numbers = self.numbers();
-        numbers.received.add(now, bytes);
-        numbers.lost += u64::from(lost);
+        numbers.received.add(now, frame.data.len());
+        numbers.repaired += u64::from(frame.repaired);
+        let number = frame.info.number;
+        let missing = |last: u32| number.wrapping_sub(last).wrapping_sub(1);
+        numbers.lost += u64::from(numbers.last.map_or(0, missing));
+        numbers.last = Some(number);
+        if numbers.waiting.len() >= MOST {
+            numbers.waiting.pop_front();
+        }
+        numbers.waiting.push_back((number, delay));
+    }
+
+    /// The host has told how it is doing.
+    pub fn host_says(&self, host: &HostNumbers, now: Duration) {
+        let mut numbers = self.numbers();
+        numbers.limit = Some(host.limit);
+        let before = numbers.packets_before;
+        let new = (
+            host.sent.saturating_sub(before.0),
+            host.lost.saturating_sub(before.1),
+        );
+        numbers.packets.add(now, new);
+        numbers.packets_before = (host.sent, host.lost);
+        for times in &host.frames {
+            let mut waiting = numbers.waiting.iter();
+            let Some(at) = waiting.position(|(number, _)| *number == times.number) else {
+                continue;
+            };
+            // Both sides are in order, so the ones before are of no use any more.
+            let delay = numbers.waiting.drain(..=at).next_back();
+            let [capture, encode] =
+                [times.capture, times.encode].map(|n| Duration::from_micros(n.into()));
+            numbers.capture.add(now, capture);
+            numbers.encode.add(now, encode);
+            if let Some((_, Some(delay))) = delay {
+                let network = delay.saturating_sub(capture + encode);
+                numbers.network.add(now, network);
+            }
+        }
     }
 
     pub fn skipped(&self) {
@@ -113,7 +195,7 @@ impl Meter {
         numbers.decode.add(now, shown.decode);
         numbers.show.add(now, shown.show);
         if let Some(network) = shown.network {
-            numbers.network.add(now, network);
+            numbers.to_here.add(now, network);
             let total = network + shown.decode + shown.show;
             numbers.total.add(now, total);
         }
@@ -151,23 +233,34 @@ impl Meter {
             tone: self::tone(summary, target),
             strong,
         };
-        let rows = vec![
-            row(
-                "Host and network",
-                numbers.network.summary(now),
-                TO_HERE,
-                false,
-            ),
-            row("Decode", numbers.decode.summary(now), DECODE, false),
-            row("Show", numbers.show.summary(now), SHOW, false),
-            row("Total", total, TOTAL, true),
-        ];
-        let facts = vec![
-            ("Shown", format!("{shown:.0} fps")),
-            ("Video", format!("{speed:.1} Mbit/s")),
-            ("Skipped since the start", numbers.skipped.to_string()),
-            ("Lost since the start", numbers.lost.to_string()),
-        ];
+        let mut rows = Vec::new();
+        let mut facts = vec![("Shown", format!("{shown:.0} fps"))];
+        if let Some(limit) = numbers.limit {
+            let capture = numbers.capture.summary(now);
+            rows.push(row("Capture", capture, CAPTURE, false));
+            rows.push(row("Encode", numbers.encode.summary(now), ENCODE, false));
+            rows.push(row("Network", numbers.network.summary(now), NETWORK, false));
+            let limit = f64::from(limit) / 1e6;
+            facts.push(("Video", format!("{speed:.1} of {limit:.1} Mbit/s")));
+            let packets = numbers.packets.all(now);
+            let (sent, lost) = packets.fold((0.0, 0.0), |(sent, lost), new| {
+                (sent + new.0 as f64, lost + new.1 as f64)
+            });
+            let part = lost * 100.0 / f64::max(sent, 1.0);
+            facts.push(("Packets lost", format!("{part:.1} %")));
+        } else {
+            // Hosts before version 0.2 do not tell more.
+            let target = CAPTURE + ENCODE + NETWORK;
+            let to_here = numbers.to_here.summary(now);
+            rows.push(row("Host and network", to_here, target, false));
+            facts.push(("Video", format!("{speed:.1} Mbit/s")));
+        }
+        rows.push(row("Decode", numbers.decode.summary(now), DECODE, false));
+        rows.push(row("Show", numbers.show.summary(now), SHOW, false));
+        rows.push(row("Total", total, TOTAL, true));
+        facts.push(("Skipped since the start", numbers.skipped.to_string()));
+        facts.push(("Lost since the start", numbers.lost.to_string()));
+        facts.push(("Repaired since the start", numbers.repaired.to_string()));
         let mut labels = Vec::new();
         let mut line = "No video yet".to_owned();
         if let Some((codec, mode)) = numbers.about {
@@ -179,7 +272,7 @@ impl Meter {
         }
         Some(Stats::Full {
             tone,
-            title: self.host.clone(),
+            title: numbers.name.as_ref().unwrap_or(&self.host).clone(),
             labels,
             line,
             rows,
@@ -222,10 +315,84 @@ fn tone(summary: Option<Summary>, target: f64) -> Option<Tone> {
 
 #[cfg(test)]
 mod tests {
+    use flow_proto::{
+        control::HostTimes,
+        video::{FrameInfo, Profile},
+    };
+
     use super::*;
 
     const fn micros(n: u64) -> Duration {
         Duration::from_micros(n)
+    }
+
+    fn frame(number: u32, repaired: bool) -> Frame {
+        Frame {
+            info: FrameInfo {
+                stream: 1,
+                number,
+                keyframe: false,
+                profile: Profile::Game,
+                captured: 0,
+            },
+            data: vec![0; 12_500],
+            lost_before: 0,
+            repaired,
+        }
+    }
+
+    #[test]
+    fn the_host_tells_where_the_time_went() {
+        let meter = Meter::new("10.0.0.1".into());
+        (0..2).for_each(|_| meter.switch());
+        let full = |now| match meter.stats(now) {
+            Some(Stats::Full {
+                title, rows, facts, ..
+            }) => (title, rows, facts),
+            other => panic!("{other:?}"),
+        };
+        meter.host_is(" \n");
+        assert_eq!(full(micros(0)).0, "10.0.0.1");
+        meter.host_is("grif\nfon");
+        // Close to the point where the numbers wrap around. The host tells about one
+        // that never came, and not yet about the last one.
+        let first = u32::MAX - 1;
+        for (n, delay) in [(0, 9000), (1, 9500), (3, 10_000), (4, 0)] {
+            let number = first.wrapping_add(n);
+            meter.arrived(&frame(number, false), Some(micros(delay)), micros(1000));
+        }
+        let frames = (0..4).map(|n| HostTimes {
+            number: first.wrapping_add(n),
+            capture: 500,
+            encode: 7000,
+        });
+        let host = HostNumbers {
+            stream: 1,
+            limit: 12_500_000,
+            sent: 200,
+            lost: 3,
+            frames: frames.collect(),
+        };
+        meter.host_says(&host, micros(2000));
+        let (title, rows, facts) = full(micros(2000));
+        assert_eq!(title, "griffon");
+        let seen: Vec<_> = rows
+            .iter()
+            .map(|row| (row.name, row.most.as_str()))
+            .collect();
+        let expected = [
+            ("Capture", "0.5 ms"),
+            ("Encode", "7.0 ms"),
+            ("Network", "2.5 ms"),
+        ];
+        assert_eq!(seen[..3], expected);
+        assert_eq!(rows[2].typical, "2.0 ms");
+        assert_eq!(rows[1].tone, Some(Tone::Warning));
+        assert!(facts[1].1.ends_with("of 12.5 Mbit/s"));
+        assert_eq!((facts[2].1.as_str(), facts[4].1.as_str()), ("1.5 %", "1"));
+        // Only new packets count.
+        meter.host_says(&host, micros(3_002_000));
+        assert_eq!(full(micros(3_002_000)).2[2].1, "0.0 %");
     }
 
     #[test]
@@ -242,7 +409,9 @@ mod tests {
         // 100 pictures per second for 10 s, of which only the last 3 s count.
         for n in 0..1000 {
             let now = micros(n * 10_000);
-            meter.arrived(12_500, u32::from(n == 5), now);
+            // One is lost, and another one repaired.
+            let number = (n + u64::from(n >= 5)) as u32;
+            meter.arrived(&frame(number, n == 7), Some(micros(3000)), now);
             let shown = Shown {
                 network: Some(micros(if n < 500 { 90_000 } else { 3000 })),
                 decode: micros(5000),
@@ -285,7 +454,8 @@ mod tests {
         assert_eq!((decode.name, decode.most.as_str()), ("Decode", "5.0 ms"));
         assert_eq!(decode.tone, Some(Tone::Warning));
         assert_eq!(rows[3].typical, "9.0 ms");
-        assert_eq!((facts[2].1.as_str(), facts[3].1.as_str()), ("1", "1"));
+        let counts: Vec<_> = facts[2..].iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(counts, ["1", "1", "1"]);
 
         meter.switch();
         assert_eq!(meter.stats(now), None);

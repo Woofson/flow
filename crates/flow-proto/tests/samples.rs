@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use flow_proto::{
     assemble::Assembler,
-    control::{Capability, Message, Mode, Version},
+    control::{Capability, HostTimes, Message, Mode, Numbers, Version},
     video::{FrameInfo, Packet, Packetizer, Profile},
 };
 
@@ -68,6 +68,8 @@ fn any_three_of_the_five_samples_give_the_frame() {
             }
         }
         let frame = assembler.next_frame(Duration::ZERO).unwrap();
+        // The first three are the frame itself.
+        assert_eq!(frame.repaired, left_out != [3, 4], "without {left_out:?}");
         assert_eq!(
             (frame.info, &frame.data[..]),
             (INFO, &FRAME[..]),
@@ -148,6 +150,33 @@ fn stream_messages() {
         (started, include_str!("samples/started.hex")),
         (newest, include_str!("samples/newest.hex")),
         (recover, include_str!("samples/recover.hex")),
+    ] {
+        let sample = bytes(sample);
+        assert_eq!(message.to_bytes().unwrap(), sample);
+        assert_eq!(Message::parse(&sample), Ok(Some((message, sample.len()))));
+    }
+}
+
+#[test]
+fn messages_for_people() {
+    let about = Message::About {
+        name: "griffon".into(),
+    };
+    let times = |number, capture, encode| HostTimes {
+        number,
+        capture,
+        encode,
+    };
+    let numbers = Message::Numbers(Numbers {
+        stream: 1,
+        limit: 12_500_000,
+        sent: 0x0102_0304_0506,
+        lost: 7,
+        frames: vec![times(5, 600, 2400), times(u32::MAX, 0, u32::MAX)],
+    });
+    for (message, sample) in [
+        (about, include_str!("samples/about.hex")),
+        (numbers, include_str!("samples/numbers.hex")),
     ] {
         let sample = bytes(sample);
         assert_eq!(message.to_bytes().unwrap(), sample);

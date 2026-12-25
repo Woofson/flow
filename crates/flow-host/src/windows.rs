@@ -9,7 +9,6 @@ use flow_core::{
     live::{End, Live, Report, stream},
 };
 use flow_encode::nvidia::NvencEncoder;
-pub use flow_platform_windows::private_files::*;
 use flow_platform_windows::{
     capture::ScreenCapture,
     gpu::Gpu,
@@ -17,6 +16,7 @@ use flow_platform_windows::{
     test_picture::TestPicture,
     virtual_screen::VirtualScreenBackend,
 };
+pub use flow_platform_windows::{private_files::*, system::host_name};
 
 use crate::{
     Command as HostCommand, display,
