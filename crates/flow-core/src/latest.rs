@@ -46,9 +46,14 @@ impl<T> Latest<T> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// After closing, this drops the item.
     pub fn put(&self, item: T) {
         let old = {
             let mut state = self.state();
+            if state.closed {
+                drop(state);
+                return;
+            }
             let old = state.item.replace(item);
             state.replaced += u64::from(old.is_some());
             old
@@ -108,6 +113,14 @@ mod tests {
         slot.put(1);
         slot.close();
         assert_eq!(slot.take(NOW), Taken::Item(1));
+        assert_eq!(slot.take(NOW), Taken::Closed);
+    }
+
+    #[test]
+    fn nothing_gets_in_after_closing() {
+        let slot = Latest::default();
+        slot.close();
+        slot.put(1);
         assert_eq!(slot.take(NOW), Taken::Closed);
     }
 

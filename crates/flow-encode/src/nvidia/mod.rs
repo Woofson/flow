@@ -13,12 +13,16 @@ mod ffi;
 mod gl;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(windows)]
+mod power;
 mod session;
 #[cfg(windows)]
 mod windows;
 
 #[cfg(target_os = "linux")]
 pub use linux::NvencEncoder;
+#[cfg(windows)]
+pub use power::keep_awake;
 #[cfg(windows)]
 pub use windows::NvencEncoder;
 
@@ -35,6 +39,8 @@ pub enum Error {
     Cuda(&'static str, String),
     Direct3d(&'static str, String),
     Nvenc(&'static str, String),
+    /// The settings of the driver on Windows.
+    Settings(&'static str, String),
     /// The image does not fit the encoder's settings.
     WrongImage(String),
 }
@@ -49,6 +55,7 @@ impl fmt::Display for Error {
             Self::Cuda(what, why) => write!(f, "CUDA could not {what}: {why}"),
             Self::Direct3d(what, why) => write!(f, "Direct3D could not {what}: {why}"),
             Self::Nvenc(what, why) => write!(f, "NVENC could not {what}: {why}"),
+            Self::Settings(what, why) => write!(f, "the NVIDIA driver could not {what}: {why}"),
             Self::WrongImage(why) => write!(f, "cannot encode this image: {why}"),
         }
     }

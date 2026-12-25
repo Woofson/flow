@@ -8,7 +8,7 @@ use flow_core::{
     encode::EncoderConfig,
     live::{End, Live, Report, stream},
 };
-use flow_encode::nvidia::NvencEncoder;
+use flow_encode::nvidia::{NvencEncoder, keep_awake};
 use flow_platform_windows::{
     capture::ScreenCapture,
     gpu::Gpu,
@@ -35,6 +35,7 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
             display::hold(&backend, &args, &stopped)
         }
         HostCommand::Capture(args) => {
+            avoid_power_saving();
             let stopped = display::stop_signal()?;
             let options = args.options();
             let mut display = display::create(&backend, options.mode)?;
@@ -43,6 +44,7 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
             result
         }
         HostCommand::Serve(args) => {
+            avoid_power_saving();
             let stopped = display::stop_signal()?;
             let options = args.options();
             let keys = Keys::new(args.keys.settings)?;
@@ -55,6 +57,20 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
         }
         HostCommand::Guard => Ok(backend.guard()?),
         _ => unreachable!("main handles the other commands"),
+    }
+}
+
+/// Without this, it still works, but every frame may take longer to encode.
+fn avoid_power_saving() {
+    let program = std::env::current_exe().ok();
+    let name = program
+        .as_deref()
+        .and_then(|path| path.file_name()?.to_str());
+    match name.map(keep_awake) {
+        Some(Ok(true)) => say("told the NVIDIA driver not to save power during a stream"),
+        Some(Ok(false)) => {}
+        Some(Err(e)) => say(&format!("the graphics card may save power: {e}")),
+        None => say("the graphics card may save power: this program has a strange name"),
     }
 }
 

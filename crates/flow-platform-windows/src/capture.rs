@@ -201,5 +201,9 @@ impl Drop for ScreenCapture {
         // Both fail only if Windows already ended the capture.
         let _ = self.session.Close();
         let _ = self.pool.Close();
+        // A frame that nobody took would keep the pool alive, and the pool keeps our
+        // handler with the frame. The graphics card would then stay in use.
+        self.latest.close();
+        self.latest.take(Duration::ZERO);
     }
 }
