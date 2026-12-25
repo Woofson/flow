@@ -138,7 +138,7 @@ The native client is the full product. The web client covers convenience and lig
 
 **Native requirements**
 
-- An on-screen overlay shows latency per stage, loss, bitrate and codec.
+- An on-screen overlay shows latency per stage, loss, bitrate and codec. Ctrl+Alt+Shift+S switches it from off to small, to full, and off again.
 - A key combination always releases the mouse and keyboard. Ctrl+Alt+Shift+F switches full screen on and off.
 - The window opens at once. When something takes long or goes wrong, it says what, in plain words.
 - Messages, colours, icons and sizes are those of Remote and Brum: short messages at the top, and a card in the middle for longer waits.

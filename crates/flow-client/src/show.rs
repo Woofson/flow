@@ -235,10 +235,15 @@ fn play(
         }
         let Some(first) = first else {
             if due {
+                // The desktop can hold us up here too, for example with the overlay on
+                // top of a picture that stands still.
+                let start = now();
+                pace.draws();
                 due = !match &last {
                     Some(picture) => player.show(picture, at)?,
                     None => player.clear(at)?,
                 };
+                pace.has_drawn(start, now());
             }
             continue;
         };
@@ -251,6 +256,7 @@ fn play(
                 report.network.add(delay);
             }
             if broken && !frame.keyframe {
+                meter.skipped();
                 continue;
             }
             let decoded = player.decode(&frame.data);
@@ -278,6 +284,7 @@ fn play(
                         say(&format!("a frame could not be decoded: {e}"));
                     }
                     report.errors += 1;
+                    meter.skipped();
                     broken = true;
                     damaged.notify_one();
                 }
@@ -313,6 +320,7 @@ fn play(
             }
         } else {
             report.hidden += 1;
+            meter.skipped();
         }
         last = Some(picture);
     }
