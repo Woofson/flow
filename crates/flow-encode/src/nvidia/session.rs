@@ -13,6 +13,11 @@ use super::{Error, ffi::*};
 /// `NVENC_INFINITE_GOPLENGTH`: key frames only when asked for.
 const NO_KEY_FRAMES: u32 = 0xffff_ffff;
 
+/// `NV_ENC_SPLIT_THREE_FORCED_MODE`: three encoders, or as many as the card has.
+const THREE_ENCODERS: u32 = 3;
+/// `NV_ENC_SPLIT_DISABLE_MODE`.
+const ONE_ENCODER: u32 = 15;
+
 /// The image that a session encodes, over and over. Its content changes, but not
 /// its place or its size.
 pub struct Input {
@@ -184,6 +189,7 @@ impl Session {
             tuningInfo: tuning,
             ..Default::default()
         };
+        self.parameters.set_splitEncodeMode(strips(width, height));
         let mut parameters = NV_ENC_INITIALIZE_PARAMS {
             encodeConfig: &mut self.settings,
             ..self.parameters
@@ -374,5 +380,20 @@ impl Drop for Session {
                 destroy(self.encoder);
             }
         }
+    }
+}
+
+/// How many encoders of the card share one picture. On an RTX 5090 at 5120x1440, three of
+/// them need 2.9 ms instead of 7.1. The quality is nearly the same, but smaller pictures
+/// are fast enough with one, and leave the others to other programs.
+///
+/// By itself, the driver does this only from a height of 2112 on. Cards with fewer
+/// encoders use those that they have.
+fn strips(width: u32, height: u32) -> u32 {
+    const SMALL: u32 = 1920 * 1200;
+    if width * height > SMALL {
+        THREE_ENCODERS
+    } else {
+        ONE_ENCODER
     }
 }
