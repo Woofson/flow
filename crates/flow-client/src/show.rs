@@ -81,6 +81,18 @@ impl Pace {
     }
 }
 
+/// `first` and the frames that wait behind it now. Those that come meanwhile are for the
+/// next time: a slow decoder would never get to the end of them, and show nothing.
+fn waiting_now(
+    first: Arrived,
+    frames: &Receiver<Arrived>,
+    pace: &Pace,
+) -> impl Iterator<Item = Arrived> {
+    // `first` is still counted.
+    let behind = pace.waiting.load(Ordering::Relaxed).saturating_sub(1);
+    std::iter::once(first).chain(frames.try_iter().take(behind))
+}
+
 /// The size of the window, width and height in one number so that they always match.
 pub struct Size(pub AtomicU64);
 
@@ -160,7 +172,7 @@ pub fn show(
         };
         // Every frame has to be decoded, but only the newest one is worth showing.
         let mut newest = None;
-        for frame in std::iter::once(first).chain(frames.try_iter()) {
+        for frame in waiting_now(first, frames, pace) {
             pace.taken();
             report.frames += 1;
             if let Some(delay) = frame.delay {
@@ -247,10 +259,42 @@ impl Report {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::sync_channel;
+
     use super::*;
 
     const fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    #[test]
+    fn a_slow_decoder_still_shows_pictures() {
+        let (sender, frames) = sync_channel(MOST);
+        let pace = Pace::default();
+        let arrive = |number: u8| {
+            pace.arrived();
+            let frame = Arrived {
+                data: vec![number],
+                keyframe: false,
+                at: ms(0),
+                delay: None,
+            };
+            sender.try_send(frame).unwrap();
+        };
+        (0..3).for_each(arrive);
+        let mut seen = Vec::new();
+        for turn in 1..=3 {
+            let first = frames.try_recv().unwrap();
+            for frame in waiting_now(first, &frames, &pace) {
+                pace.taken();
+                seen.push(frame.data[0]);
+                // Another one always comes before this one is decoded.
+                arrive(seen.len() as u8 + 2);
+                assert!(seen.len() <= 3 * turn);
+            }
+            assert_eq!(seen.len(), 3 * turn);
+        }
+        assert_eq!(seen, (0..9).collect::<Vec<_>>());
     }
 
     #[test]

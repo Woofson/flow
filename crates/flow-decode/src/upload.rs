@@ -64,6 +64,15 @@ impl Upload {
 
     fn make(&mut self, vulkan: &Vulkan, planes: &[Plane]) -> Result<(), Error> {
         let device = &vulkan.device;
+        // SAFETY: the chip belongs to this instance.
+        let about = unsafe { vulkan.instance.get_physical_device_properties(vulkan.chip) };
+        // The size of video comes from the host, so it can be anything.
+        let most = about.limits.max_image_dimension2_d;
+        if !planes.iter().all(|(size, _)| fits(*size, most)) {
+            return Err(Error::Missing(
+                "the picture is too large for the graphics chip",
+            ));
+        }
         let mut len = 0;
         // SAFETY: the descriptions are complete, everything belongs to this device, and
         // `self` keeps what was made so that it is freed after an error.
@@ -217,6 +226,11 @@ impl Upload {
     }
 }
 
+/// Whether the graphics chip can have an image of this size.
+fn fits((width, height): (u32, u32), most: u32) -> bool {
+    (1..=most).contains(&width) && (1..=most).contains(&height)
+}
+
 fn extent((width, height): (u32, u32)) -> vk::Extent3D {
     vk::Extent3D {
         width,
@@ -253,5 +267,19 @@ unsafe fn allocate(
             .device
             .allocate_memory(&about, None)
             .context("graphics memory")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn images_have_to_fit_the_chip() {
+        assert!(fits((1, 1), 16384));
+        assert!(fits((16384, 16384), 16384));
+        for size in [(0, 1), (1, 0), (16385, 1), (1, 16385), (u32::MAX, u32::MAX)] {
+            assert!(!fits(size, 16384), "{size:?}");
+        }
     }
 }

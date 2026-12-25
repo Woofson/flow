@@ -210,10 +210,8 @@ impl App {
             };
             say(&format!("connected to {address}"));
             let _ = link.set(session.datagrams.clone());
-            board.waiting(
-                format!("Connected. The host prepares a screen, {wanted} Hz ..."),
-                now(),
-            );
+            let next = format!("Connected. The host prepares a screen, {wanted} Hz ...");
+            board.waiting(next.clone(), now());
             // The limits of `DisplayMode` are far below these.
             let small = |n: u32| u16::try_from(n).unwrap_or(u16::MAX);
             let mode = Mode {
@@ -226,6 +224,7 @@ impl App {
                 pace,
                 skipping: false,
                 late: VecDeque::new(),
+                next,
                 pictures: false,
                 explain,
             };
@@ -300,6 +299,8 @@ struct Receiver {
     skipping: bool,
     /// When the last frames did not fit.
     late: VecDeque<Duration>,
+    /// What we wait for before the first picture.
+    next: String,
     /// Whether there was a picture already.
     pictures: bool,
     explain: bool,
@@ -311,9 +312,12 @@ impl Receiver {
             Event::Started { mode, .. } => {
                 let mode = format!("{}x{}@{}", mode.width, mode.height, mode.refresh_hz);
                 say(&format!("the host sends {mode}"));
-                board.waiting("Waiting for the first picture ...".into(), now());
+                self.next = "Waiting for the first picture ...".into();
+                board.waiting(self.next.clone(), now());
             }
-            Event::Trouble(None) => board.clear(),
+            Event::Trouble(None) if self.pictures => board.clear(),
+            // Without a picture, the window would be black and say nothing.
+            Event::Trouble(None) => board.waiting(self.next.clone(), now()),
             Event::Trouble(Some(trouble)) => {
                 let text = match trouble {
                     Trouble::Silent => "The host does not answer. Waiting for it ...",
@@ -450,6 +454,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_window_never_stays_black_without_a_word() {
+        let (frames, _waiting) = sync_channel(1);
+        let (damaged, board) = (Notify::new(), Board::default());
+        let mut receiver = Receiver {
+            frames,
+            pace: Arc::default(),
+            skipping: false,
+            late: VecDeque::new(),
+            next: "Preparing".into(),
+            pictures: false,
+            explain: false,
+        };
+        let trouble = |receiver: &mut Receiver, trouble| {
+            receiver.receive(Event::Trouble(trouble), &damaged, &board);
+            board.text(now())
+        };
+        assert!(trouble(&mut receiver, Some(Trouble::Silent)).is_some());
+        let text = trouble(&mut receiver, None);
+        assert_eq!(text.as_deref(), Some("Preparing"));
+        // Once there is a picture, nothing covers it.
+        receiver.pictures = true;
+        assert!(trouble(&mut receiver, Some(Trouble::Silent)).is_some());
+        assert_eq!(trouble(&mut receiver, None), None);
+    }
+
+    #[test]
     fn after_a_frame_that_did_not_fit_only_a_keyframe_is_passed_on() {
         let (frames, waiting) = sync_channel(1);
         let (damaged, board) = (Notify::new(), Board::default());
@@ -458,6 +488,7 @@ mod tests {
             pace: Arc::default(),
             skipping: false,
             late: VecDeque::new(),
+            next: String::new(),
             pictures: false,
             explain: false,
         };

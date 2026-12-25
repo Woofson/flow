@@ -91,8 +91,9 @@ AMD becomes as steady as VAAPI. Then one method would be enough.
 Added while building it, measured on Griffon on 2026-12-25 with the test picture, about
 2 Mbit/s and 120 fps:
 
-- Software decoding uses several threads on one frame, never on several frames at once,
-  because that would hold frames back. Shown on the host to drawn: median 7.0 ms and p95
+- Software decoding may use several threads on one frame, never on several frames at once,
+  because that would hold frames back. This hardly helps so far: 3.8 ms with 16 threads
+  and 4.2 ms with one, probably because the host sends each frame in one piece. Shown on the host to drawn: median 7.0 ms and p95
   11.6 ms at 1920x1080, 14.0 and 16.2 ms at 5120x1440. Demanding video was not tested.
 - Without the `MAILBOX` mode, the NVIDIA driver holds a hidden window up for about 160 ms
   at a time. Frames may wait then, and the client catches up without a new keyframe.
