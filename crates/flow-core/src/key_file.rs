@@ -20,13 +20,18 @@ pub fn load_or_create(
     let about = |e: &dyn Display| format!("{}: {e}", path.display());
     match create(path) {
         Ok(mut file) => {
-            let (identity, secret) = Identity::generate()?;
-            if let Err(e) = file.write_all(&secret).and_then(|()| file.sync_all()) {
-                // Half a key would only cause a confusing error the next time.
+            let made =
+                Identity::generate()
+                    .map_err(|e| about(&e))
+                    .and_then(|(identity, secret)| {
+                        let written = file.write_all(&secret).and_then(|()| file.sync_all());
+                        written.map(|()| identity).map_err(|e| about(&e))
+                    });
+            if made.is_err() {
+                // An empty file or half a key would stop every later start.
                 let _ = fs::remove_file(path);
-                return Err(about(&e).into());
             }
-            Ok(identity)
+            Ok(made?)
         }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             check(path).map_err(|e| about(&e))?;
@@ -34,5 +39,30 @@ pub fn load_or_create(
             Ok(Identity::from_secret(&secret).map_err(|e| about(&e))?)
         }
         Err(e) => Err(about(&e).into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_that_cannot_be_kept_leaves_no_file() {
+        let name = format!("flow-key-file-{}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let _ = fs::remove_file(&path);
+        // Opened for reading only, so that writing the key fails.
+        let read_only = |path: &Path| {
+            File::create_new(path)?;
+            File::open(path)
+        };
+        assert!(load_or_create(&path, read_only, |_| Ok(())).is_err());
+        assert!(!path.exists());
+
+        let new = |path: &Path| File::create_new(path);
+        let first = load_or_create(&path, new, |_| Ok(())).unwrap();
+        let again = load_or_create(&path, new, |_| Ok(())).unwrap();
+        assert_eq!(first.fingerprint(), again.fingerprint());
+        fs::remove_file(&path).unwrap();
     }
 }

@@ -142,8 +142,9 @@ impl App {
             if started.await.is_err() {
                 return;
             }
+            let mut skipping = false;
             let end = view(session, mode, now, &damaged, |event| {
-                receive(event, &frames, &damaged);
+                receive(event, &frames, &damaged, &mut skipping);
             });
             let _ = quit.send_event(Some(end.await.to_string()));
         });
@@ -151,13 +152,15 @@ impl App {
     }
 }
 
-/// Passes a frame on without ever waiting.
-fn receive(event: Event, frames: &SyncSender<Arrived>, damaged: &Notify) {
+/// Passes a frame on without ever waiting. After a frame that did not fit, `skipping` is
+/// set until the next keyframe, because the frames in between would be decoded wrong.
+fn receive(event: Event, frames: &SyncSender<Arrived>, damaged: &Notify, skipping: &mut bool) {
     match event {
         Event::Started { mode, .. } => say(&format!(
             "the host sends {}x{}@{}",
             mode.width, mode.height, mode.refresh_hz
         )),
+        Event::Frame { frame, .. } if *skipping && !frame.info.keyframe => {}
         Event::Frame { frame, delay } => {
             let arrived = Arrived {
                 data: frame.data,
@@ -165,7 +168,8 @@ fn receive(event: Event, frames: &SyncSender<Arrived>, damaged: &Notify) {
                 at: now(),
                 delay,
             };
-            if let Err(TrySendError::Full(_)) = frames.try_send(arrived) {
+            *skipping = matches!(frames.try_send(arrived), Err(TrySendError::Full(_)));
+            if *skipping {
                 damaged.notify_one();
             }
         }
@@ -209,5 +213,54 @@ impl Size {
 impl Default for Size {
     fn default() -> Self {
         Self(AtomicU64::new(0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flow_proto::{
+        assemble::Frame,
+        video::{FrameInfo, Profile},
+    };
+
+    use super::*;
+
+    #[test]
+    fn after_a_frame_that_did_not_fit_only_a_keyframe_is_passed_on() {
+        let (frames, waiting) = sync_channel(1);
+        let damaged = Notify::new();
+        let mut skipping = false;
+        let mut arrive = |number: u32, keyframe| {
+            let info = FrameInfo {
+                stream: 1,
+                number,
+                keyframe,
+                profile: Profile::Game,
+                captured: 0,
+            };
+            let frame = Frame {
+                info,
+                data: vec![number as u8],
+                lost_before: 0,
+            };
+            let event = Event::Frame { frame, delay: None };
+            receive(event, &frames, &damaged, &mut skipping);
+        };
+        let next = || waiting.try_recv().ok().map(|frame| frame.data[0]);
+
+        arrive(1, true);
+        arrive(2, false); // There is no room for this one.
+        assert_eq!(next(), Some(1));
+        arrive(3, false); // There is room, but this one needs number 2.
+        assert_eq!(next(), None);
+        arrive(4, true);
+        arrive(5, true); // No room for a keyframe either.
+        assert_eq!(next(), Some(4));
+        arrive(6, false);
+        assert_eq!(next(), None);
+        arrive(7, true);
+        assert_eq!(next(), Some(7));
+        arrive(8, false);
+        assert_eq!(next(), Some(8));
     }
 }

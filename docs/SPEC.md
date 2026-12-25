@@ -254,22 +254,22 @@ Every crate name starts with `flow-`, so `proto` is published in the workspace a
 
 ## How the work is done
 
-The codebase has one writer. Two local models on Griffon review and advise, but do not edit files.
+The codebase has one writer. Two local models on Griffon review risky parts and advise, but do not edit files.
 
 | Who | Does |
 | --- | --- |
 | Pup | Decides scope, runs hardware tests, approves merges and driver installs |
-| Developer | Plans, writes code and tests, fixes review findings |
-| Qwen3.8 27B, local | Reviews protocol, concurrency and unsafe code |
-| Gemma 4 31B, local | Reviews platform code, writes test ideas and edge cases |
+| Developer | Plans, writes code and tests, reviews the whole branch before a merge, fixes findings |
+| Qwen3.8 27B and Gemma 4 31B, local | Review risky parts only: code that reads network data, unsafe code, keys and access rights |
 
 **For each change**
 
 1. The developer opens an issue with the goal and the pass test.
 2. The developer writes the change on a branch, with tests.
-3. Qwen and Gemma review the diff one after the other, without seeing each other's answer.
-4. The developer checks each finding against the code, then fixes it or records why it is wrong.
-5. Pup runs the hardware test and merges.
+3. The developer reviews the whole branch separately, and runs tests that try to break it: bad data, lost connections, long runs, demanding pictures.
+4. If the change touches a risky part, Qwen and Gemma review it one after the other, without seeing each other's answer.
+5. The developer checks each finding against the code, then fixes it or records why it is wrong.
+6. Pup runs the hardware test and merges.
 
 ## Milestones
 

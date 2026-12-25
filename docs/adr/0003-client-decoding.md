@@ -1,6 +1,6 @@
 # 0003: Decoding and drawing on the client
 
-**Status:** proposed
+**Status:** accepted
 **Date:** 2026-12-24
 
 ## Question
