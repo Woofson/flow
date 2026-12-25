@@ -145,11 +145,16 @@ fn stream_messages() {
         stream: 1,
         number: u32::MAX,
     };
+    let rate = Message::Rate {
+        stream: 1,
+        every: 2,
+    };
     for (message, sample) in [
         (start, include_str!("samples/start.hex")),
         (started, include_str!("samples/started.hex")),
         (newest, include_str!("samples/newest.hex")),
         (recover, include_str!("samples/recover.hex")),
+        (rate, include_str!("samples/rate.hex")),
     ] {
         let sample = bytes(sample);
         assert_eq!(message.to_bytes().unwrap(), sample);

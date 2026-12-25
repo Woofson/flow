@@ -207,6 +207,12 @@ fn print(report: &Report, elapsed: Duration) {
         "skipped because the network was busy: {}",
         report.skipped
     ));
+    if report.left_out > 0 {
+        say(&format!(
+            "left out because the client cannot show as many: {}",
+            report.left_out
+        ));
+    }
     say(&format!(
         "video {:.1} Mbit/s on average; the limit was {:.1} at the end and {:.1} at the lowest",
         megabits(report.bytes as f64 * 8.0 / seconds),

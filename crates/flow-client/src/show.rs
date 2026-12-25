@@ -11,14 +11,15 @@ use std::{
     time::Duration,
 };
 
-use flow_core::stats::Times;
+use flow_core::{stats::Times, view::Wishes};
 use flow_decode::{Artist, Method, Notice, Picture, Player, Scene, Tone};
 use flow_platform_linux::now;
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::oneshot;
 use winit::window::Window;
 
 use crate::{
     board::Board,
+    load::{Load, Step},
     meter::{Meter, Shown},
     say,
 };
@@ -124,11 +125,11 @@ struct Report {
 /// What the thread that shows video has in common with the others.
 pub struct Shared<'a> {
     pub size: &'a Size,
-    /// Notified when a frame could not be decoded.
-    pub damaged: &'a Notify,
+    pub wishes: &'a Wishes,
     pub board: &'a Board,
     pub pace: &'a Pace,
     pub meter: &'a Meter,
+    pub load: &'a Load,
 }
 
 /// Runs until no more frames can come. Says on `ready` when it can take the first one.
@@ -193,10 +194,11 @@ fn play(
 ) -> Result<(), Box<dyn Error>> {
     let Shared {
         size,
-        damaged,
+        wishes,
         board,
         pace,
         meter,
+        load,
     } = shared;
     let mut at = size.get();
     let mut player = Player::new(window, at, method)?;
@@ -217,6 +219,7 @@ fn play(
     // After an error, only a keyframe can be decoded.
     let mut broken = false;
     loop {
+        keep_up(load, wishes, board);
         let look = if above.is_moving() { LOOK_CLOSER } else { LOOK };
         let first = match frames.recv_timeout(look) {
             Ok(frame) => Some(frame),
@@ -248,6 +251,7 @@ fn play(
             continue;
         };
         // Every frame has to be decoded, but only the newest one is worth showing.
+        let begin = now();
         let mut newest = None;
         for frame in waiting_now(first, frames, pace) {
             pace.taken();
@@ -274,6 +278,7 @@ fn play(
                     let times = (frame.at, now(), frame.delay);
                     if newest.replace((picture, times)).is_some() {
                         report.replaced += 1;
+                        load.late();
                         meter.skipped();
                     }
                 }
@@ -286,7 +291,7 @@ fn play(
                     report.errors += 1;
                     meter.skipped();
                     broken = true;
-                    damaged.notify_one();
+                    wishes.damaged();
                 }
             }
         }
@@ -298,6 +303,7 @@ fn play(
         let shown = player.show(&picture, at)?;
         let end = now();
         pace.has_drawn(start, end);
+        load.worked(begin, start, end);
         if shown {
             due = false;
             report.shown += 1;
@@ -320,12 +326,34 @@ fn play(
             }
         } else {
             report.hidden += 1;
+            load.held_up();
             meter.skipped();
         }
         last = Some(picture);
     }
     report.print();
+    say(&format!("busy at the end: {}% of the time", load.percent()));
     Ok(())
+}
+
+/// Asks the host for fewer pictures if this computer cannot show all of them, and for
+/// more when it can.
+fn keep_up(load: &Load, wishes: &Wishes, board: &Board) {
+    match load.step(now()) {
+        Some(Step::Ask(every)) => {
+            let busy = load.percent();
+            say(&format!(
+                "busy {busy}% of the time, asking for one of {every} pictures"
+            ));
+            wishes.one_of(every);
+        }
+        Some(Step::Cannot) => {
+            let text = "This computer cannot keep up with the video. A smaller picture or \
+                        fewer pictures per second would help.";
+            board.say(Tone::Warning, text, now());
+        }
+        None => {}
+    }
 }
 
 impl Report {

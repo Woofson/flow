@@ -17,10 +17,10 @@ use flow_core::{
     encode::{Encoded, Encoder},
     identity::Identity,
     live::{End, Live, Report, stream},
-    view::{Event, Trouble, view},
+    view::{Event, Trouble, Wishes, view},
 };
 use flow_proto::control::{Capability, HostTimes, Mode};
-use tokio::{sync::Notify, task, time};
+use tokio::{task, time};
 
 mod network;
 
@@ -139,6 +139,7 @@ struct Seen {
     decoded: u32,
     troubles: Vec<Option<Trouble>>,
     name: String,
+    rates: Vec<u16>,
     times: Vec<HostTimes>,
     lost: u64,
 }
@@ -149,6 +150,7 @@ impl Seen {
             Event::Started { .. } => return,
             Event::Trouble(trouble) => return self.troubles.push(trouble),
             Event::Name(name) => return self.name = name,
+            Event::Rate(every) => return self.rates.push(every),
             Event::Numbers(numbers) => {
                 self.lost = numbers.lost;
                 return self.times.extend(numbers.frames);
@@ -182,6 +184,17 @@ async fn run<F: Future<Output = ()>>(
     last: u32,
     during: impl FnOnce(Arc<AtomicBool>, Arc<AtomicU32>) -> F,
 ) -> Outcome {
+    run_with(Arc::default(), rate, max, last, during).await
+}
+
+/// The same with a client that has wishes.
+async fn run_with<F: Future<Output = ()>>(
+    wishes: Arc<Wishes>,
+    rate: f64,
+    max: u32,
+    last: u32,
+    during: impl FnOnce(Arc<AtomicBool>, Arc<AtomicU32>) -> F,
+) -> Outcome {
     let (host_id, client_id) = [(); 2].map(|()| Identity::generate().unwrap().0).into();
     let offer = Offer::new(vec![Capability::HEVC]);
     let host = Host::listen(LOCAL, host_id.clone(), offer.clone(), |_| true).unwrap();
@@ -194,7 +207,7 @@ async fn run<F: Future<Output = ()>>(
     let client = tokio::spawn({
         let seen = seen.clone();
         async move {
-            view(at_client.unwrap(), MODE, now, &Notify::new(), |event| {
+            view(at_client.unwrap(), MODE, now, &wishes, |event| {
                 seen.lock().unwrap().event(event);
             })
             .await
@@ -277,6 +290,48 @@ async fn the_client_hears_how_the_host_is_doing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_slow_client_gets_fewer_pictures_and_still_the_last_one() {
+    const LAST: u32 = 301;
+    let wishes = Arc::new(Wishes::default());
+    let slower = Arc::new(Mutex::new(Duration::ZERO));
+    let outcome = run_with(wishes.clone(), 1e9, 20_000_000, LAST, |_, shown| {
+        let slower = slower.clone();
+        async move {
+            time::sleep(Duration::from_millis(500)).await;
+            wishes.one_of(2);
+            *slower.lock().unwrap() = now() + Duration::from_millis(100);
+            while shown.load(Ordering::Relaxed) < LAST {
+                time::sleep(Duration::from_millis(1)).await;
+            }
+            time::sleep(Duration::from_millis(300)).await;
+            // It asks for keyframes all the time, but gets no more than its share.
+            for _ in 0..300 {
+                wishes.damaged();
+                time::sleep(Duration::from_millis(1)).await;
+            }
+            // Nonsense is brought into range.
+            for every in [0, u16::MAX] {
+                wishes.one_of(every);
+                time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    })
+    .await;
+    let seen = outcome.seen;
+    assert_eq!(seen.rates, [2, 1, 8]);
+    assert_eq!(seen.pictures.last().unwrap().0, LAST);
+    let same = seen.pictures.iter().filter(|p| p.0 == LAST).count();
+    assert!((3..=25).contains(&same), "{same}");
+    assert!(outcome.report.left_out > 80, "{}", outcome.report.left_out);
+    let slower = *slower.lock().unwrap();
+    let after = seen.pictures.iter().filter(|p| p.1 > slower);
+    let numbers: Vec<_> = after.map(|p| p.0).collect();
+    let steps = numbers.windows(2).map(|pair| pair[1] - pair[0]);
+    let even = steps.filter(|step| *step == 2).count();
+    assert!(even * 10 >= numbers.len() * 8, "{numbers:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_client_knows_when_the_host_is_silent() {
     let outcome = run(12.5e6, 10_000_000, u32::MAX, |down, _| async move {
         // Too short to mention, and then too long.
@@ -314,7 +369,7 @@ async fn a_client_always_learns_why_it_is_turned_away() {
             connect(address, host_id.fingerprint(), &client_id, &offer)
         );
         let refusal = tokio::spawn(async move { at_host.unwrap().refuse("in use").await });
-        let reason = view(at_client.unwrap(), MODE, now, &Notify::new(), |_| {}).await;
+        let reason = view(at_client.unwrap(), MODE, now, &Wishes::default(), |_| {}).await;
         assert!(
             matches!(&reason, Error::Refused(why) if why == "in use"),
             "round {round}: {reason}"

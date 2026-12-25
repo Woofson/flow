@@ -75,7 +75,13 @@ fn control_messages() {
             refresh_hz: random.next() as u16,
         };
         let number = random.next() as u32;
-        let mut data = match random.below(10) {
+        let mut data = match random.below(11) {
+            10 => Message::Rate {
+                stream: 1,
+                every: number as u16,
+            }
+            .to_bytes()
+            .unwrap(),
             8 => Message::About {
                 name: "ø".repeat(random.below(99)),
             }
@@ -147,7 +153,8 @@ fn control_messages() {
                 | Message::Start { .. }
                 | Message::Started { .. }
                 | Message::Newest { .. }
-                | Message::Recover { .. } => {}
+                | Message::Recover { .. }
+                | Message::Rate { .. } => {}
                 Message::Unknown(_) => continue,
             }
             let written = message.to_bytes().unwrap();

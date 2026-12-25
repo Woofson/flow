@@ -21,11 +21,11 @@ use flow_core::{
     connection::{Error, Offer, connect},
     identity::{Fingerprint, Identity},
     stats::Times,
-    view::{Event, view},
+    view::{Event, Wishes, view},
 };
 use flow_platform_linux::{hyprland::Hyprland, now};
 use flow_proto::control::{Capability, Mode};
-use tokio::{sync::Notify, task::JoinHandle, time};
+use tokio::{task::JoinHandle, time};
 
 mod desktop;
 #[path = "../../flow-core/tests/network/mod.rs"]
@@ -119,30 +119,36 @@ async fn client(host: &Running, identity: &Identity, lose_start: bool) -> Client
     let task = tokio::spawn({
         let (seen, down) = (seen.clone(), down.clone());
         async move {
-            view(session, MODE, now, &Notify::new(), |event| match event {
-                Event::Started { codec, mode } => {
-                    assert_eq!((codec, mode), (Capability::HEVC, MODE));
-                    if lose_start {
-                        down.store(true, Ordering::Relaxed);
-                        let down = down.clone();
-                        tokio::spawn(async move {
-                            time::sleep(Duration::from_millis(300)).await;
-                            down.store(false, Ordering::Relaxed);
-                        });
+            view(
+                session,
+                MODE,
+                now,
+                &Wishes::default(),
+                |event| match event {
+                    Event::Started { codec, mode } => {
+                        assert_eq!((codec, mode), (Capability::HEVC, MODE));
+                        if lose_start {
+                            down.store(true, Ordering::Relaxed);
+                            let down = down.clone();
+                            tokio::spawn(async move {
+                                time::sleep(Duration::from_millis(300)).await;
+                                down.store(false, Ordering::Relaxed);
+                            });
+                        }
                     }
-                }
-                Event::Trouble(_) | Event::Name(_) | Event::Numbers(_) => {}
-                Event::Frame { frame, delay } => {
-                    let mut seen = seen.lock().unwrap();
-                    seen.video.extend(&frame.data);
-                    seen.frames += 1;
-                    seen.keyframes += usize::from(frame.info.keyframe);
-                    seen.arrived.push(now());
-                    if let Some(delay) = delay {
-                        seen.delays.add(delay);
+                    Event::Trouble(_) | Event::Name(_) | Event::Numbers(_) | Event::Rate(_) => {}
+                    Event::Frame { frame, delay } => {
+                        let mut seen = seen.lock().unwrap();
+                        seen.video.extend(&frame.data);
+                        seen.frames += 1;
+                        seen.keyframes += usize::from(frame.info.keyframe);
+                        seen.arrived.push(now());
+                        if let Some(delay) = delay {
+                            seen.delays.add(delay);
+                        }
                     }
-                }
-            })
+                },
+            )
             .await
         }
     });
@@ -230,7 +236,7 @@ async fn a_client_sees_the_desktop() {
         .status();
     assert!(approve.unwrap().success());
     let session = connect(host.address, host.key, &stranger, &offer).await;
-    let unused = Notify::new();
+    let unused = Wishes::default();
     let second = view(session.unwrap(), MODE, now, &unused, |_| {
         panic!("no video for this one")
     });

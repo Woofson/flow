@@ -45,6 +45,8 @@ pub struct Shown {
 
 struct Numbers {
     about: Option<(Capability, Mode)>,
+    /// The host sends one of this many pictures.
+    every: u16,
     method: Option<Method>,
     name: Option<String>,
     /// From being shown on the host until it arrived.
@@ -90,6 +92,7 @@ impl Meter {
             size: AtomicU8::new(0),
             numbers: Mutex::new(Numbers {
                 about: None,
+                every: 1,
                 method: None,
                 name: None,
                 to_here: Recent::new(PERIOD),
@@ -128,6 +131,10 @@ impl Meter {
 
     pub fn started(&self, codec: Capability, mode: Mode) {
         self.numbers().about = Some((codec, mode));
+    }
+
+    pub fn one_of(&self, every: u16) {
+        self.numbers().every = every.max(1);
     }
 
     pub fn decodes_with(&self, method: Method) {
@@ -265,7 +272,12 @@ impl Meter {
         let mut line = "No video yet".to_owned();
         if let Some((codec, mode)) = numbers.about {
             labels.push(name(codec).to_owned());
-            line = format!("{}x{} at {} Hz", mode.width, mode.height, mode.refresh_hz);
+            let hz = mode.refresh_hz;
+            line = format!("{}x{} at {hz} Hz", mode.width, mode.height);
+            if numbers.every > 1 {
+                let less = format!("{} of {hz} fps", hz / numbers.every);
+                facts.insert(1, ("Host sends", less));
+            }
         }
         if let Some(method) = numbers.method {
             labels.push(method.to_string().to_uppercase());
@@ -450,6 +462,11 @@ mod tests {
             (labels, line.as_str()),
             (vec!["HEVC".into()], "1920x1080 at 100 Hz")
         );
+        meter.one_of(2);
+        let Some(Stats::Full { facts: fewer, .. }) = meter.stats(now) else {
+            panic!("not full");
+        };
+        assert_eq!(fewer[1], ("Host sends", "50 of 100 fps".into()));
         let decode = &rows[1];
         assert_eq!((decode.name, decode.most.as_str()), ("Decode", "5.0 ms"));
         assert_eq!(decode.tone, Some(Tone::Warning));

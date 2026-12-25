@@ -1,7 +1,6 @@
 //! The connection and the window on Linux.
 
 use std::{
-    collections::VecDeque,
     error::Error,
     sync::{
         Arc, OnceLock,
@@ -16,17 +15,13 @@ use flow_core::{
     connection::{self, Datagrams, Offer},
     display::DisplayMode,
     identity::Identity,
-    view::{Event, Trouble, view},
+    view::{Event, Trouble, Wishes, view},
 };
 use flow_decode::{Method, Tone};
 use flow_platform_linux::now;
 pub use flow_platform_linux::private_files::*;
 use flow_proto::control::{Capability, Mode};
-use tokio::{
-    runtime::Runtime,
-    sync::{Notify, oneshot},
-    time,
-};
+use tokio::{runtime::Runtime, sync::oneshot, time};
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
@@ -41,6 +36,7 @@ use crate::{
     ConnectArgs,
     board::Board,
     identity,
+    load::Load,
     meter::Meter,
     say,
     show::{Arrived, MOST, Pace, Shared, Size, show},
@@ -50,9 +46,6 @@ use crate::{
 /// after this long, any screen will do.
 const FIND_SCREEN: Duration = Duration::from_secs(1);
 const LOOK_AGAIN: Duration = Duration::from_millis(10);
-/// This many lost frames within this time are more than a hiccup.
-const TOO_MANY: usize = 5;
-const TOO_SOON: Duration = Duration::from_secs(3);
 const FULLSCREEN_KEYS: &[&str] = &["Ctrl", "Alt", "Shift", "F"];
 
 /// What ends the client, or the connection.
@@ -172,22 +165,24 @@ impl App {
 
         let (frames, waiting) = sync_channel(MOST);
         self.frames = Some(frames.clone());
-        let damaged = Arc::new(Notify::new());
+        let wishes = Arc::new(Wishes::default());
+        let load = Arc::new(Load::default());
         let pace = Arc::new(Pace::default());
         let (ready, started) = oneshot::channel();
         let (size, method) = (self.size.clone(), self.method);
-        let (quit, unusable) = (self.quit.clone(), damaged.clone());
+        let (quit, unusable) = (self.quit.clone(), wishes.clone());
         let player = thread::Builder::new().name("player".into());
         self.player = Some(player.spawn({
-            let (board, pace) = (board.clone(), pace.clone());
+            let (board, pace, load) = (board.clone(), pace.clone(), load.clone());
             let meter = self.meter.clone();
             move || {
                 let shared = Shared {
                     size: &size,
-                    damaged: &unusable,
+                    wishes: &unusable,
                     board: &board,
                     pace: &pace,
                     meter: &meter,
+                    load: &load,
                 };
                 let result = show(window, method, ready, &waiting, &shared);
                 if let Err(e) = result {
@@ -232,15 +227,15 @@ impl App {
                 frames,
                 pace,
                 meter,
+                load,
                 skipping: false,
-                late: VecDeque::new(),
                 next,
                 trouble: None,
                 pictures: false,
                 explain,
             };
-            let end = view(session, mode, now, &damaged, |event| {
-                receiver.receive(event, &damaged, &board);
+            let end = view(session, mode, now, &wishes, |event| {
+                receiver.receive(event, &wishes, &board);
             });
             let _ = quit.send_event(End::Lost(reason(end.await)));
         });
@@ -316,11 +311,10 @@ struct Receiver {
     frames: SyncSender<Arrived>,
     pace: Arc<Pace>,
     meter: Arc<Meter>,
+    load: Arc<Load>,
     /// Set after a frame that did not fit, until the next keyframe, because the frames in
     /// between would be decoded wrong.
     skipping: bool,
-    /// When the last frames did not fit.
-    late: VecDeque<Duration>,
     /// What we wait for before the first picture: a title and more about it.
     next: (&'static str, String),
     trouble: Option<Trouble>,
@@ -330,10 +324,11 @@ struct Receiver {
 }
 
 impl Receiver {
-    fn receive(&mut self, event: Event, damaged: &Notify, board: &Board) {
+    fn receive(&mut self, event: Event, wishes: &Wishes, board: &Board) {
         match event {
             Event::Started { codec, mode } => {
                 self.meter.started(codec, mode);
+                self.load.started(mode.refresh_hz, now());
                 let mode = format!("{}x{}@{}", mode.width, mode.height, mode.refresh_hz);
                 say(&format!("the host sends {mode}"));
                 let text = format!("The host sends {mode} Hz");
@@ -342,6 +337,24 @@ impl Receiver {
             }
             Event::Name(name) => self.meter.host_is(&name),
             Event::Numbers(numbers) => self.meter.host_says(&numbers, now()),
+            Event::Rate(every) => {
+                self.meter.one_of(every);
+                let Some((before, after)) = self.load.answered(every, now()) else {
+                    return;
+                };
+                let (tone, text) = if after < before {
+                    let text = format!(
+                        "This computer cannot keep up: {after} pictures per second instead \
+                         of {before}"
+                    );
+                    (Tone::Warning, text)
+                } else {
+                    let text = format!("The host sends {after} pictures per second again");
+                    (Tone::Success, text)
+                };
+                say(&text);
+                board.say(tone, &text, now());
+            }
             Event::Trouble(None) if self.pictures => {
                 board.clear();
                 let text = match self.trouble.take() {
@@ -365,8 +378,10 @@ impl Receiver {
             }
             Event::Frame { frame, delay } => {
                 self.meter.arrived(&frame, delay, now());
+                self.load.arrived();
                 if self.skipping && !frame.info.keyframe {
                     self.meter.skipped();
+                    self.load.late();
                     return;
                 }
                 if !self.pictures {
@@ -393,26 +408,10 @@ impl Receiver {
                 }
                 if self.skipping {
                     self.meter.skipped();
-                    damaged.notify_one();
-                    self.fell_behind(now(), board);
+                    self.load.late();
+                    wishes.damaged();
                 }
             }
-        }
-    }
-}
-
-impl Receiver {
-    /// Tells the user if this happens often.
-    fn fell_behind(&mut self, now: Duration, board: &Board) {
-        self.late.push_back(now);
-        if self.late.len() < TOO_MANY {
-            return;
-        }
-        let first = self.late.pop_front().unwrap_or_default();
-        if now.saturating_sub(first) <= TOO_SOON {
-            let text = "This computer cannot keep up with the video. A smaller picture or \
-                        fewer pictures per second would help.";
-            board.say(Tone::Warning, text, now);
         }
     }
 }
@@ -524,20 +523,20 @@ mod tests {
     #[test]
     fn the_window_never_stays_black_without_a_word() {
         let (frames, _waiting) = sync_channel(1);
-        let (damaged, board) = (Notify::new(), Board::default());
+        let (wishes, board) = (Wishes::default(), Board::default());
         let mut receiver = Receiver {
             frames,
             pace: Arc::default(),
             meter: Arc::new(Meter::new(String::new())),
+            load: Arc::default(),
             skipping: false,
-            late: VecDeque::new(),
             next: ("Preparing", String::new()),
             trouble: None,
             pictures: false,
             explain: false,
         };
         let trouble = |receiver: &mut Receiver, trouble| {
-            receiver.receive(Event::Trouble(trouble), &damaged, &board);
+            receiver.receive(Event::Trouble(trouble), &wishes, &board);
             board.notice(now()).card.map(|card| card.title)
         };
         assert!(trouble(&mut receiver, Some(Trouble::Silent)).is_some());
@@ -552,13 +551,13 @@ mod tests {
     #[test]
     fn after_a_frame_that_did_not_fit_only_a_keyframe_is_passed_on() {
         let (frames, waiting) = sync_channel(1);
-        let (damaged, board) = (Notify::new(), Board::default());
+        let (wishes, board) = (Wishes::default(), Board::default());
         let mut receiver = Receiver {
             frames,
             pace: Arc::default(),
             meter: Arc::new(Meter::new(String::new())),
+            load: Arc::default(),
             skipping: false,
-            late: VecDeque::new(),
             next: Default::default(),
             trouble: None,
             pictures: false,
@@ -579,7 +578,7 @@ mod tests {
                 repaired: false,
             };
             let event = Event::Frame { frame, delay: None };
-            receiver.receive(event, &damaged, &board);
+            receiver.receive(event, &wishes, &board);
         };
         let next = || waiting.try_recv().ok().map(|frame| frame.data[0]);
 

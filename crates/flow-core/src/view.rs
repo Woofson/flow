@@ -1,6 +1,9 @@
 //! The client's side of a session: asks for video, receives it, and keeps it going.
 
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicU16, Ordering},
+    time::Duration,
+};
 
 use flow_proto::{
     assemble::Frame,
@@ -30,6 +33,29 @@ pub enum Trouble {
     NoPicture,
 }
 
+/// What the side that shows the video wants from the host. Any thread can say so.
+#[derive(Default)]
+pub struct Wishes {
+    keyframe: Notify,
+    rate: Notify,
+    every: AtomicU16,
+}
+
+impl Wishes {
+    /// A frame could not be used, such as after a decoding error. The host is asked for a
+    /// new keyframe.
+    pub fn damaged(&self) {
+        self.keyframe.notify_one();
+    }
+
+    /// Only one of this many pictures can be shown. A host since version 0.3 answers with
+    /// [`Event::Rate`].
+    pub fn one_of(&self, every: u16) {
+        self.every.store(every, Ordering::Relaxed);
+        self.rate.notify_one();
+    }
+}
+
 pub enum Event {
     /// Video in this format follows.
     Started { codec: Capability, mode: Mode },
@@ -43,18 +69,19 @@ pub enum Event {
     Name(String),
     /// How the host is doing. Comes regularly from hosts since version 0.2.
     Numbers(Numbers),
+    /// The host sends one of this many pictures from now on.
+    Rate(u16),
     /// Something has been wrong for a while, or not any more.
     Trouble(Option<Trouble>),
 }
 
 /// Runs until the connection ends, and returns why. `event` must return quickly, because
-/// packets wait meanwhile. Notify `damaged` when a frame could not be used, such as after
-/// a decoding error, and the host is asked for a new keyframe.
+/// packets wait meanwhile.
 pub async fn view(
     session: Session,
     mode: Mode,
     now: Now,
-    damaged: &Notify,
+    wishes: &Wishes,
     mut event: impl FnMut(Event),
 ) -> Error {
     let Session {
@@ -108,6 +135,12 @@ pub async fn view(
                     }
                     Ok(())
                 }
+                Ok(Message::Rate { stream, every }) => {
+                    if picture.as_ref().is_some_and(|(ours, _)| *ours == stream) {
+                        event(Event::Rate(every.max(1)));
+                    }
+                    Ok(())
+                }
                 Ok(Message::Pong { sent, received, replied }) => {
                     clock.add(sent, received, replied, now().as_micros() as u64);
                     Ok(())
@@ -138,7 +171,14 @@ pub async fn view(
                 }
                 sender.send(&Message::Ping { sent: now.as_micros() as u64 }).await
             }
-            () = damaged.notified() => {
+            () = wishes.rate.notified() => match &picture {
+                Some((stream, _)) => {
+                    let every = wishes.every.load(Ordering::Relaxed);
+                    sender.send(&Message::Rate { stream: *stream, every }).await
+                }
+                None => Ok(()),
+            },
+            () = wishes.keyframe.notified() => {
                 if let Some((_, picture)) = &mut picture {
                     picture.damaged();
                 }

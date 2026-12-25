@@ -4,7 +4,7 @@ use std::{
     error::Error as StdError,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU16, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -17,7 +17,7 @@ use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle, time::timeout};
 
 use crate::{
     bitrate::Bitrate,
-    capture::{Capture, CapturedFrame},
+    capture::{self, Capture, CapturedFrame},
     connection::{Datagrams, Error, Peer, Receiver, Sender, Session},
     display::DisplayMode,
     encode::{Encoded, Encoder},
@@ -38,6 +38,8 @@ const STUCK: Duration = Duration::from_millis(50);
 const SMALL: usize = 16 * 1024;
 /// How often the client hears how the host is doing.
 const TELL: Duration = Duration::from_millis(500);
+/// A client can ask for one of this many pictures, and not for fewer.
+const MOST_LEFT_OUT: u16 = 8;
 const NOTHING: u64 = u64::MAX;
 
 /// Reads the clock that the capture uses for its times.
@@ -59,6 +61,10 @@ pub struct Live {
     now: Now,
     /// The number from the client's last `Recover`, or `NOTHING`.
     asked: Arc<AtomicU64>,
+    /// The client wants one of this many pictures.
+    every: Arc<AtomicU16>,
+    /// When the last picture that was sent was shown.
+    last_shown: Duration,
     packetizer: Packetizer,
     next: u32,
     last_key: Option<u32>,
@@ -109,6 +115,7 @@ impl Live {
             datagrams,
         } = session;
         let asked = Arc::new(AtomicU64::new(NOTHING));
+        let every = Arc::new(AtomicU16::new(1));
         let (orders, inbox) = mpsc::channel(8);
         let control = control(
             sender,
@@ -116,6 +123,7 @@ impl Live {
             datagrams.clone(),
             inbox,
             asked.clone(),
+            every.clone(),
             now,
         );
         Ok(Self {
@@ -127,6 +135,8 @@ impl Live {
             runtime: Handle::current(),
             now,
             asked,
+            every,
+            last_shown: Duration::ZERO,
             packetizer: Packetizer::default(),
             next: 0,
             last_key: None,
@@ -208,6 +218,15 @@ impl Live {
         self.bitrate.step(now, self.datagrams.path(), stuck)
     }
 
+    fn every(&self) -> u32 {
+        self.every.load(Ordering::Relaxed).into()
+    }
+
+    fn is_too_early(&self, shown: Duration, now: Duration) -> bool {
+        let one = Duration::from_secs(1) / self.mode.refresh_hz();
+        too_early(self.every(), one, shown, self.last_shown, now)
+    }
+
     /// Whether the client needs a keyframe that is not on its way yet.
     fn needs_key(&mut self) -> bool {
         let asked = self.asked.swap(NOTHING, Ordering::Relaxed);
@@ -284,6 +303,7 @@ async fn control(
     datagrams: Datagrams,
     mut orders: mpsc::Receiver<Order>,
     asked: Arc<AtomicU64>,
+    every: Arc<AtomicU16>,
     now: Now,
 ) {
     loop {
@@ -293,6 +313,11 @@ async fn control(
                 Ok(Message::Recover { stream: STREAM, number }) => {
                     asked.store(number.into(), Ordering::Relaxed);
                     Ok(())
+                }
+                Ok(Message::Rate { stream: STREAM, every: wanted }) => {
+                    let wanted = wanted.clamp(1, MOST_LEFT_OUT);
+                    every.store(wanted, Ordering::Relaxed);
+                    sender.send(&Message::Rate { stream: STREAM, every: wanted }).await
                 }
                 Ok(_) => Ok(()),
                 Err(error) => Err(error),
@@ -329,6 +354,8 @@ pub struct Report {
     pub keyframes: u64,
     /// Not sent because the network was busy and a newer one came.
     pub skipped: u64,
+    /// Not sent because the client cannot show that many.
+    pub left_out: u64,
     pub bytes: u64,
     /// The lowest and the last bitrate, in bits per second.
     pub lowest: u32,
@@ -346,11 +373,24 @@ pub struct Report {
     pub total: Times,
 }
 
+/// Whether a client that wants one of `every` pictures does not want this one, unless it
+/// turns out to be the last one for now. This goes by time and not by counting, because
+/// the pictures may come more slowly than the screen, which has one in `one`, could show.
+fn too_early(every: u32, one: Duration, shown: Duration, last: Duration, now: Duration) -> bool {
+    let next = last + one * every;
+    every > 1 && shown + one / 2 < next && now < next + one / 2
+}
+
+fn shown_at(info: &capture::FrameInfo) -> Duration {
+    info.presented.map_or(info.ready, |p| p.min(info.ready))
+}
+
 /// Sends what `capture` sees until the client leaves or `stop` returns true. The encoder
 /// must have been made with the bitrate from `Live::bits_per_second`.
 ///
 /// Late frames are never queued. While the last ones are still waiting to leave, only
-/// the newest picture is kept, and it is not encoded before there is room.
+/// the newest picture is kept, and it is not encoded before there is room. The same
+/// happens to pictures that come too soon for a client that wants fewer.
 pub fn stream<C, E>(
     live: &mut Live,
     capture: &mut C,
@@ -384,9 +424,14 @@ where
             return Ok(End::Gone(reason));
         }
         let wait = if newest.is_some() { 1 } else { 10 };
-        if let Some(frame) = capture.next_frame(Duration::from_millis(wait))? {
-            report.skipped += u64::from(newest.is_some());
-            newest = Some(frame);
+        if let Some(frame) = capture.next_frame(Duration::from_millis(wait))?
+            && newest.replace(frame).is_some()
+        {
+            if live.every() > 1 {
+                report.left_out += 1;
+            } else {
+                report.skipped += 1;
+            }
         }
         let start = now();
         let busy = live.is_busy(start);
@@ -400,6 +445,12 @@ where
             continue;
         }
         let key = live.needs_key();
+        // A slow client often needs a keyframe. Sending it at once would only make things
+        // worse, so it waits for its turn too.
+        let shown = newest.as_ref().map(|frame| shown_at(&frame.info()));
+        if (shown.is_some() || key) && live.is_too_early(shown.unwrap_or(start), start) {
+            continue;
+        }
         let frame = newest.take();
         let (encoded, shown, ready) = match &frame {
             Some(frame) => {
@@ -408,7 +459,7 @@ where
                     report.capture.add(time);
                 }
                 report.wait.add(start.saturating_sub(info.ready));
-                let shown = info.presented.map_or(info.ready, |p| p.min(info.ready));
+                let shown = shown_at(&info);
                 (encoder.encode(frame.image(), key)?, shown, info.ready)
             }
             // The picture is still, but the client has lost it.
@@ -418,6 +469,7 @@ where
                 continue;
             }
         };
+        live.last_shown = shown;
         let done = now();
         if live.times.len() < MAX_TIMES {
             let part = |from: Duration, to: Duration| {
@@ -443,5 +495,40 @@ where
         report.encode.add(encoded.encode_time);
         report.send.add(sent.saturating_sub(done));
         report.total.add(sent.saturating_sub(shown));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pictures that come `apart`, on a screen with 8 ms for each, looked at every ms.
+    fn sent(every: u32, apart: u64, count: u64) -> Vec<u64> {
+        let ms = Duration::from_millis;
+        let (mut sent, mut last, mut held) = (Vec::new(), ms(0), None);
+        for now in 1000..1000 + apart * count + 100 {
+            let picture = (now - 1000) / apart;
+            if (now - 1000) % apart == 0 && picture < count {
+                held = Some((picture, ms(now)));
+            }
+            if let Some((picture, shown)) = held
+                && !too_early(every, ms(8), shown, last, ms(now))
+            {
+                (held, last) = (None, shown);
+                sent.push(picture);
+            }
+        }
+        sent
+    }
+
+    #[test]
+    fn a_slow_client_gets_even_steps_and_the_last_picture() {
+        assert_eq!(sent(1, 8, 5), [0, 1, 2, 3, 4]);
+        assert_eq!(sent(2, 8, 7), [0, 2, 4, 6]);
+        assert_eq!(sent(2, 8, 8), [0, 2, 4, 6, 7]);
+        assert_eq!(sent(4, 8, 8), [0, 4, 7]);
+        // A game that is this slow anyway loses nothing.
+        assert_eq!(sent(2, 16, 5), [0, 1, 2, 3, 4]);
+        assert_eq!(sent(2, 17, 5), [0, 1, 2, 3, 4]);
     }
 }

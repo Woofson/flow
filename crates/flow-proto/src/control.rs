@@ -6,7 +6,7 @@
 
 use crate::{Error, read::Reader};
 
-pub const VERSION: Version = Version { major: 0, minor: 2 };
+pub const VERSION: Version = Version { major: 0, minor: 3 };
 pub const MAX_BODY: usize = 64 * 1024;
 pub const MAX_CAPABILITIES: usize = 256;
 pub const MAX_TEXT: usize = 1024;
@@ -24,6 +24,8 @@ const RECOVER: u16 = 8;
 // Since version 0.2.
 const ABOUT: u16 = 9;
 const NUMBERS: u16 = 10;
+// Since version 0.3.
+const RATE: u16 = 11;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {
@@ -118,6 +120,9 @@ pub enum Message {
     About { name: String },
     /// Comes regularly while video runs.
     Numbers(Numbers),
+    /// The client cannot show every picture, and only wants one of this many. The host
+    /// answers with the same message, which says what it does from now on.
+    Rate { stream: u16, every: u16 },
     /// A type that this version does not know. To be skipped.
     Unknown(u16),
 }
@@ -231,6 +236,11 @@ impl Message {
                 all.for_each(|number| body.extend(number.to_be_bytes()));
                 NUMBERS
             }
+            Self::Rate { stream, every } => {
+                body.extend(stream.to_be_bytes());
+                body.extend(every.to_be_bytes());
+                RATE
+            }
             Self::Unknown(_) => return Err(Error::Invalid("message type")),
         };
         let mut message = Vec::with_capacity(HEADER_LEN + body.len());
@@ -321,6 +331,10 @@ impl Message {
                     frames: frames.collect::<Result<_, Error>>()?,
                 })
             }
+            RATE => Self::Rate {
+                stream: body.u16()?,
+                every: body.u16()?,
+            },
             other => Self::Unknown(other),
         };
         Ok(Some((message, HEADER_LEN + len)))
