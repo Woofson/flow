@@ -156,9 +156,10 @@ its pictures to Vulkan.
   Windows sends the pictures straight to the screen, and 22 to 25 ms if the desktop shows
   them. Before: 22 to 34 ms, or about 4 ms where they could tear. In a window it was always
   the desktop. Now and then a start still ends up with 40 ms there.
-- In full screen, some starts of the client stay with the desktop until it ends. It depends on
-  the timing: with starts right after each other, every second one did after runs of 6 s, and
-  none after runs of 4 or 22 s. The first start after a break never did. We do not know why.
-  It is not a second screen, the focus, administrator rights or how the client is started.
+- In full screen, some starts of the client stay with the desktop until it ends, if the
+  client was closed just before. With about 0.5 s in between, 7 of 18 starts did, and took
+  22 to 40 ms. With 1 to 3 s in between, none of 24 did. We do not know why. It is not a
+  second screen, the focus, administrator rights or how the client is started. We leave it,
+  because people rarely start it again that fast.
 
 Not tested: Intel, older cards, 10-bit video, screens faster than 60 Hz.
