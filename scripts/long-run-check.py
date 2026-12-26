@@ -64,6 +64,7 @@ total = re.search(r"(\d+) frames arrived, (\d+) shown, (\d+) replaced by a newer
                   r"than the screen can show, (\d+) not taken by the desktop, (\d+) decoding", client)
 arrived, shown, replaced, surplus, hidden, errors = (int(n) for n in total.groups()) if total else [None] * 6
 lost = sum(m[4] for m in minutes)
+repaired = sum(m[5] for m in minutes)
 checks = {}
 
 part = max(1, len(minutes) // 6)
@@ -76,6 +77,8 @@ checks[f"the client logged every minute ({len(minutes)})"] = len(minutes) >= arg
 checks["pictures came in every minute"] = bool(minutes) and all(m[1] and m[2] for m in minutes)
 checks["the connection held"] = not re.search(
     r"connection ended|does not answer|picture is late|error:|crashed", client)
+# Over a cable. Wi-Fi can lose some.
+checks[f"no picture was lost ({lost} lost, {repaired} repaired)"] = bool(minutes) and lost == 0
 checks["both programs ended normally"] = all(
     re.search(r"^exit 0$", text, re.M) for text in (host, client))
 checks[f"delay does not grow (p95, first to last sixth: {growth and round(growth, 3)} ms, at most 0.5)"] = (

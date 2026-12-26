@@ -6,14 +6,15 @@
 
 use std::{
     fmt, io,
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
 use flow_proto::control::{Capability, MAX_TEXT, Message, VERSION, Version};
 use quinn::{
-    ConnectionError, Endpoint, SendDatagramError, TransportConfig, TransportErrorCode, VarInt,
+    ConnectionError, Endpoint, EndpointConfig, SendDatagramError, TokioRuntime, TransportConfig,
+    TransportErrorCode, VarInt,
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
 };
 use rustls::{
@@ -34,6 +35,7 @@ use rustls::{
     },
     version::TLS13,
 };
+use socket2::SockRef;
 use tokio::time::timeout;
 
 use crate::{
@@ -55,6 +57,9 @@ const KEEP_ALIVE: Duration = Duration::from_secs(1);
 const MAX_WAITING: usize = 64;
 /// Room for a very large frame. The sender has to stop long before this is full.
 const SEND_BUFFER: usize = 4 * 1024 * 1024;
+/// Room for packets that the client has not taken from the system yet. Windows gives 64 kB,
+/// which 50 Mbit/s fill in 10 ms, and throws away what does not fit.
+const RECEIVE_BUFFER: usize = 4 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum Error {
@@ -273,6 +278,14 @@ impl Attempt {
     }
 }
 
+fn client_socket(address: SocketAddr) -> io::Result<UdpSocket> {
+    let socket = UdpSocket::bind(address)?;
+    // Linux gives less if its own limit is lower. A small buffer works too, so a system
+    // that refuses is no reason to give up.
+    let _ = SockRef::from(&socket).set_recv_buffer_size(RECEIVE_BUFFER);
+    Ok(socket)
+}
+
 /// Connects to the host at `address`, which must have the key `host`. Has to be called
 /// within a Tokio runtime.
 pub async fn connect(
@@ -285,7 +298,10 @@ pub async fn connect(
         SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
         SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
     };
-    let endpoint = Endpoint::client(any).map_err(Error::Address)?;
+    let socket = client_socket(any).map_err(Error::Address)?;
+    let runtime = Arc::new(TokioRuntime);
+    let endpoint = Endpoint::new(EndpointConfig::default(), None, socket, runtime);
+    let endpoint = endpoint.map_err(Error::Address)?;
     let (config, other) = client_config(identity, host, provider());
     let setup = async {
         // The name is not used, because the key says who the host is.
@@ -756,6 +772,17 @@ mod tests {
                 .iter()
                 .all(Result::is_err)
         );
+    }
+
+    #[test]
+    fn the_client_has_as_much_room_for_packets_as_the_system_allows() {
+        let any: SocketAddr = (Ipv4Addr::UNSPECIFIED, 0).into();
+        let room = |socket: &UdpSocket| SockRef::from(socket).recv_buffer_size().unwrap();
+        let ours = room(&client_socket(any).unwrap());
+        let other = UdpSocket::bind(any).unwrap();
+        assert!(ours >= room(&other));
+        let _ = SockRef::from(&other).set_recv_buffer_size(RECEIVE_BUFFER);
+        assert_eq!(ours, room(&other));
     }
 
     /// Whether a client that offers only this key exchange gets a connection.
