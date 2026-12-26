@@ -1,6 +1,9 @@
 //! A window that shows video.
 
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
@@ -40,6 +43,18 @@ impl Pane {
     }
 }
 
+/// How early a picture has to be handed over to be seen at the next refresh of the screen.
+#[derive(Clone, Copy, Debug)]
+pub struct Lead {
+    /// At least this long before.
+    pub least: Duration,
+    /// What the driver and Windows need after the drawing.
+    pub spare: Duration,
+    /// Every picture is seen, one per refresh, so more of them would queue up. Otherwise,
+    /// the first one since the last refresh is seen, and the others are not.
+    pub queues: bool,
+}
+
 /// Decodes and draws, all on the thread that made it.
 pub struct Player {
     decoder: Decoder,
@@ -66,10 +81,14 @@ impl Player {
         self.screen.chip()
     }
 
-    /// The first picture since a refresh of the screen is the one that will be seen. A newer
-    /// one cannot replace it any more.
-    pub fn first_one_stays(&self) -> bool {
-        self.screen.first_one_stays()
+    /// Nothing if pictures can be handed over at any time.
+    pub fn lead(&self) -> Result<Option<Lead>, Error> {
+        self.screen.lead()
+    }
+
+    /// The handle of the window, if it is one of Windows.
+    pub fn window(&self) -> Option<isize> {
+        self.screen.window()
     }
 
     /// Takes one whole frame. Frames have to come in order, without gaps, and start

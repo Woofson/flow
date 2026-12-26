@@ -8,6 +8,6 @@ use crate::hold::Clock;
 pub fn prepare() {}
 
 /// Only needed on Windows.
-pub fn refreshes() -> Option<Clock> {
+pub fn refreshes(_window: isize) -> Option<Clock> {
     None
 }

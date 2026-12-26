@@ -15,6 +15,10 @@ mod guard;
 mod layout;
 #[cfg(windows)]
 pub mod private_files;
+#[cfg(windows)]
+pub mod refresh;
+#[cfg(any(windows, test))]
+mod rhythm;
 pub mod settings;
 #[cfg(windows)]
 pub mod system;

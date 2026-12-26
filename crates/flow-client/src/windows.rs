@@ -1,7 +1,7 @@
 //! What only Windows clients need.
 
 use flow_encode::nvidia::{Error, Wish, ask_driver};
-use flow_platform_windows::system::{exact_waits, next_refresh};
+use flow_platform_windows::refresh::Refreshes;
 pub use flow_platform_windows::{private_files::*, system::now};
 
 use crate::{
@@ -20,11 +20,11 @@ pub fn prepare() {
     }
 }
 
-/// Tells when the screen is refreshed.
-pub fn refreshes() -> Option<Clock> {
-    exact_waits();
-    Some(Box::new(|now| {
-        let (next, every) = next_refresh(now)?;
+/// Tells when the screen with this window is refreshed.
+pub fn refreshes(window: isize) -> Option<Clock> {
+    let refreshes = Refreshes::new(window);
+    Some(Box::new(move |now| {
+        let (next, every) = refreshes.next(now)?;
         Some(Refresh { next, every })
     }))
 }

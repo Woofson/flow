@@ -14,4 +14,4 @@ mod upload;
 pub use decoder::{Fed, Feeder, Method, Picture};
 pub use error::Error;
 pub use look::{Artist, Card, Kind, Notice, Row, Scene, Stats, Toast, Tone};
-pub use player::{Pane, Player, Window};
+pub use player::{Lead, Pane, Player, Window};

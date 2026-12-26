@@ -209,6 +209,7 @@ fn play(
         scene,
         above: Arc::default(),
         at,
+        resized: None,
         due: false,
         last: None,
         busy_until: Duration::ZERO,
@@ -248,6 +249,8 @@ struct Stage<'a> {
     above: Arc<Scene>,
     /// The size of the window.
     at: (u32, u32),
+    /// When it changed, until `has_settled`.
+    resized: Option<Duration>,
     /// Something changed that is not on the screen yet.
     due: bool,
     /// Until then, the time counts as busy already.
@@ -277,9 +280,16 @@ impl Stage<'_> {
         let size = self.shared.size.get();
         if self.at != size {
             self.at = size;
+            self.resized = Some(now());
             self.due = true;
         }
         Ok(())
+    }
+
+    /// Says once that the window has kept a new size for a while.
+    fn has_settled(&mut self) -> bool {
+        let settled = |at: &mut Duration| now().saturating_sub(*at) > SETTLED;
+        self.resized.take_if(settled).is_some()
     }
 
     /// Draws the last picture again if something around it has changed.
@@ -391,6 +401,9 @@ fn next_before(
     }
 }
 
+/// Once the window has kept its size for this long, nobody is changing it any more.
+const SETTLED: Duration = Duration::from_millis(200);
+
 /// No more frames can come.
 struct Disconnected;
 
@@ -413,8 +426,14 @@ fn in_turn(
     let mut method = stage.player.method();
     // After an error, only a keyframe can be decoded.
     let mut broken = false;
-    let clock = stage.player.first_one_stays().then(refreshes).flatten();
-    let mut hold = Hold::default();
+    let lead = stage.player.lead()?;
+    let clock = lead.and(stage.player.window()).and_then(refreshes);
+    let mut hold = lead.map(Hold::new);
+    let next_turn = |hold: &mut Option<Hold>| {
+        let now = now();
+        hold.as_mut()?
+            .until(now, load.rate(), clock.as_ref()?(now)?)
+    };
     let mut held: Option<Held> = None;
     loop {
         keep_up(load, wishes, board);
@@ -429,7 +448,10 @@ fn in_turn(
                         let begin = now();
                         waiting.times.begin = begin;
                         stage.draw(waiting.picture, &waiting.times)?;
-                        hold.worked(waiting.decoding + now().saturating_sub(begin));
+                        if let Some(hold) = &mut hold {
+                            let end = now();
+                            hold.drawn(waiting.decoding + end.saturating_sub(begin), end);
+                        }
                     }
                     continue;
                 }
@@ -442,8 +464,22 @@ fn in_turn(
             },
         };
         stage.look_for_changes()?;
+        if stage.has_settled()
+            && let Some(hold) = &mut hold
+        {
+            hold.may_have_queued();
+        }
         let Some(first) = first else {
+            // This would queue too, for example while the overlay moves.
+            let queues = stage.due && hold.as_ref().is_some_and(Hold::queues);
+            let until = queues.then(|| next_turn(&mut hold)).flatten();
+            let begin = until.unwrap_or_default().max(now());
+            thread::sleep(begin.saturating_sub(now()));
             stage.draw_again()?;
+            if let Some(hold) = hold.as_mut().filter(|_| queues) {
+                let end = now();
+                hold.drawn(end.saturating_sub(begin), end);
+            }
             continue;
         };
         // Every frame has to be decoded, but only the newest one is worth showing.
@@ -497,10 +533,7 @@ fn in_turn(
             }
         }
         if let Some((picture, times)) = newest {
-            let until = until.or_else(|| {
-                let now = now();
-                hold.until(now, load.rate(), clock.as_ref()?(now)?)
-            });
+            let until = until.or_else(|| next_turn(&mut hold));
             if let Some(until) = until {
                 stage.has_decoded(begin);
                 held = Some(Held {
@@ -512,7 +545,10 @@ fn in_turn(
                 continue;
             }
             stage.draw(picture, &times)?;
-            hold.worked(now().saturating_sub(begin));
+            if let Some(hold) = &mut hold {
+                let end = now();
+                hold.drawn(end.saturating_sub(begin), end);
+            }
         }
     }
 }

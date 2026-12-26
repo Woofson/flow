@@ -1,15 +1,19 @@
 //! Drawing pictures into a window with Vulkan.
 
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use ash::{khr, util::read_spv, vk};
+use raw_window_handle::RawWindowHandle;
 
 use crate::{
     colour::{fit, rows},
     decoder::{NVIDIA, Picture, Vulkan},
     error::{Context, Error},
     look::{self, LAYERS, Place, Scene},
-    player::Pane,
+    player::{Lead, Pane},
     upload::Upload,
 };
 
@@ -64,8 +68,7 @@ pub struct Screen {
     wanted: (u32, u32),
     stale: bool,
     chip: String,
-    /// See `Player::first_one_stays`.
-    first_one_stays: bool,
+    vendor: u32,
     // Used last, in this order, when everything above is gone.
     vulkan: Vulkan,
     pane: Pane,
@@ -126,9 +129,7 @@ impl Screen {
             wanted: (0, 0),
             stale: true,
             chip: chip.map_or_else(|_| "unknown".into(), |name| name.into_owned()),
-            // Measured with an RTX 3050. AMD goes through the desktop, which takes the
-            // newest one.
-            first_one_stays: cfg!(windows) && about.vendor_id == NVIDIA,
+            vendor: about.vendor_id,
             vulkan,
             pane,
         };
@@ -144,8 +145,51 @@ impl Screen {
         &self.chip
     }
 
-    pub fn first_one_stays(&self) -> bool {
-        self.first_one_stays
+    pub fn lead(&self) -> Result<Option<Lead>, Error> {
+        if !cfg!(windows) {
+            return Ok(None);
+        }
+        Ok(match self.mode()? {
+            // Measured with an RX 7800 XT. With 3 ms, pictures came one refresh later.
+            vk::PresentModeKHR::FIFO => Some(Lead {
+                least: Duration::from_micros(5500),
+                spare: Duration::from_millis(4),
+                queues: true,
+            }),
+            // Measured with an RTX 3050. With 2 ms, some refreshes were missed.
+            _ if self.vendor == NVIDIA => Some(Lead {
+                least: Duration::from_millis(3),
+                spare: Duration::from_millis(1),
+                queues: false,
+            }),
+            _ => None,
+        })
+    }
+
+    pub fn window(&self) -> Option<isize> {
+        match self.pane.window {
+            RawWindowHandle::Win32(window) => Some(window.hwnd.get()),
+            _ => None,
+        }
+    }
+
+    /// How pictures get to the screen.
+    fn mode(&self) -> Result<vk::PresentModeKHR, Error> {
+        // SAFETY: the surface belongs to this instance.
+        let modes = unsafe {
+            self.surfaces
+                .get_physical_device_surface_present_modes(self.vulkan.chip, self.surface)
+        };
+        // With this one, a newer picture replaces one that still waits for the screen. AMD's
+        // driver for Windows does not have that. The other one always exists, but lets them
+        // queue up, see `Lead`.
+        let newest = vk::PresentModeKHR::MAILBOX;
+        let has_it = modes.context("the window")?.contains(&newest);
+        Ok(if has_it {
+            newest
+        } else {
+            vk::PresentModeKHR::FIFO
+        })
     }
 
     pub fn decoded(&self) -> Option<Instant> {
@@ -404,32 +448,17 @@ impl Screen {
             if size.width == 0 || size.height == 0 {
                 return Ok(());
             }
-            let modes = self
-                .surfaces
-                .get_physical_device_surface_present_modes(self.vulkan.chip, self.surface)
-                .context("the window")?;
-            // With this one, a newer picture replaces one that still waits for the
-            // screen. The last one, which always exists, would let them queue up.
-            let newest = vk::PresentModeKHR::MAILBOX;
-            // AMD's driver for Windows does not have that. This one does not wait either,
-            // but in full screen a picture would change halfway down, unless the driver
-            // leaves showing it to the desktop, which only takes whole pictures.
-            let at_once = vk::PresentModeKHR::IMMEDIATE;
-            let mode = if modes.contains(&newest) {
-                newest
-            } else if self.vulkan.through_desktop && modes.contains(&at_once) {
-                at_once
-            } else {
-                vk::PresentModeKHR::FIFO
+            let mode = self.mode()?;
+            let least = about.min_image_count;
+            let mut images = match mode {
+                // With one more, a picture that waits for the screen would not hold us up,
+                // and we would not notice that they queue.
+                vk::PresentModeKHR::FIFO if cfg!(windows) => least.max(2),
+                // With fewer, NVIDIA's driver for Windows lets us wait for the screen now and
+                // then, once the window has changed its size.
+                _ if cfg!(windows) => (least + 1).max(5),
+                _ => (least + 1).max(3),
             };
-            // With fewer than 5, NVIDIA's driver for Windows lets us wait for the screen now
-            // and then, once the window has changed its size.
-            let least = if cfg!(windows) && mode == newest {
-                5
-            } else {
-                3
-            };
-            let mut images = (about.min_image_count + 1).max(least);
             if about.max_image_count > 0 {
                 images = images.min(about.max_image_count);
             }
@@ -456,7 +485,8 @@ impl Screen {
                 .old_swapchain(old);
             let mut through_desktop = vk::SurfaceFullScreenExclusiveInfoEXT::default()
                 .full_screen_exclusive(vk::FullScreenExclusiveEXT::DISALLOWED);
-            if mode == at_once {
+            // AMD's driver would switch the screen to our window alone otherwise.
+            if mode == vk::PresentModeKHR::FIFO && self.vulkan.through_desktop {
                 swapchain = swapchain.push_next(&mut through_desktop);
             }
             let made = self.swapchains.create_swapchain(&swapchain, None);

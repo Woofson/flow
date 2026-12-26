@@ -134,29 +134,31 @@ its pictures to Vulkan.
 - With that setting, the first picture after a refresh is the one that is seen at the next. A
   newer one cannot replace it, also with 8 images for the window. So if pictures come faster
   than the screen shows them, the client holds the newest one until just before the refresh
-  (`DwmGetCompositionTimingInfo`) and draws only that. From the host's screen to visible, at
-  120 pictures per second on the RTX 3050 with a 60 Hz screen, runs of 6 s, median: 15 to 23
-  ms without and 7 to 12 ms with it, depending on how the two screens line up. It begins 3 ms
-  before the refresh, or earlier if decoding and drawing take longer: with 2 ms, up to 9% of
-  the refreshes were missed. Only with one screen, because Windows does not say which one it
-  means. The time from the host to drawn contains the wait, so it looks longer than before.
+  and draws only that. `WaitForVBlank` tells when the screen with the window is refreshed.
+  From the host's screen to visible, at 120 pictures per second on the RTX 3050 with a 60 Hz
+  screen, runs of 6 s, median: 15 to 23 ms without and 7 to 13 ms with it, depending on how
+  the two screens line up. It begins 3 ms before the refresh, or earlier if decoding and
+  drawing take longer: with 2 ms, up to 9% of the refreshes were missed. The time from the
+  host to drawn contains the wait, so it looks longer than before.
 - With that setting and 3 images for the window, the client sometimes had to wait for the
   screen after a switch between window and full screen (drawing 12 ms at p95). With 5 it
   hardly does (0.3 to 0.5 ms), so `MAILBOX` on Windows uses 5.
-- AMD's driver for Windows has no `MAILBOX` mode. Waiting for the screen with `FIFO` limits
-  the client to the screen's refresh rate and lets pictures queue up, so the client uses
-  `IMMEDIATE` there. On its own, that tears visibly in full screen, so the client also tells
-  the driver to show its pictures through the desktop (`VK_EXT_full_screen_exclusive`,
-  "disallowed"). Judged by eye on 2026-12-26 on the RX 7800 XT with a 60 Hz screen: tearing
-  without it, none seen with it, both at 120 pictures per second. The desktop may add up to
-  about one refresh of delay, which our numbers do not contain. A driver without this
-  extension gets `FIFO`.
-- `FIFO_LATEST_READY`, which AMD's driver offers, did not help: even with its feature on, it
-  held the client to 60 pictures per second, with 19 to 24 ms from the host to drawn
-  instead of 7.
-
-- On AMD, pictures are visible later, because the desktop shows them (RX 7800 XT, 60 Hz,
-  from drawing to visible, median): 22 to 26 ms in full screen at 120 pictures per second, 34
-  at 60, and 29 in a window at 60. The desktop takes the newest one there.
+- AMD's driver for Windows has no `MAILBOX` mode. Until 2026-12-26 the client used
+  `IMMEDIATE` and told the driver to show its pictures through the desktop
+  (`VK_EXT_full_screen_exclusive`, "disallowed"). That is not enough: in 4 of 6 runs in full
+  screen, Windows itself sent them straight to the screen, where they can tear.
+- So it uses `FIFO` there, which never tears, and hands over exactly one picture per refresh,
+  so that nothing queues up. It begins 5.5 ms before the refresh, because with 3 ms pictures
+  came one refresh later. The window has 2 images: a queue then holds us up, and the client
+  leaves out a refresh. After the start and after a new size it leaves a gap of 4 refreshes
+  once, because the desktop has a queue of its own that we cannot see.
+- From drawing to visible on the RX 7800 XT with two 60 Hz screens (median): 5 to 9 ms if
+  Windows sends the pictures straight to the screen, and 22 to 25 ms if the desktop shows
+  them. Before: 22 to 34 ms, or about 4 ms where they could tear. In a window it was always
+  the desktop. Now and then a start still ends up with 40 ms there.
+- In full screen, up to every second start of the client stays with the desktop. We do not know
+  why. It is not a second screen, the focus, the length of the run or the name of the program.
+  Started one after the other from a batch file, 5 of 12 were slow, and from a PowerShell
+  script none of 14.
 
 Not tested: Intel, older cards, 10-bit video, screens faster than 60 Hz.
