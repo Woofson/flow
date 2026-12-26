@@ -75,6 +75,9 @@ pub enum Error {
     Version(Version),
     /// The other side sent something that is not allowed.
     Protocol(&'static str),
+    /// The other side does not know this connection any more. It gave up during a long
+    /// silence, or it was started again.
+    Forgotten,
     /// The connection broke or was closed.
     Lost(ConnectionError),
 }
@@ -101,6 +104,12 @@ impl fmt::Display for Error {
                 )
             }
             Self::Protocol(what) => write!(f, "unexpected data: {what}"),
+            Self::Forgotten => {
+                write!(
+                    f,
+                    "there was silence for too long, or the other computer started again"
+                )
+            }
             Self::Lost(error) => write!(f, "the connection ended: {error}"),
         }
     }
@@ -113,6 +122,7 @@ impl From<ConnectionError> for Error {
         let denied = TransportErrorCode::crypto(AlertDescription::AccessDenied.into());
         match error {
             ConnectionError::TimedOut => Self::TimedOut,
+            ConnectionError::Reset => Self::Forgotten,
             ConnectionError::ConnectionClosed(close) if close.error_code == denied => {
                 Self::NotApproved
             }

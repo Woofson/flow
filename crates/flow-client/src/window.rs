@@ -303,6 +303,8 @@ fn reason(error: connection::Error) -> String {
     let text = match error {
         // The host has written this for the user.
         connection::Error::Refused(text) => text,
+        // The title says already that the connection ended.
+        connection::Error::Lost(error) => error.to_string(),
         error => error.to_string(),
     };
     let mut letters = text.chars();
@@ -523,6 +525,7 @@ mod tests {
         assert_eq!(refused("the host stopped"), "The host stopped");
         assert_eq!(refused(""), "");
         assert!(reason(connection::Error::TimedOut).starts_with("The other computer"));
+        assert!(reason(connection::Error::Forgotten).starts_with("There was silence"));
     }
 
     #[test]

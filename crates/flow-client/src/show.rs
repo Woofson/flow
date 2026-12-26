@@ -316,9 +316,10 @@ impl Stage<'_> {
         self.busy_until = end;
         self.last = Some(picture);
         if !shown {
+            // Not counted as skipped: usually the window is minimised, and nobody misses
+            // a picture.
             self.report.hidden += 1;
             load.held_up();
-            meter.skipped();
             return Ok(());
         }
         self.due = false;
