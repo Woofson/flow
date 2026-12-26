@@ -403,11 +403,12 @@ impl Screen {
             // screen. The last one, which always exists, would let them queue up.
             let newest = vk::PresentModeKHR::MAILBOX;
             // AMD's driver for Windows does not have that. This one does not wait either,
-            // but in full screen a picture may change halfway down.
+            // but in full screen a picture would change halfway down, unless the driver
+            // leaves showing it to the desktop, which only takes whole pictures.
             let at_once = vk::PresentModeKHR::IMMEDIATE;
             let mode = if modes.contains(&newest) {
                 newest
-            } else if cfg!(windows) && modes.contains(&at_once) {
+            } else if self.vulkan.through_desktop && modes.contains(&at_once) {
                 at_once
             } else {
                 vk::PresentModeKHR::FIFO
@@ -423,7 +424,7 @@ impl Screen {
                 vk::CompositeAlphaFlagsKHR::INHERIT
             };
             let old = self.swapchain;
-            let swapchain = vk::SwapchainCreateInfoKHR::default()
+            let mut swapchain = vk::SwapchainCreateInfoKHR::default()
                 .surface(self.surface)
                 .min_image_count(images)
                 .image_format(self.format.format)
@@ -437,6 +438,11 @@ impl Screen {
                 .present_mode(mode)
                 .clipped(true)
                 .old_swapchain(old);
+            let mut through_desktop = vk::SurfaceFullScreenExclusiveInfoEXT::default()
+                .full_screen_exclusive(vk::FullScreenExclusiveEXT::DISALLOWED);
+            if mode == at_once {
+                swapchain = swapchain.push_next(&mut through_desktop);
+            }
             let made = self.swapchains.create_swapchain(&swapchain, None);
             for target in self.targets.drain(..) {
                 target.destroy(device);

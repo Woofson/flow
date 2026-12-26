@@ -128,7 +128,14 @@ its pictures to Vulkan.
 - The client tells NVIDIA's driver to keep the card awake, like the host.
 - AMD's driver for Windows has no `MAILBOX` mode. Waiting for the screen with `FIFO` limits
   the client to the screen's refresh rate and lets pictures queue up, so the client uses
-  `IMMEDIATE` there. In full screen, a picture may then change halfway down. Nobody has
-  judged that by eye yet.
+  `IMMEDIATE` there. On its own, that tears visibly in full screen, so the client also tells
+  the driver to show its pictures through the desktop (`VK_EXT_full_screen_exclusive`,
+  "disallowed"). Judged by eye on 2026-12-26 on the RX 7800 XT with a 60 Hz screen: tearing
+  without it, none seen with it, both at 120 pictures per second. The desktop may add up to
+  about one refresh of delay, which our numbers do not contain. A driver without this
+  extension gets `FIFO`.
+- `FIFO_LATEST_READY`, which AMD's driver offers, did not help: even with its feature on, it
+  held the client to 60 pictures per second, with 19 to 24 ms from the host to drawn
+  instead of 7.
 
 Not tested: Intel, older cards, 10-bit video.

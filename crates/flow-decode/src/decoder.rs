@@ -8,7 +8,10 @@ use std::{
     thread,
 };
 
-use ash::vk::{self, Handle};
+use ash::{
+    ext, khr,
+    vk::{self, Handle},
+};
 use ffmpeg_sys_next as ff;
 
 use crate::{
@@ -99,6 +102,8 @@ pub struct Vulkan {
     pub chip: vk::PhysicalDevice,
     pub family: u32,
     pub queue: vk::Queue,
+    /// The driver can be told to show pictures through the desktop in full screen too.
+    pub through_desktop: bool,
     method: Method,
     /// Only for VAAPI: the same chip, seen through that.
     vaapi: Option<Buffer>,
@@ -126,13 +131,21 @@ impl Vulkan {
         let extensions = ash_window::enumerate_required_extensions(pane.display);
         let extensions = extensions.map_err(|e| Error::Vulkan("window system", e))?;
         // SAFETY: these are names that ash keeps forever.
-        let names = extensions
+        let mut names = extensions
             .iter()
             .map(|name| unsafe { CStr::from_ptr(*name) }.to_string_lossy())
             .collect::<Vec<_>>();
+        let mut device_names = vec![khr::swapchain::NAME.to_string_lossy()];
+        // `Screen` needs these where a driver has no `MAILBOX` mode. FFmpeg leaves out what
+        // the driver does not have.
+        let exclusive = ext::full_screen_exclusive::NAME;
+        if cfg!(windows) {
+            names.push(khr::get_surface_capabilities2::NAME.to_string_lossy());
+            device_names.push(exclusive.to_string_lossy());
+        }
         let options = Options::new(&[
             ("instance_extensions", &names.join("+")),
-            ("device_extensions", "VK_KHR_swapchain"),
+            ("device_extensions", &device_names.join("+")),
         ])?;
 
         let kind = ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN;
@@ -171,6 +184,14 @@ impl Vulkan {
             &*(*device).hwctx.cast::<ff::AVVulkanDeviceContext>()
         };
 
+        let count = context.nb_enabled_dev_extensions as usize;
+        let through_desktop = (0..count).any(|index| {
+            // SAFETY: FFmpeg keeps this many names, which end with a zero, as long as
+            // `buffer` lives.
+            let name = unsafe { CStr::from_ptr(*context.enabled_dev_extensions.add(index)) };
+            name == exclusive
+        });
+
         // SAFETY: the Vulkan library stays loaded as long as `entry` lives, which
         // `Vulkan` and `Screen` keep.
         let entry = unsafe { ash::Entry::load() };
@@ -205,6 +226,7 @@ impl Vulkan {
             device,
             family,
             queue,
+            through_desktop,
             method,
             vaapi,
             buffer,
@@ -220,6 +242,7 @@ impl Vulkan {
             chip: self.chip,
             family: self.family,
             queue: self.queue,
+            through_desktop: self.through_desktop,
             method: self.method,
             vaapi: None,
             buffer: self.buffer.another()?,
