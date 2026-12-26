@@ -66,6 +66,12 @@ impl Player {
         self.screen.chip()
     }
 
+    /// The first picture since a refresh of the screen is the one that will be seen. A newer
+    /// one cannot replace it any more.
+    pub fn first_one_stays(&self) -> bool {
+        self.screen.first_one_stays()
+    }
+
     /// Takes one whole frame. Frames have to come in order, without gaps, and start
     /// with a keyframe.
     ///

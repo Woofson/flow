@@ -6,7 +6,7 @@ use ash::{khr, util::read_spv, vk};
 
 use crate::{
     colour::{fit, rows},
-    decoder::{Picture, Vulkan},
+    decoder::{NVIDIA, Picture, Vulkan},
     error::{Context, Error},
     look::{self, LAYERS, Place, Scene},
     player::Pane,
@@ -64,6 +64,8 @@ pub struct Screen {
     wanted: (u32, u32),
     stale: bool,
     chip: String,
+    /// See `Player::first_one_stays`.
+    first_one_stays: bool,
     // Used last, in this order, when everything above is gone.
     vulkan: Vulkan,
     pane: Pane,
@@ -124,6 +126,9 @@ impl Screen {
             wanted: (0, 0),
             stale: true,
             chip: chip.map_or_else(|_| "unknown".into(), |name| name.into_owned()),
+            // Measured with an RTX 3050. AMD goes through the desktop, which takes the
+            // newest one.
+            first_one_stays: cfg!(windows) && about.vendor_id == NVIDIA,
             vulkan,
             pane,
         };
@@ -137,6 +142,10 @@ impl Screen {
 
     pub fn chip(&self) -> &str {
         &self.chip
+    }
+
+    pub fn first_one_stays(&self) -> bool {
+        self.first_one_stays
     }
 
     pub fn decoded(&self) -> Option<Instant> {

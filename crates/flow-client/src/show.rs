@@ -17,10 +17,11 @@ use tokio::sync::oneshot;
 
 use crate::{
     board::Board,
+    hold::Hold,
     load::{Load, Step},
     meter::{Meter, Shown},
     say,
-    system::now,
+    system::{now, refreshes},
 };
 
 /// How often to look for a new size of the window or new messages while no video comes.
@@ -112,6 +113,8 @@ struct Report {
     frames: u64,
     shown: u64,
     replaced: u64,
+    /// Never drawn, because the screen shows fewer pictures than there are.
+    surplus: u64,
     hidden: u64,
     errors: u64,
     network: Times,
@@ -303,6 +306,14 @@ impl Stage<'_> {
         self.shared.meter.skipped();
     }
 
+    /// Counts the time since `begin` as busy, up to now.
+    fn has_decoded(&mut self, begin: Duration) {
+        let end = now();
+        let begin = begin.max(self.busy_until);
+        self.shared.load.worked(begin, end, end);
+        self.busy_until = end;
+    }
+
     fn draw(&mut self, picture: Picture, times: &Way) -> Result<(), Box<dyn Error>> {
         let Shared {
             pace, meter, load, ..
@@ -346,6 +357,43 @@ impl Stage<'_> {
     }
 }
 
+/// A picture that waits for the refresh of the screen, or for a newer one.
+struct Held {
+    picture: Picture,
+    times: Way,
+    until: Duration,
+    /// How long it took to decode.
+    decoding: Duration,
+}
+
+/// A wait ends up to this much later than asked for.
+const INEXACT: Duration = Duration::from_millis(2);
+
+/// The next frame, if one comes before `until`.
+fn next_before(
+    until: Duration,
+    frames: &Receiver<Arrived>,
+) -> Result<Option<Arrived>, Disconnected> {
+    loop {
+        let left = until.saturating_sub(now());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        let wait = left.saturating_sub(INEXACT);
+        if wait.is_zero() {
+            thread::yield_now();
+        }
+        match frames.recv_timeout(wait) {
+            Ok(frame) => return Ok(Some(frame)),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Err(Disconnected),
+        }
+    }
+}
+
+/// No more frames can come.
+struct Disconnected;
+
 /// Decodes and draws one after the other, until no more frames can come. `first` was
 /// taken from `frames` before.
 fn in_turn(
@@ -365,11 +413,29 @@ fn in_turn(
     let mut method = stage.player.method();
     // After an error, only a keyframe can be decoded.
     let mut broken = false;
+    let clock = stage.player.first_one_stays().then(refreshes).flatten();
+    let mut hold = Hold::default();
+    let mut held: Option<Held> = None;
     loop {
         keep_up(load, wishes, board);
-        let first = match first.take() {
-            Some(frame) => Some(frame),
-            None => match frames.recv_timeout(stage.patience()) {
+        let first = match (first.take(), &held) {
+            (Some(frame), _) => Some(frame),
+            (None, Some(waiting)) => match next_before(waiting.until, frames) {
+                Ok(Some(frame)) => Some(frame),
+                Ok(None) => {
+                    if let Some(mut waiting) = held.take() {
+                        stage.look_for_changes()?;
+                        // The wait was not work.
+                        let begin = now();
+                        waiting.times.begin = begin;
+                        stage.draw(waiting.picture, &waiting.times)?;
+                        hold.worked(waiting.decoding + now().saturating_sub(begin));
+                    }
+                    continue;
+                }
+                Err(Disconnected) => return Ok(()),
+            },
+            (None, None) => match frames.recv_timeout(stage.patience()) {
                 Ok(frame) => Some(frame),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -382,7 +448,9 @@ fn in_turn(
         };
         // Every frame has to be decoded, but only the newest one is worth showing.
         let begin = now();
-        let mut newest = None;
+        let until = held.as_ref().map(|held| held.until);
+        let mut newest = held.take().map(|held| (held.picture, held.times));
+        let mut surplus = newest.is_some();
         for frame in waiting_now(first, frames, pace) {
             pace.taken();
             stage.report.came(&frame);
@@ -409,7 +477,11 @@ fn in_turn(
                         network: frame.delay,
                     };
                     if newest.replace((picture, times)).is_some() {
-                        stage.replaced();
+                        if std::mem::take(&mut surplus) {
+                            stage.report.surplus += 1;
+                        } else {
+                            stage.replaced();
+                        }
                     }
                 }
                 Err(e) => {
@@ -425,7 +497,22 @@ fn in_turn(
             }
         }
         if let Some((picture, times)) = newest {
+            let until = until.or_else(|| {
+                let now = now();
+                hold.until(now, load.rate(), clock.as_ref()?(now)?)
+            });
+            if let Some(until) = until {
+                stage.has_decoded(begin);
+                held = Some(Held {
+                    picture,
+                    times,
+                    until,
+                    decoding: now().saturating_sub(begin),
+                });
+                continue;
+            }
             stage.draw(picture, &times)?;
+            hold.worked(now().saturating_sub(begin));
         }
     }
 }
@@ -615,9 +702,9 @@ impl Report {
 
     fn print(&self) {
         say(&format!(
-            "{} frames arrived, {} shown, {} replaced by a newer one, {} not taken by the \
-             desktop, {} decoding errors",
-            self.frames, self.shown, self.replaced, self.hidden, self.errors
+            "{} frames arrived, {} shown, {} replaced by a newer one, {} more than the screen \
+             can show, {} not taken by the desktop, {} decoding errors",
+            self.frames, self.shown, self.replaced, self.surplus, self.hidden, self.errors
         ));
         for (name, times) in [
             ("shown on the host to arrived", &self.network),

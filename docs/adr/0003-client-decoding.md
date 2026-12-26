@@ -130,9 +130,16 @@ its pictures to Vulkan.
   method"). Otherwise, Windows copies each of them into its desktop first. From drawing to
   visible on the RTX 3050 with a 60 Hz screen, measured with PresentMon on 2026-12-26
   (median): 23 ms before and 12 to 16 ms after in full screen at 120 pictures per second, 30
-  and 13 to 15 ms in a window at 60. The target of 8 ms needs a faster screen. At 120 per
-  second, the older one of two waiting pictures is often shown; up to 8 images for the
-  window did not change that.
+  and 13 to 15 ms in a window at 60. The target of 8 ms needs a faster screen.
+- With that setting, the first picture after a refresh is the one that is seen at the next. A
+  newer one cannot replace it, also with 8 images for the window. So if pictures come faster
+  than the screen shows them, the client holds the newest one until just before the refresh
+  (`DwmGetCompositionTimingInfo`) and draws only that. From the host's screen to visible, at
+  120 pictures per second on the RTX 3050 with a 60 Hz screen, runs of 6 s, median: 15 to 23
+  ms without and 7 to 12 ms with it, depending on how the two screens line up. It begins 3 ms
+  before the refresh, or earlier if decoding and drawing take longer: with 2 ms, up to 9% of
+  the refreshes were missed. Only with one screen, because Windows does not say which one it
+  means. The time from the host to drawn contains the wait, so it looks longer than before.
 - With that setting and 3 images for the window, the client sometimes had to wait for the
   screen after a switch between window and full screen (drawing 12 ms at p95). With 5 it
   hardly does (0.3 to 0.5 ms), so `MAILBOX` on Windows uses 5.
@@ -148,4 +155,8 @@ its pictures to Vulkan.
   held the client to 60 pictures per second, with 19 to 24 ms from the host to drawn
   instead of 7.
 
-Not tested: Intel, older cards, 10-bit video.
+- On AMD, pictures are visible later, because the desktop shows them (RX 7800 XT, 60 Hz,
+  from drawing to visible, median): 22 to 26 ms in full screen at 120 pictures per second, 34
+  at 60, and 29 in a window at 60. The desktop takes the newest one there.
+
+Not tested: Intel, older cards, 10-bit video, screens faster than 60 Hz.

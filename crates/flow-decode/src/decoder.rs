@@ -20,7 +20,7 @@ use crate::{
     player::Pane,
 };
 
-const NVIDIA: u32 = 0x10de;
+pub const NVIDIA: u32 = 0x10de;
 const ONLY: &str = "only 8-bit 4:2:0 video can be shown so far";
 
 /// The processor gets slower again with too many threads.

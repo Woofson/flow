@@ -116,6 +116,12 @@ impl Load {
         self.state().room_ends = if overlaps { ROOM_OVERLAPPING } else { ROOM };
     }
 
+    /// How many pictures the host sends per second at most.
+    pub fn rate(&self) -> u16 {
+        let state = self.state();
+        state.refresh_hz / state.every
+    }
+
     pub fn arrived(&self) {
         self.state().arrived += 1;
     }
