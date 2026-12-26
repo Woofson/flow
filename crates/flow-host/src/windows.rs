@@ -8,7 +8,7 @@ use flow_core::{
     encode::EncoderConfig,
     live::{End, Live, Report, stream},
 };
-use flow_encode::nvidia::{NvencEncoder, keep_awake};
+use flow_encode::nvidia::{NvencEncoder, Wish, ask_driver};
 use flow_platform_windows::{
     capture::ScreenCapture,
     gpu::Gpu,
@@ -62,7 +62,7 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
 
 /// Without this, it still works, but every frame may take longer to encode.
 fn avoid_power_saving() {
-    match keep_awake() {
+    match ask_driver(&[Wish::FullSpeed]) {
         Ok(true) => say("told the NVIDIA driver not to save power during a stream"),
         Ok(false) => {}
         Err(e) => say(&format!("the graphics card may save power: {e}")),

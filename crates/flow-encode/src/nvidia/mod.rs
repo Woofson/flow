@@ -13,16 +13,16 @@ mod ffi;
 mod gl;
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(windows)]
-mod power;
 mod session;
+#[cfg(windows)]
+mod settings;
 #[cfg(windows)]
 mod windows;
 
 #[cfg(target_os = "linux")]
 pub use linux::NvencEncoder;
 #[cfg(windows)]
-pub use power::keep_awake;
+pub use settings::{Wish, ask_driver};
 #[cfg(windows)]
 pub use windows::NvencEncoder;
 

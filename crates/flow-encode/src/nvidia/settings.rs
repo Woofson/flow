@@ -1,8 +1,5 @@
-//! Asks the driver on Windows to keep the card awake while this program uses it.
-//!
-//! With little to do, the card saves power, and then each frame takes more than twice as
-//! long to encode. This is the setting "Power management mode" of NVIDIA's control panel,
-//! only for this program. It has no effect while the program does not use the card.
+//! Asks the driver on Windows for settings that suit this program. They are the ones in
+//! NVIDIA's control panel, only for this program.
 //!
 //! Numbers and layouts are from `nvapi.h`, `nvapi_interface.h` and
 //! `NvApiDriverSettings.h` in <https://github.com/NVIDIA/nvapi>. The driver checks the
@@ -22,9 +19,6 @@ use libloading::{
 use super::Error;
 
 const PROFILE_NAME: &str = "Remote Flow";
-/// `PREFERRED_PSTATE_ID` and `PREFERRED_PSTATE_PREFER_MAX`.
-const POWER_MODE: u32 = 0x1057_eb71;
-const FULL_SPEED: u32 = 1;
 /// `NVDRS_CURRENT_PROFILE_LOCATION`: not inherited from the settings for all programs.
 const IN_THIS_PROFILE: u32 = 0;
 /// `NVAPI_EXECUTABLE_NOT_FOUND`, `NVAPI_PROFILE_NOT_FOUND`, `NVAPI_SETTING_NOT_FOUND`.
@@ -164,12 +158,34 @@ macro_rules! call {
     }};
 }
 
-/// Makes the card work at full speed whenever this program uses it. Has to be called
-/// before that. The driver remembers it, by the name of the program's file.
+/// A setting that this program can ask for.
+#[derive(Clone, Copy, Debug)]
+pub enum Wish {
+    /// With little to do, the card saves power, and then each frame takes more than twice
+    /// as long. This keeps it awake while the program uses it.
+    FullSpeed,
+    /// Hands pictures from Vulkan to Windows through DXGI. Otherwise, Windows copies each
+    /// of them into its desktop first, and they are visible later.
+    ThroughDxgi,
+}
+
+impl Wish {
+    fn id_and_value(self) -> (u32, u32) {
+        match self {
+            // `PREFERRED_PSTATE_ID` and `PREFERRED_PSTATE_PREFER_MAX`.
+            Self::FullSpeed => (0x1057_eb71, 1),
+            // `OGL_CPL_PREFER_DXPRESENT_ID` and `OGL_CPL_PREFER_DXPRESENT_PREFER_ENABLED`.
+            Self::ThroughDxgi => (0x20d6_90f8, 1),
+        }
+    }
+}
+
+/// Asks the driver for these settings. Has to be called before this program uses the card.
+/// The driver remembers them, by the name of the program's file.
 ///
-/// Leaves it alone if the user has chosen something for this program. Returns whether
-/// anything was changed.
-pub fn keep_awake() -> Result<bool, Error> {
+/// Leaves alone what the user has chosen for this program. Returns whether anything was
+/// changed. If the driver refuses one setting, the others are still made.
+pub fn ask_driver(wishes: &[Wish]) -> Result<bool, Error> {
     let program = std::env::current_exe().ok();
     let name = program
         .as_deref()
@@ -182,23 +198,22 @@ pub fn keep_awake() -> Result<bool, Error> {
         Some(profile) => profile,
         None => driver.make_profile(program)?,
     };
-    // Our profile may have the setting already, for another program. This one still has to
+    // Our profile may have the settings already, for another program. This one still has to
     // be saved then.
-    if known.is_some() && driver.has_power_mode(profile)? {
-        return Ok(false);
+    let mut changed = known.is_none();
+    let mut result = Ok(());
+    for wish in wishes {
+        match driver.grant(profile, *wish) {
+            Ok(new) => changed |= new,
+            Err(e) => result = result.and(Err(e)),
+        }
     }
-    let mut setting = Setting::new(POWER_MODE, FULL_SPEED);
-    // SAFETY: `NvAPI_DRS_SetSetting` and `NvAPI_DRS_SaveSettings`. The session is open, the
-    // profile belongs to it, and the struct has the layout that its version says.
-    unsafe {
-        let set = call!(driver, 0x577d_d202(
-            driver.session => Handle, profile => Handle, &raw mut setting => *mut Setting,
-        ));
-        driver.check("change the power mode", set)?;
-        let saved = call!(driver, 0xfcbc_7e14(driver.session => Handle));
-        driver.check("save the power mode", saved)?;
+    if changed {
+        // SAFETY: `NvAPI_DRS_SaveSettings`. The session is open.
+        let saved = unsafe { call!(driver, 0xfcbc_7e14(driver.session => Handle)) };
+        driver.check("save its settings", saved)?;
     }
-    Ok(true)
+    result.map(|()| changed)
 }
 
 impl Driver {
@@ -280,21 +295,34 @@ impl Driver {
         Ok(profile)
     }
 
-    /// Whether this profile itself says something about power, whatever that is.
-    fn has_power_mode(&self, profile: Handle) -> Result<bool, Error> {
-        let mut setting = Setting::new(POWER_MODE, 0);
+    /// Returns false if this profile itself says something about it already, whatever
+    /// that is.
+    fn grant(&self, profile: Handle, wish: Wish) -> Result<bool, Error> {
+        let (id, value) = wish.id_and_value();
+        let mut setting = Setting::new(id, 0);
         // SAFETY: `NvAPI_DRS_GetSetting`. As above.
         let status = unsafe {
             call!(self, 0x73bf_8338(
-                self.session => Handle, profile => Handle, POWER_MODE => u32,
+                self.session => Handle, profile => Handle, id => u32,
                 &raw mut setting => *mut Setting,
             ))
         };
-        if status == NO_SETTING {
-            return Ok(false);
+        if status != NO_SETTING {
+            self.check("read a setting", status)?;
+            if setting.location == IN_THIS_PROFILE {
+                return Ok(false);
+            }
         }
-        self.check("read the power mode", status)?;
-        Ok(setting.location == IN_THIS_PROFILE)
+        let mut setting = Setting::new(id, value);
+        // SAFETY: `NvAPI_DRS_SetSetting`. The session is open, the profile belongs to it, and
+        // the struct has the layout that its version says.
+        let status = unsafe {
+            call!(self, 0x577d_d202(
+                self.session => Handle, profile => Handle, &raw mut setting => *mut Setting,
+            ))
+        };
+        self.check("change a setting", status)?;
+        Ok(true)
     }
 
     fn check(&self, what: &'static str, status: Status) -> Result<(), Error> {

@@ -126,6 +126,16 @@ save about 0.1 ms on the NVIDIA card and nothing on the AMD card, and FFmpeg can
 its pictures to Vulkan.
 
 - The client tells NVIDIA's driver to keep the card awake, like the host.
+- It also tells it to hand pictures to Windows through DXGI ("Vulkan/OpenGL present
+  method"). Otherwise, Windows copies each of them into its desktop first. From drawing to
+  visible on the RTX 3050 with a 60 Hz screen, measured with PresentMon on 2026-12-26
+  (median): 23 ms before and 12 to 16 ms after in full screen at 120 pictures per second, 30
+  and 13 to 15 ms in a window at 60. The target of 8 ms needs a faster screen. At 120 per
+  second, the older one of two waiting pictures is often shown; up to 8 images for the
+  window did not change that.
+- With that setting and 3 images for the window, the client sometimes had to wait for the
+  screen after a switch between window and full screen (drawing 12 ms at p95). With 5 it
+  hardly does (0.3 to 0.5 ms), so `MAILBOX` on Windows uses 5.
 - AMD's driver for Windows has no `MAILBOX` mode. Waiting for the screen with `FIFO` limits
   the client to the screen's refresh rate and lets pictures queue up, so the client uses
   `IMMEDIATE` there. On its own, that tears visibly in full screen, so the client also tells

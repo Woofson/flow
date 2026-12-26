@@ -413,7 +413,14 @@ impl Screen {
             } else {
                 vk::PresentModeKHR::FIFO
             };
-            let mut images = (about.min_image_count + 1).max(3);
+            // With fewer than 5, NVIDIA's driver for Windows lets us wait for the screen now
+            // and then, once the window has changed its size.
+            let least = if cfg!(windows) && mode == newest {
+                5
+            } else {
+                3
+            };
+            let mut images = (about.min_image_count + 1).max(least);
             if about.max_image_count > 0 {
                 images = images.min(about.max_image_count);
             }
