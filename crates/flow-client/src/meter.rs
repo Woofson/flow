@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use flow_core::stats::{Recent, Summary};
+use flow_core::stats::{Recent, Summary, Times};
 use flow_decode::{Method, Row, Stats, Tone};
 use flow_proto::{
     assemble::Frame,
@@ -43,7 +43,23 @@ pub struct Shown {
     pub show: Duration,
 }
 
+/// What happened since the last line of the log.
+#[derive(Default)]
+struct Log {
+    arrived: u64,
+    shown: u64,
+    skipped: u64,
+    lost: u64,
+    repaired: u64,
+    /// From being shown on the host until it was drawn.
+    total: Times,
+    /// From arriving until it was drawn.
+    here: Times,
+}
+
 struct Numbers {
+    /// Only if somebody wants a log.
+    log: Option<Log>,
     about: Option<(Capability, Mode)>,
     /// The host sends one of this many pictures.
     every: u16,
@@ -91,6 +107,7 @@ impl Meter {
             host,
             size: AtomicU8::new(0),
             numbers: Mutex::new(Numbers {
+                log: None,
                 about: None,
                 every: 1,
                 method: None,
@@ -156,7 +173,13 @@ impl Meter {
         numbers.repaired += u64::from(frame.repaired);
         let number = frame.info.number;
         let missing = |last: u32| number.wrapping_sub(last).wrapping_sub(1);
-        numbers.lost += u64::from(numbers.last.map_or(0, missing));
+        let lost = u64::from(numbers.last.map_or(0, missing));
+        numbers.lost += lost;
+        if let Some(log) = &mut numbers.log {
+            log.arrived += 1;
+            log.lost += lost;
+            log.repaired += u64::from(frame.repaired);
+        }
         numbers.last = Some(number);
         if numbers.waiting.len() >= MOST {
             numbers.waiting.pop_front();
@@ -194,18 +217,52 @@ impl Meter {
     }
 
     pub fn skipped(&self) {
-        self.numbers().skipped += 1;
+        let mut numbers = self.numbers();
+        numbers.skipped += 1;
+        if let Some(log) = &mut numbers.log {
+            log.skipped += 1;
+        }
     }
 
     pub fn shown(&self, shown: Shown, now: Duration) {
         let mut numbers = self.numbers();
         numbers.decode.add(now, shown.decode);
         numbers.show.add(now, shown.show);
+        if let Some(log) = &mut numbers.log {
+            let here = shown.decode + shown.show;
+            log.shown += 1;
+            log.here.add(here);
+            if let Some(network) = shown.network {
+                log.total.add(network + here);
+            }
+        }
         if let Some(network) = shown.network {
             numbers.to_here.add(now, network);
             let total = network + shown.decode + shown.show;
             numbers.total.add(now, total);
         }
+    }
+
+    /// Starts to collect for `log`.
+    pub fn start_log(&self) {
+        self.numbers().log = Some(Log::default());
+    }
+
+    /// What happened since the last call, in one line. Nothing without `start_log`.
+    pub fn log(&self) -> Option<String> {
+        let log = self.numbers().log.as_mut().map(std::mem::take)?;
+        let times = |times: &Times| times.summary().map_or("-".into(), |s| s.to_string());
+        Some(format!(
+            "{} arrived, {} shown, {} skipped, {} lost, {} repaired; shown on the host to \
+             drawn: {}; arrived to drawn: {}",
+            log.arrived,
+            log.shown,
+            log.skipped,
+            log.lost,
+            log.repaired,
+            times(&log.total),
+            times(&log.here)
+        ))
     }
 
     /// What the overlay says now. `None` if it is off.
@@ -405,6 +462,37 @@ mod tests {
         // Only new packets count.
         meter.host_says(&host, micros(3_002_000));
         assert_eq!(full(micros(3_002_000)).2[2].1, "0.0 %");
+    }
+
+    #[test]
+    fn the_log_starts_again_after_each_line() {
+        let meter = Meter::new("host".into());
+        let arrive = |n, repaired| {
+            meter.arrived(&frame(n, repaired), Some(micros(3000)), micros(0));
+        };
+        arrive(1, false);
+        // Nobody has asked for a log yet.
+        assert_eq!(meter.log(), None);
+        meter.start_log();
+        arrive(2, false);
+        arrive(5, true);
+        meter.skipped();
+        let shown = Shown {
+            network: Some(micros(3000)),
+            decode: micros(2000),
+            show: micros(1000),
+        };
+        meter.shown(shown, micros(0));
+        let line = meter.log().unwrap();
+        assert!(
+            line.starts_with("2 arrived, 1 shown, 1 skipped, 2 lost, 1 repaired; "),
+            "{line}"
+        );
+        assert!(line.contains("host to drawn: median 6.000 ms"), "{line}");
+        assert!(line.contains("arrived to drawn: median 3.000 ms"), "{line}");
+        let line = meter.log().unwrap();
+        assert!(line.starts_with("0 arrived, 0 shown, 0 skipped, 0 lost, 0 repaired; "));
+        assert!(line.ends_with("arrived to drawn: -"), "{line}");
     }
 
     #[test]

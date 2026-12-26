@@ -94,6 +94,23 @@ pub fn connect(args: ConnectArgs) -> Result<(), Box<dyn Error>> {
         player: None,
         end: None,
     };
+    if let Some(seconds) = args.log {
+        let meter = app.meter.clone();
+        meter.start_log();
+        app.runtime.spawn(async move {
+            let mut turns = time::interval(Duration::from_secs(seconds));
+            // The first one comes at once.
+            turns.tick().await;
+            let start = Instant::now();
+            loop {
+                turns.tick().await;
+                let passed = start.elapsed().as_secs();
+                if let Some(line) = meter.log() {
+                    say(&format!("after {passed} s: {line}"));
+                }
+            }
+        });
+    }
     events.run_app(&mut app)?;
 
     // The host puts its screens back at once if we say goodbye.

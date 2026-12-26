@@ -71,6 +71,9 @@ struct ConnectArgs {
     /// Stop after this many seconds.
     #[arg(long)]
     seconds: Option<u64>,
+    /// Print every so many seconds what happened since the last time, for long tests.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+    log: Option<u64>,
     #[command(flatten)]
     keys: KeyArgs,
 }
