@@ -17,6 +17,7 @@ use flow_platform_windows::{
     virtual_screen::VirtualScreenBackend,
 };
 pub use flow_platform_windows::{private_files::*, system::host_name};
+use flow_proto::control::Capability;
 
 use crate::{
     Command as HostCommand, display,
@@ -26,6 +27,9 @@ use crate::{
     say,
     serve::serve,
 };
+
+/// Mouse and keyboard come later.
+pub const CAPABILITIES: &[Capability] = &[];
 
 pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
     let backend = VirtualScreenBackend::new(guard_command)?;

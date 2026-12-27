@@ -7,10 +7,10 @@ ordinary remote desktops struggle with: **games**, which need speed, and **CAD**
 which needs sharp lines and a working SpaceMouse. It is written from scratch in Rust,
 with its own protocol.
 
-> **Early development.** Today a Linux or Windows host can stream a virtual display, and
-> a first client for Linux shows it in a window. You can only watch: there is no mouse,
-> keyboard or sound yet. The client has been tried on the same computer and over a wired
-> network.
+> **Early development.** Today a Linux or Windows host can stream a virtual display to a
+> client on Linux or Windows. With a Linux host you can also use your mouse and keyboard,
+> and play games. With a Windows host you can only watch so far. There is no sound yet. It
+> has been tried on the same computer and over a wired network.
 
 ## What it is going to do
 
@@ -39,9 +39,10 @@ goes directly between your two computers.
 | Capture and encode on Linux | Done |
 | Capture and encode on Windows | Done |
 | Sending live video from the host | Done |
-| Client for Linux | Started |
-| Client for Windows | Next |
-| Mouse, keyboard, sound, SpaceMouse, web client | Planned |
+| Clients for Linux and Windows | Done |
+| Mouse and keyboard on a Linux host | Done |
+| Mouse and keyboard on a Windows host | Next |
+| Sound, gamepad, SpaceMouse, web client | Planned |
 | AMD and Intel graphics on the host | Planned |
 
 Capturing and encoding passed a 10-minute test with a moving test picture at 1920x1080,
@@ -87,6 +88,30 @@ The host makes a screen of the same size as yours, unless you add something like
 `--mode 1920x1080@60`. Start with `--fullscreen`, or press Ctrl+Alt+Shift+F to switch. The
 window says what it is waiting for when something takes long. Ctrl+Alt+Shift+S shows how the
 stream is doing: first small, then with all numbers, then not at all.
+
+### Mouse and keyboard
+
+With a Linux host, your mouse and keyboard control the host while the window has them,
+including shortcuts such as Alt+Tab and the Windows key. The computer in front of you keeps
+a few for itself, such as Ctrl+Alt+Del on Windows.
+
+- **Ctrl+Alt+Shift+Z** gives the mouse and keyboard back to your own computer. Click in the
+  window to use the host again.
+- **Ctrl+Alt+Shift+M** switches the game mouse on or off. Flow notices by itself when a game
+  holds the mouse to look around. Use this if it gets that wrong.
+
+If the connection is lost, the host lets go of every key and button after one second.
+
+Every client that you have approved can use the mouse and keyboard. Start the host with
+`--view-only` if they should only watch.
+
+The host needs Hyprland, and your user must be allowed to write to `/dev/uinput`. The keyboard
+layout is the one of the host. The pointer is always an ordinary arrow for now, because
+Hyprland 0.57 does not tell what it looks like. Games started through Xwayland, which are
+most Windows games, choose their size from the virtual display. If one still has an old size
+saved, choose the right one once in its settings.
+
+### Windows
 
 On Windows you also need
 [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver),

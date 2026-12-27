@@ -136,7 +136,12 @@ async fn client(host: &Running, identity: &Identity, lose_start: bool) -> Client
                             });
                         }
                     }
-                    Event::Trouble(_) | Event::Name(_) | Event::Numbers(_) | Event::Rate(_) => {}
+                    Event::Trouble(_)
+                    | Event::Name(_)
+                    | Event::Numbers(_)
+                    | Event::Rate(_)
+                    | Event::Pointer(_)
+                    | Event::Held(_) => {}
                     Event::Frame { frame, delay } => {
                         let mut seen = seen.lock().unwrap();
                         seen.video.extend(&frame.data);

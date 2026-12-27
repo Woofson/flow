@@ -7,6 +7,7 @@
 pub mod assemble;
 pub mod control;
 mod error;
+pub mod input;
 mod read;
 pub mod video;
 

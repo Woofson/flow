@@ -11,7 +11,10 @@ use std::{
     time::Duration,
 };
 
-use flow_proto::control::{Capability, MAX_TEXT, Message, VERSION, Version};
+use flow_proto::{
+    control::{Capability, MAX_TEXT, Message, VERSION, Version},
+    input::Input,
+};
 use quinn::{
     ConnectionError, Endpoint, EndpointConfig, SendDatagramError, TokioRuntime, TransportConfig,
     TransportErrorCode, VarInt,
@@ -467,6 +470,23 @@ impl Datagrams {
         Ok(self.0.read_datagram().await?)
     }
 
+    /// Opens the stream for keys and buttons. Only for clients, and only if the host has
+    /// said that it takes input.
+    pub(crate) async fn open_input(&self) -> Result<InputSender, Error> {
+        let stream = self.0.open_uni().await?;
+        // Keys must not wait behind anything else.
+        let _ = stream.set_priority(1);
+        Ok(InputSender(stream))
+    }
+
+    /// Waits until the client opens that stream.
+    pub(crate) async fn accept_input(&self) -> Result<InputReceiver, Error> {
+        Ok(InputReceiver {
+            stream: self.0.accept_uni().await?,
+            buffer: Vec::new(),
+        })
+    }
+
     /// The largest datagram that fits now. It can change while connected.
     pub fn max_len(&self) -> usize {
         self.0.max_datagram_size().unwrap_or(0)
@@ -508,6 +528,53 @@ impl Datagrams {
     }
 }
 
+/// Sends keys and buttons, which arrive in order and without gaps.
+pub(crate) struct InputSender(quinn::SendStream);
+
+impl InputSender {
+    pub async fn send(&mut self, input: &Input) -> Result<(), Error> {
+        let bytes = input.to_bytes().map_err(|_| Error::Protocol("own input"))?;
+        self.0.write_all(&bytes).await.map_err(|error| match error {
+            quinn::WriteError::ConnectionLost(error) => error.into(),
+            _ => Error::Protocol("the input stream was stopped"),
+        })
+    }
+}
+
+/// Receives keys and buttons.
+pub(crate) struct InputReceiver {
+    stream: quinn::RecvStream,
+    /// At most one message and one read more.
+    buffer: Vec<u8>,
+}
+
+impl InputReceiver {
+    /// The next one that this version knows. Nothing is lost if this is cancelled.
+    pub async fn next(&mut self) -> Result<Input, Error> {
+        loop {
+            match Input::parse(&self.buffer) {
+                Ok(Some((input, len))) => {
+                    self.buffer.drain(..len);
+                    if !matches!(input, Input::Unknown(_)) {
+                        return Ok(input);
+                    }
+                }
+                Ok(None) => {
+                    let mut data = [0; 1024];
+                    let count = self.stream.read(&mut data).await;
+                    let count = count.map_err(|error| match error {
+                        quinn::ReadError::ConnectionLost(error) => error.into(),
+                        _ => Error::Protocol("the input stream was reset"),
+                    })?;
+                    let count = count.ok_or(Error::Protocol("the input stream ended"))?;
+                    self.buffer.extend_from_slice(&data[..count]);
+                }
+                Err(_) => return Err(Error::Protocol("input message")),
+            }
+        }
+    }
+}
+
 fn transport() -> Arc<TransportConfig> {
     let mut config = TransportConfig::default();
     config.congestion_controller_factory(Arc::new(congestion::Config));
@@ -518,7 +585,8 @@ fn transport() -> Arc<TransportConfig> {
     config.packet_threshold(REORDERED);
     config.time_threshold(1.5);
     config.max_concurrent_bidi_streams(VarInt::from_u32(1));
-    config.max_concurrent_uni_streams(VarInt::from_u32(0));
+    // The client's keys and buttons. Clients ignore streams from a host.
+    config.max_concurrent_uni_streams(VarInt::from_u32(1));
     config.keep_alive_interval(Some(KEEP_ALIVE));
     config.max_idle_timeout(Some(SILENCE_LIMIT.try_into().expect("a few seconds fit")));
     Arc::new(config)

@@ -1,8 +1,12 @@
 //! What only Windows clients need.
 
+use std::sync::Arc;
+
+use flow_core::input::Hands;
 use flow_encode::nvidia::{Error, Wish, ask_driver};
-use flow_platform_windows::refresh::Refreshes;
 pub use flow_platform_windows::{private_files::*, system::now};
+use flow_platform_windows::{refresh::Refreshes, shortcuts};
+use winit::window::Window;
 
 use crate::{
     hold::{Clock, Refresh},
@@ -27,4 +31,28 @@ pub fn refreshes(window: isize) -> Option<Clock> {
         let (next, every) = refreshes.next(now)?;
         Some(Refresh { next, every })
     }))
+}
+
+/// Catches the shortcuts that Windows would keep for itself.
+pub struct Shortcuts(Option<shortcuts::Shortcuts>);
+
+impl Shortcuts {
+    pub fn new(_window: &Arc<Window>) -> Self {
+        Self(None)
+    }
+
+    /// With the hands, they go to the host from now on.
+    pub fn go_to(&mut self, hands: Option<&Arc<Hands>>) {
+        match hands {
+            None => self.0 = None,
+            Some(_) if self.0.is_some() => {}
+            Some(hands) => {
+                let hands = hands.clone();
+                let caught = shortcuts::Shortcuts::catch(move |key, down| hands.key(key, down));
+                self.0 = caught
+                    .inspect_err(|e| say(&format!("Windows keeps its shortcuts: {e}")))
+                    .ok();
+            }
+        }
+    }
 }

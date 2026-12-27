@@ -2,10 +2,18 @@
 #![cfg(target_os = "linux")]
 
 pub mod capture;
+pub mod controls;
+mod grip;
 pub mod guard;
 pub mod headless;
 pub mod hyprland;
+pub mod main_screen;
+pub mod pointer;
 pub mod private_files;
+/// Only for programs with a window.
+#[cfg(feature = "window")]
+#[allow(unsafe_code, reason = "windows are handed over as pointers")]
+pub mod shortcuts;
 pub mod test_picture;
 mod wayland;
 

@@ -9,9 +9,10 @@ use std::{env, time::Duration};
 use flow_proto::{
     assemble::{Assembler, MAX_PENDING},
     control::{
-        Capability, HostTimes, MAX_CAPABILITIES, MAX_TEXT, MAX_TIMES, Message, Mode, Numbers,
-        VERSION,
+        Capability, HostTimes, MAX_CAPABILITIES, MAX_POINTER, MAX_TEXT, MAX_TIMES, Message, Mode,
+        Numbers, Pointer, VERSION,
     },
+    input::{self, At, Button, Input, Motion},
     video::{FrameInfo, MAX_FRAME, MAX_PACKETS, MAX_PIECE, Packet, Packetizer, Profile},
 };
 
@@ -75,7 +76,18 @@ fn control_messages() {
             refresh_hz: random.next() as u16,
         };
         let number = random.next() as u32;
-        let mut data = match random.below(11) {
+        let mut data = match random.below(13) {
+            12 => Message::Held(number.is_multiple_of(2)).to_bytes().unwrap(),
+            11 => {
+                let (width, height) = (1 + random.below(127), 1 + random.below(127));
+                let pointer = Pointer {
+                    width: width as u16,
+                    height: height as u16,
+                    hot: (random.below(width) as u16, random.below(height) as u16),
+                    pixels: random.bytes(width * height * 4),
+                };
+                Message::Pointer(Some(pointer)).to_bytes().unwrap()
+            }
             10 => Message::Rate {
                 stream: 1,
                 every: number as u16,
@@ -148,7 +160,13 @@ fn control_messages() {
                     assert!(text.len() <= MAX_TEXT);
                 }
                 Message::Numbers(numbers) => assert!(numbers.frames.len() <= MAX_TIMES),
-                Message::Ping { .. }
+                Message::Pointer(Some(pointer)) => {
+                    assert!(pointer.width.max(pointer.height) <= MAX_POINTER);
+                    assert!(pointer.hot.0 < pointer.width && pointer.hot.1 < pointer.height);
+                }
+                Message::Pointer(None)
+                | Message::Held(_)
+                | Message::Ping { .. }
                 | Message::Pong { .. }
                 | Message::Start { .. }
                 | Message::Started { .. }
@@ -161,6 +179,71 @@ fn control_messages() {
             assert_eq!(Message::parse(&written), Ok(Some((message, written.len()))));
         }
     }
+}
+
+#[test]
+fn input_messages() {
+    let (mut random, rounds) = start();
+    let (mut parsed, mut moved) = (0_u64, 0_u64);
+    for _ in 0..rounds {
+        let number = random.next() as u32;
+        let (x, y) = (random.next() as i32, random.next() as i32);
+        let at = match random.below(2) {
+            0 => At::Place {
+                x: x as u16,
+                y: y as u16,
+            },
+            _ => At::Moved { x, y },
+        };
+        let motion = Motion { number, at };
+        let down = random.below(2) == 0;
+        let mut data = match random.below(5) {
+            0 => Input::Key {
+                code: number as u16,
+                down,
+            }
+            .to_bytes()
+            .unwrap(),
+            1 => Input::Button {
+                button: Button::Forward,
+                down,
+                motion,
+            }
+            .to_bytes()
+            .unwrap(),
+            2 => Input::Wheel {
+                x: x as i16,
+                y: y as i16,
+                motion,
+            }
+            .to_bytes()
+            .unwrap(),
+            3 => Input::ReleaseAll.to_bytes().unwrap(),
+            _ => {
+                let len = random.below(64);
+                random.bytes(len)
+            }
+        };
+        random.damage(&mut data, usize::MAX);
+        if let Ok(Some((input, len))) = Input::parse(&data) {
+            assert!(len <= data.len() && len <= 6 + input::MAX_BODY);
+            if !matches!(input, Input::Unknown(_)) {
+                parsed += 1;
+                let written = input.to_bytes().unwrap();
+                assert_eq!(Input::parse(&written), Ok(Some((input, written.len()))));
+            }
+        }
+        let mut datagram = motion.to_datagram();
+        random.damage(&mut datagram, usize::MAX);
+        if let Ok(motion) = Motion::from_datagram(&datagram) {
+            moved += 1;
+            assert_eq!(Motion::from_datagram(&motion.to_datagram()), Ok(motion));
+        }
+    }
+    assert!(
+        parsed > rounds / 10 && moved > rounds / 10,
+        "{parsed} parsed, {moved} moved"
+    );
 }
 
 #[test]

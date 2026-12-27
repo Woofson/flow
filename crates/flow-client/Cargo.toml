@@ -16,7 +16,7 @@ tokio.workspace = true
 winit.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-flow-platform-linux.workspace = true
+flow-platform-linux = { workspace = true, features = ["window"] }
 
 [target.'cfg(windows)'.dependencies]
 flow-encode.workspace = true

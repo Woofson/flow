@@ -10,7 +10,9 @@ use flow_core::{
 };
 
 mod board;
+mod control;
 mod hold;
+mod keys;
 #[cfg(target_os = "linux")]
 mod linux;
 mod load;

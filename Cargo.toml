@@ -31,6 +31,7 @@ ash = "0.38"
 ash-window = "0.13"
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
+evdev = "0.13"
 ffmpeg-sys-next = { version = "9.1.1", default-features = false, features = ["avcodec"] }
 gbm = { version = "0.18", default-features = false }
 libloading = "0.8"
@@ -50,6 +51,7 @@ wayland-protocols = { version = "0.32", features = ["client", "staging", "unstab
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 windows = "0.62"
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen"] }
+x11rb = { version = "0.14", default-features = false, features = ["randr"] }
 
 # Crates that need unsafe code (only platform, encode and decode may) opt out one by one.
 [workspace.lints.rust]

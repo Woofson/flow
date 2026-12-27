@@ -31,6 +31,8 @@ pub struct Options {
     /// The highest bitrate in bits per second.
     pub max_bits: u32,
     pub test_picture: bool,
+    /// What clients can do here, besides watching.
+    pub capabilities: Vec<Capability>,
     /// What clients call this host.
     pub name: String,
 }
@@ -52,7 +54,7 @@ pub fn serve(
     let count = keys.clients()?.len();
     let runtime = tokio::runtime::Runtime::new()?;
     let _inside = runtime.enter();
-    let offer = Offer::new(vec![Capability::HEVC]);
+    let offer = Offer::new([&[Capability::HEVC], &options.capabilities[..]].concat());
     let name = identity.fingerprint();
     // Read again for every connection, so that a change works at once. A list that
     // cannot be read lets nobody in.

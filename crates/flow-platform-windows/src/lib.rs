@@ -21,6 +21,8 @@ pub mod refresh;
 mod rhythm;
 pub mod settings;
 #[cfg(windows)]
+pub mod shortcuts;
+#[cfg(windows)]
 pub mod system;
 #[cfg(windows)]
 pub mod test_picture;

@@ -5,15 +5,21 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicU16, AtomicU64, Ordering},
+        mpsc::sync_channel,
     },
     time::Duration,
 };
 
 use flow_proto::{
-    control::{Capability, HostTimes, MAX_TEXT, MAX_TIMES, Message, Mode, Numbers},
+    control::{Capability, HostTimes, MAX_TEXT, MAX_TIMES, Message, Mode, Numbers, Pointer},
     video::{DEFAULT_PIECE, FrameInfo, HEADER_LEN, Packetizer, Profile},
 };
-use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle, time::timeout};
+use tokio::{
+    runtime::Handle,
+    sync::{mpsc, watch},
+    task::JoinHandle,
+    time::timeout,
+};
 
 use crate::{
     bitrate::Bitrate,
@@ -21,6 +27,7 @@ use crate::{
     connection::{Datagrams, Error, Peer, Receiver, Sender, Session},
     display::DisplayMode,
     encode::{Encoded, Encoder},
+    input::{self, Heard, Inputs},
     picture::is_after,
     stats::Times,
 };
@@ -76,6 +83,40 @@ pub struct Live {
     /// Of the frames that the client has not heard about.
     times: Vec<HostTimes>,
     last_told: Duration,
+    inputs: Option<Inputs>,
+    mouse: MouseNews,
+}
+
+/// The newest news of one kind. `None` until there is any.
+type News<T> = Arc<watch::Sender<Option<T>>>;
+
+/// Tells the client about the mouse on this computer. Only the newest news count.
+#[derive(Clone)]
+pub struct MouseNews {
+    look: News<Option<Pointer>>,
+    held: News<bool>,
+}
+
+/// The first news always go out, whatever they are, and later ones if something is new.
+fn put<T: PartialEq>(news: &News<T>, value: T) {
+    let value = Some(value);
+    news.send_if_modified(|old| {
+        let new = *old != value;
+        *old = value;
+        new
+    });
+}
+
+impl MouseNews {
+    /// What the pointer looks like, or `None` if that is not known.
+    pub fn look(&self, pointer: Option<Pointer>) {
+        put(&self.look, pointer);
+    }
+
+    /// Whether a program holds the mouse.
+    pub fn held(&self, held: bool) {
+        put(&self.held, held);
+    }
 }
 
 impl Live {
@@ -117,13 +158,40 @@ impl Live {
         let asked = Arc::new(AtomicU64::new(NOTHING));
         let every = Arc::new(AtomicU16::new(1));
         let (orders, inbox) = mpsc::channel(8);
+        let (look, looks) = watch::channel(None);
+        let (held, holds) = watch::channel(None);
+        let mouse = MouseNews {
+            look: Arc::new(look),
+            held: Arc::new(held),
+        };
+        let heard = Heard::default();
+        heard.set(now());
+        let inputs = peer.capabilities.contains(&Capability::INPUT).then(|| {
+            let (sender, arrived) = sync_channel(input::MAX_WAITING);
+            let receive = input::receive(datagrams.clone(), sender, heard.clone(), now);
+            let datagrams = datagrams.clone();
+            tokio::spawn(async move {
+                // Whatever ends it, a session whose keys do not work has to end too.
+                receive.await;
+                datagrams.close();
+            });
+            Inputs {
+                arrived,
+                heard: heard.clone(),
+                now,
+            }
+        });
         let control = control(
             sender,
             receiver,
             datagrams.clone(),
             inbox,
-            asked.clone(),
-            every.clone(),
+            (looks, holds),
+            Told {
+                asked: asked.clone(),
+                every: every.clone(),
+                heard,
+            },
             now,
         );
         Ok(Self {
@@ -147,12 +215,24 @@ impl Live {
             bitrate: Bitrate::new(max, now()),
             times: Vec::new(),
             last_told: now(),
+            inputs,
+            mouse,
         })
     }
 
     /// The bitrate to start the encoder with, in bits per second.
     pub fn bits_per_second(&self) -> u32 {
         self.bitrate.current()
+    }
+
+    /// What the client does with its mouse and keyboard, for a thread of its own. `None`
+    /// the second time, and for clients that only watch.
+    pub fn take_inputs(&mut self) -> Option<Inputs> {
+        self.inputs.take()
+    }
+
+    pub fn mouse(&self) -> MouseNews {
+        self.mouse.clone()
     }
 
     /// Why the client is gone, if it is.
@@ -296,32 +376,61 @@ async fn pong(sender: &mut Sender, sent: u64, now: Now) -> Result<(), Error> {
     sender.send(&pong).await
 }
 
+type Mouse = (
+    watch::Receiver<Option<Option<Pointer>>>,
+    watch::Receiver<Option<bool>>,
+);
+
+/// What the control messages say, for the other parts.
+struct Told {
+    asked: Arc<AtomicU64>,
+    every: Arc<AtomicU16>,
+    heard: Heard,
+}
+
 /// Reads and writes the control messages while the video runs.
 async fn control(
     mut sender: Sender,
     mut receiver: Receiver,
     datagrams: Datagrams,
     mut orders: mpsc::Receiver<Order>,
-    asked: Arc<AtomicU64>,
-    every: Arc<AtomicU16>,
+    (mut looks, mut holds): Mouse,
+    told: Told,
     now: Now,
 ) {
     loop {
         let done = tokio::select! {
             message = receiver.next() => match message {
-                Ok(Message::Ping { sent }) => pong(&mut sender, sent, now).await,
+                Ok(Message::Ping { sent }) => {
+                    told.heard.set(now());
+                    pong(&mut sender, sent, now).await
+                }
                 Ok(Message::Recover { stream: STREAM, number }) => {
-                    asked.store(number.into(), Ordering::Relaxed);
+                    told.asked.store(number.into(), Ordering::Relaxed);
                     Ok(())
                 }
                 Ok(Message::Rate { stream: STREAM, every: wanted }) => {
                     let wanted = wanted.clamp(1, MOST_LEFT_OUT);
-                    every.store(wanted, Ordering::Relaxed);
+                    told.every.store(wanted, Ordering::Relaxed);
                     sender.send(&Message::Rate { stream: STREAM, every: wanted }).await
                 }
                 Ok(_) => Ok(()),
                 Err(error) => Err(error),
             },
+            Ok(()) = looks.changed() => {
+                let look = looks.borrow_and_update().clone();
+                match look {
+                    Some(look) => sender.send(&Message::Pointer(look)).await,
+                    None => Ok(()),
+                }
+            }
+            Ok(()) = holds.changed() => {
+                let held = *holds.borrow_and_update();
+                match held {
+                    Some(held) => sender.send(&Message::Held(held)).await,
+                    None => Ok(()),
+                }
+            }
             order = orders.recv() => match order {
                 Some(Order::Say(message)) => sender.send(&message).await,
                 Some(Order::End(reason)) => {

@@ -7,7 +7,7 @@ use std::{
 
 use flow_proto::{
     assemble::Frame,
-    control::{Capability, Message, Mode, Numbers},
+    control::{Capability, Message, Mode, Numbers, Pointer},
 };
 use tokio::{sync::Notify, time};
 
@@ -71,6 +71,10 @@ pub enum Event {
     Numbers(Numbers),
     /// The host sends one of this many pictures from now on.
     Rate(u16),
+    /// The mouse pointer looks different now. `None` if the host does not know how.
+    Pointer(Option<Pointer>),
+    /// Whether a program on the host holds the mouse now.
+    Held(bool),
     /// Something has been wrong for a while, or not any more.
     Trouble(Option<Trouble>),
 }
@@ -139,6 +143,14 @@ pub async fn view(
                     if picture.as_ref().is_some_and(|(ours, _)| *ours == stream) {
                         event(Event::Rate(every.max(1)));
                     }
+                    Ok(())
+                }
+                Ok(Message::Held(held)) => {
+                    event(Event::Held(held));
+                    Ok(())
+                }
+                Ok(Message::Pointer(pointer)) => {
+                    event(Event::Pointer(pointer));
                     Ok(())
                 }
                 Ok(Message::Pong { sent, received, replied }) => {

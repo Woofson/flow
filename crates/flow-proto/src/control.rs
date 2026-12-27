@@ -6,11 +6,13 @@
 
 use crate::{Error, read::Reader};
 
-pub const VERSION: Version = Version { major: 0, minor: 3 };
+pub const VERSION: Version = Version { major: 0, minor: 4 };
 pub const MAX_BODY: usize = 64 * 1024;
 pub const MAX_CAPABILITIES: usize = 256;
 pub const MAX_TEXT: usize = 1024;
 pub const MAX_TIMES: usize = 1024;
+/// The longest side of a pointer, so that every one fits into a message.
+pub const MAX_POINTER: u16 = 127;
 
 const HEADER_LEN: usize = 6;
 const HELLO: u16 = 1;
@@ -26,6 +28,9 @@ const ABOUT: u16 = 9;
 const NUMBERS: u16 = 10;
 // Since version 0.3.
 const RATE: u16 = 11;
+// Since version 0.4.
+const POINTER: u16 = 12;
+const HELD: u16 = 13;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {
@@ -50,6 +55,8 @@ impl Capability {
     pub const HEVC: Self = Self(2);
     pub const HEVC_444: Self = Self(3);
     pub const AV1: Self = Self(4);
+    /// The host takes input, and the client shows the pointer itself.
+    pub const INPUT: Self = Self(5);
 }
 
 /// Size and refresh rate of a picture. Any numbers can come from the network, so check
@@ -82,6 +89,18 @@ pub struct Numbers {
     pub lost: u64,
     /// For every frame since the last time.
     pub frames: Vec<HostTimes>,
+}
+
+/// What the mouse pointer looks like.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pointer {
+    pub width: u16,
+    pub height: u16,
+    /// The point in the picture that clicks.
+    pub hot: (u16, u16),
+    /// Red, green, blue and opacity of every pixel, row by row. The colours are not
+    /// multiplied with the opacity.
+    pub pixels: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,6 +142,12 @@ pub enum Message {
     /// The client cannot show every picture, and only wants one of this many. The host
     /// answers with the same message, which says what it does from now on.
     Rate { stream: u16, every: u16 },
+    /// The mouse pointer looks different now. `None` if the host does not know how, and
+    /// then the client shows an ordinary one.
+    Pointer(Option<Pointer>),
+    /// Whether a program on the host holds the mouse now, as games do to look around. The
+    /// client then sends movement instead of places, and shows no pointer.
+    Held(bool),
     /// A type that this version does not know. To be skipped.
     Unknown(u16),
 }
@@ -140,6 +165,43 @@ impl Mode {
             height: body.u16()?,
             refresh_hz: body.u16()?,
         })
+    }
+}
+
+impl Pointer {
+    fn check(&self) -> Result<(), Error> {
+        let (width, height) = (self.width, self.height);
+        if width > MAX_POINTER || height > MAX_POINTER {
+            return Err(Error::TooLarge("pointer"));
+        }
+        let inside = self.hot.0 < width && self.hot.1 < height;
+        if !inside || self.pixels.len() != Self::len(width, height) {
+            return Err(Error::Invalid("pointer"));
+        }
+        Ok(())
+    }
+
+    fn len(width: u16, height: u16) -> usize {
+        usize::from(width) * usize::from(height) * 4
+    }
+
+    /// A pointer without a size is an unknown one.
+    fn read(body: &mut Reader<'_>) -> Result<Option<Self>, Error> {
+        let (width, height) = (body.u16()?, body.u16()?);
+        if (width, height) == (0, 0) {
+            return Ok(None);
+        }
+        if width > MAX_POINTER || height > MAX_POINTER {
+            return Err(Error::TooLarge("pointer"));
+        }
+        let pointer = Self {
+            width,
+            height,
+            hot: (body.u16()?, body.u16()?),
+            pixels: body.bytes(Self::len(width, height))?.to_vec(),
+        };
+        pointer.check()?;
+        Ok(Some(pointer))
     }
 }
 
@@ -241,6 +303,22 @@ impl Message {
                 body.extend(every.to_be_bytes());
                 RATE
             }
+            Self::Pointer(None) => {
+                body.extend([0; 4]);
+                POINTER
+            }
+            Self::Pointer(Some(pointer)) => {
+                pointer.check()?;
+                let (x, y) = pointer.hot;
+                let numbers = [pointer.width, pointer.height, x, y];
+                body.extend(numbers.into_iter().flat_map(u16::to_be_bytes));
+                body.extend(&pointer.pixels);
+                POINTER
+            }
+            Self::Held(held) => {
+                body.push((*held).into());
+                HELD
+            }
             Self::Unknown(_) => return Err(Error::Invalid("message type")),
         };
         let mut message = Vec::with_capacity(HEADER_LEN + body.len());
@@ -334,6 +412,12 @@ impl Message {
             RATE => Self::Rate {
                 stream: body.u16()?,
                 every: body.u16()?,
+            },
+            POINTER => Self::Pointer(Pointer::read(&mut body)?),
+            HELD => match body.u8()? {
+                0 => Self::Held(false),
+                1 => Self::Held(true),
+                _ => return Err(Error::Invalid("state of the mouse")),
             },
             other => Self::Unknown(other),
         };

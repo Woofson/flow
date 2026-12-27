@@ -11,6 +11,7 @@ mod player;
 mod screen;
 mod upload;
 
+pub use colour::fit;
 pub use decoder::{Fed, Feeder, Method, Picture};
 pub use error::Error;
 pub use look::{Artist, Card, Kind, Notice, Row, Scene, Stats, Toast, Tone};

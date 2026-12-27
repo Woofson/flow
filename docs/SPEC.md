@@ -84,7 +84,7 @@ The host is one Rust codebase with a shared core and a thin backend per platform
 | Virtual display | Hyprland headless output | Virtual Display Driver, an existing signed driver |
 | Encoding | NVENC, then VAAPI | NVENC, then AMF and QSV |
 | Audio | PipeWire virtual sink | WASAPI loopback |
-| Mouse and keyboard | uinput | SendInput |
+| Mouse and keyboard | Hyprland's virtual pointer for the mouse, uinput for the keyboard | SendInput |
 | Gamepad | uinput | Existing signed virtual gamepad driver |
 | USB | Kernel USB/IP (`vhci_hcd`) | usbip-win2 |
 | Runs as | Normal user; full level adds a small root helper | Normal user; full level adds a small system service |
@@ -285,7 +285,7 @@ Each milestone ends with a test that passes or fails. The next one starts only a
 | 2 | Capture to file on Hawk | The same test runs on the Quadro P400 at 1080p60 in HEVC, with no trait changes that break Linux |
 | 3 | Video to the native client | Both hosts stream to Linux and Windows clients for 1 hour, including a Linux client that decodes on the Z13's AMD chip. Intel is tested too if there is a machine for it |
 | 4 | Input, audio and gamepad | A game is playable, and latency is measured against the budget |
-| 5 | Pairing and permissions | Pairing works without Remote, an unpaired client gets nothing, and revoking ends a live session |
+| 5 | Pairing, permissions and clipboard text | Pairing works without Remote, an unpaired client gets nothing, revoking ends a live session, and text can be copied both ways by clients that may |
 | 6 | USB gateway and CAD profile | The SpaceMouse works in CAD on Hawk and returns after a pulled network cable |
 | 7 | Bad networks | A session over NetBird stays usable at 2% loss |
 | 8 | Web client | 1080p60 in Chrome and Firefox for 1 hour, from a page the host serves |

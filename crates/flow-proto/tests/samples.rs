@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use flow_proto::{
     assemble::Assembler,
-    control::{Capability, HostTimes, Message, Mode, Numbers, Version},
+    control::{Capability, HostTimes, Message, Mode, Numbers, Pointer, Version},
+    input::{At, Button, Input, Motion},
     video::{FrameInfo, Packet, Packetizer, Profile},
 };
 
@@ -197,4 +198,70 @@ fn fields_added_by_a_newer_minor_version_are_not_read() {
         capabilities: vec![Capability::HEVC],
     };
     assert_eq!(Message::parse(&newer), Ok(Some((message, newer.len()))));
+}
+
+#[test]
+fn pointer_messages() {
+    let pointer = Message::Pointer(Some(Pointer {
+        width: 2,
+        height: 1,
+        hot: (1, 0),
+        pixels: vec![1, 2, 3, 4, 5, 6, 7, 255],
+    }));
+    for (message, sample) in [
+        (pointer, include_str!("samples/pointer.hex")),
+        (
+            Message::Pointer(None),
+            include_str!("samples/pointer-unknown.hex"),
+        ),
+        (Message::Held(true), include_str!("samples/held.hex")),
+    ] {
+        let sample = bytes(sample);
+        assert_eq!(message.to_bytes().unwrap(), sample);
+        assert_eq!(Message::parse(&sample), Ok(Some((message, sample.len()))));
+    }
+}
+
+#[test]
+fn input_messages() {
+    let place = Motion {
+        number: 0x0102_0304,
+        at: At::Place { x: 5, y: 65535 },
+    };
+    let moved = Motion {
+        number: u32::MAX,
+        at: At::Moved { x: -256, y: 512 },
+    };
+    let key = Input::Key {
+        code: 30,
+        down: true,
+    };
+    let button = Input::Button {
+        button: Button::Right,
+        down: false,
+        motion: place,
+    };
+    let wheel = Input::Wheel {
+        x: 0,
+        y: -120,
+        motion: moved,
+    };
+    for (input, sample) in [
+        (key, include_str!("samples/key.hex")),
+        (button, include_str!("samples/button.hex")),
+        (wheel, include_str!("samples/wheel.hex")),
+        (Input::ReleaseAll, include_str!("samples/release-all.hex")),
+    ] {
+        let sample = bytes(sample);
+        assert_eq!(input.to_bytes().unwrap(), sample);
+        assert_eq!(Input::parse(&sample), Ok(Some((input, sample.len()))));
+    }
+    for (motion, sample) in [
+        (place, include_str!("samples/motion-place.hex")),
+        (moved, include_str!("samples/motion-moved.hex")),
+    ] {
+        let sample = bytes(sample);
+        assert_eq!(motion.to_datagram(), sample);
+        assert_eq!(Motion::from_datagram(&sample), Ok(motion));
+    }
 }

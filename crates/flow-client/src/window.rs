@@ -15,15 +15,16 @@ use flow_core::{
     connection::{self, Datagrams, Offer},
     display::DisplayMode,
     identity::Identity,
+    input::{self, Hands},
     view::{Event, Trouble, Wishes, view},
 };
 use flow_decode::{Method, Pane, Tone};
-use flow_proto::control::{Capability, Mode};
+use flow_proto::control::{Capability, Mode, Pointer};
 use tokio::{runtime::Runtime, sync::oneshot, time};
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
-    event::{ElementState, KeyEvent, WindowEvent},
+    event::{DeviceEvent, DeviceId, ElementState, KeyEvent, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{KeyCode, ModifiersState, PhysicalKey},
     monitor::MonitorHandle,
@@ -33,6 +34,7 @@ use winit::{
 use crate::{
     ConnectArgs,
     board::Board,
+    control::Control,
     identity,
     load::Load,
     meter::Meter,
@@ -46,15 +48,23 @@ use crate::{
 const FIND_SCREEN: Duration = Duration::from_secs(1);
 const LOOK_AGAIN: Duration = Duration::from_millis(10);
 const FULLSCREEN_KEYS: &[&str] = &["Ctrl", "Alt", "Shift", "F"];
+const GAME_KEYS: &[&str] = &["Ctrl", "Alt", "Shift", "M"];
+const RELEASE_KEYS: &[&str] = &["Ctrl", "Alt", "Shift", "Z"];
 
-/// What ends the client, or the connection.
-enum End {
+/// What the connection tells the window.
+enum News {
     /// The user or `--seconds` wants it.
     Wanted,
     /// The window stays and says why.
     Lost(String),
     /// Nothing can be shown any more.
     Blind(String),
+    /// The host takes input, and its picture has this size.
+    Hands(Hands, (u32, u32)),
+    /// The host's pointer looks different now.
+    Pointer(Option<Pointer>),
+    /// Whether a program on the host holds the mouse.
+    Held(bool),
 }
 
 pub fn connect(args: ConnectArgs) -> Result<(), Box<dyn Error>> {
@@ -64,14 +74,14 @@ pub fn connect(args: ConnectArgs) -> Result<(), Box<dyn Error>> {
     system::prepare();
     let runtime = Runtime::new()?;
 
-    let events = EventLoop::<End>::with_user_event().build()?;
+    let events = EventLoop::<News>::with_user_event().build()?;
     let quit = events.create_proxy();
-    ctrlc::set_handler(move || drop(quit.send_event(End::Wanted)))?;
+    ctrlc::set_handler(move || drop(quit.send_event(News::Wanted)))?;
     if let Some(seconds) = args.seconds {
         let quit = events.create_proxy();
         runtime.spawn(async move {
             time::sleep(Duration::from_secs(seconds)).await;
-            let _ = quit.send_event(End::Wanted);
+            let _ = quit.send_event(News::Wanted);
         });
     }
     let mut app = App {
@@ -86,6 +96,7 @@ pub fn connect(args: ConnectArgs) -> Result<(), Box<dyn Error>> {
         board: Arc::default(),
         meter: Arc::new(Meter::new(args.host.ip().to_string())),
         link: Arc::default(),
+        control: None,
         window: None,
         opened: Instant::now(),
         screen: None,
@@ -119,6 +130,8 @@ pub fn connect(args: ConnectArgs) -> Result<(), Box<dyn Error>> {
         app.runtime
             .block_on(async { time::sleep(Duration::from_millis(100)).await });
     }
+    // Gives the desktop its shortcuts back while the window still exists.
+    drop(app.control);
     // The player ends when nothing can send it frames any more. It still uses the window.
     drop(app.frames);
     app.runtime.shutdown_timeout(Duration::from_secs(1));
@@ -140,13 +153,15 @@ struct App {
     mode: Option<DisplayMode>,
     fullscreen: bool,
     method: Option<Method>,
-    quit: EventLoopProxy<End>,
+    quit: EventLoopProxy<News>,
     runtime: Runtime,
     size: Arc<Size>,
     board: Arc<Board>,
     meter: Arc<Meter>,
     /// The connection, to say goodbye.
     link: Arc<OnceLock<Datagrams>>,
+    /// Uses the window, so it goes first.
+    control: Option<Control>,
     window: Option<Arc<Window>>,
     opened: Instant,
     /// Waits for the size that the host's screen should have.
@@ -176,6 +191,7 @@ impl App {
         self.size.set(window.inner_size().into());
         self.size.set_scale(window.scale_factor());
         let pane = Pane::new(window.clone())?;
+        self.control = Some(Control::new(&window));
         self.window = Some(window);
         self.opened = Instant::now();
         let board = self.board.clone();
@@ -204,7 +220,7 @@ impl App {
                 };
                 let result = show(pane, method, ready, waiting, &shared);
                 if let Err(e) = result {
-                    let _ = quit.send_event(End::Blind(format!("showing the video: {e}")));
+                    let _ = quit.send_event(News::Blind(format!("showing the video: {e}")));
                 }
             }
         })?);
@@ -219,11 +235,11 @@ impl App {
             let (Ok(()), Ok(wanted)) = (started.await, wanted.await) else {
                 return;
             };
-            let offer = Offer::new(vec![Capability::HEVC]);
+            let offer = Offer::new(vec![Capability::HEVC, Capability::INPUT]);
             let session = match connection::connect(address, key, &own, &offer).await {
                 Ok(session) => session,
                 Err(e) => {
-                    let _ = quit.send_event(End::Lost(reason(e)));
+                    let _ = quit.send_event(News::Lost(reason(e)));
                     return;
                 }
             };
@@ -241,6 +257,16 @@ impl App {
                 height: small(wanted.height()),
                 refresh_hz: small(wanted.refresh_hz()),
             };
+            let takes_input = session.peer.capabilities.contains(&Capability::INPUT);
+            if takes_input {
+                let (hands, outbox) = Hands::new();
+                let _ = quit.send_event(News::Hands(hands, (wanted.width(), wanted.height())));
+                let datagrams = session.datagrams.clone();
+                tokio::spawn(async move {
+                    // It ends with the connection, and `view` says why that ended.
+                    let _ = input::send(datagrams, outbox).await;
+                });
+            }
             let mut receiver = Receiver {
                 frames,
                 pace,
@@ -251,11 +277,23 @@ impl App {
                 trouble: None,
                 pictures: false,
                 explain,
+                takes_input,
             };
-            let end = view(session, mode, now, &wishes, |event| {
-                receiver.receive(event, &wishes, &board);
+            let end = view(session, mode, now, &wishes, |event| match event {
+                Event::Pointer(pointer) => {
+                    let _ = quit.send_event(News::Pointer(pointer));
+                }
+                Event::Held(held) => {
+                    say(if held {
+                        "a program on the host holds the mouse"
+                    } else {
+                        "the mouse on the host is free"
+                    });
+                    let _ = quit.send_event(News::Held(held));
+                }
+                event => receiver.receive(event, &wishes, &board),
             });
-            let _ = quit.send_event(End::Lost(reason(end.await)));
+            let _ = quit.send_event(News::Lost(reason(end.await)));
         });
         Ok(())
     }
@@ -284,6 +322,35 @@ impl App {
                 events.set_control_flow(ControlFlow::Wait);
             }
             None => events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + LOOK_AGAIN)),
+        }
+    }
+
+    /// Does what one of our shortcuts says.
+    fn own_key(&mut self, key: KeyCode) {
+        // The host has seen the other three go down.
+        if let Some(control) = &self.control {
+            control.release();
+        }
+        match key {
+            KeyCode::KeyF => self.switch_fullscreen(),
+            KeyCode::KeyM => {
+                let on = self.control.as_mut().and_then(Control::switch_game_mouse);
+                if let Some(on) = on {
+                    let text = if on {
+                        "switches the game mouse off again"
+                    } else {
+                        "switches the game mouse on again"
+                    };
+                    self.board.say_keys(Tone::Info, GAME_KEYS, text, now());
+                }
+            }
+            KeyCode::KeyS => self.meter.switch(),
+            _ => {
+                if self.control.as_mut().is_some_and(Control::give_back) {
+                    let text = "Click in the window to use the host's mouse and keyboard again";
+                    self.board.say(Tone::Info, text, now());
+                }
+            }
         }
     }
 
@@ -345,6 +412,8 @@ struct Receiver {
     /// Whether there was a picture already.
     pictures: bool,
     explain: bool,
+    /// The user has to know how to get the mouse and keyboard back.
+    takes_input: bool,
 }
 
 impl Receiver {
@@ -359,6 +428,8 @@ impl Receiver {
                 self.next = ("Waiting for the first picture", text);
                 board.waiting(self.next.0, &self.next.1, now());
             }
+            // Goes to the window.
+            Event::Pointer(_) | Event::Held(_) => {}
             Event::Name(name) => self.meter.host_is(&name),
             Event::Numbers(numbers) => self.meter.host_says(&numbers, now()),
             Event::Rate(every) => {
@@ -414,6 +485,10 @@ impl Receiver {
                     if self.explain {
                         board.explain();
                     }
+                    if self.takes_input {
+                        let text = "gives the mouse and keyboard back";
+                        board.say_keys(Tone::Info, RELEASE_KEYS, text, now());
+                    }
                 }
                 let arrived = Arrived {
                     data: frame.data,
@@ -440,7 +515,7 @@ impl Receiver {
     }
 }
 
-impl ApplicationHandler<End> for App {
+impl ApplicationHandler<News> for App {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if let Err(e) = self.start(events) {
             self.end = Some(e.to_string());
@@ -452,16 +527,34 @@ impl ApplicationHandler<End> for App {
         self.find_screen(events);
     }
 
-    fn user_event(&mut self, events: &ActiveEventLoop, end: End) {
-        match end {
-            End::Wanted => events.exit(),
-            End::Lost(why) => {
+    fn user_event(&mut self, events: &ActiveEventLoop, news: News) {
+        match news {
+            News::Wanted => events.exit(),
+            News::Lost(why) => {
                 say(&format!("the connection ended: {why}"));
                 let text = format!("{why}\n\nYou can close this window.");
                 self.board.over("The connection ended", &text);
                 self.end = Some(why);
+                if let Some(control) = &mut self.control {
+                    control.end();
+                }
             }
-            End::Blind(why) => {
+            News::Hands(hands, picture) => {
+                if let Some(control) = &mut self.control {
+                    control.begin(hands, picture);
+                }
+            }
+            News::Held(held) => {
+                if let Some(control) = &mut self.control {
+                    control.held(held);
+                }
+            }
+            News::Pointer(pointer) => {
+                if let Some(control) = &mut self.control {
+                    control.pointer(events, pointer);
+                }
+            }
+            News::Blind(why) => {
                 self.end = Some(why);
                 events.exit();
             }
@@ -476,24 +569,67 @@ impl ApplicationHandler<End> for App {
                 self.size.set_scale(scale_factor);
             }
             WindowEvent::ModifiersChanged(keys) => self.keys = keys.state(),
+            WindowEvent::Focused(focused) => {
+                if let Some(control) = &mut self.control {
+                    control.focus(focused);
+                }
+            }
             WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {
-                        physical_key: PhysicalKey::Code(key),
-                        state: ElementState::Pressed,
+                        physical_key,
+                        state,
                         repeat: false,
                         ..
                     },
+                is_synthetic,
                 ..
-            } if self.keys.control_key() && self.keys.alt_key() && self.keys.shift_key() => {
-                match key {
-                    KeyCode::KeyF => self.switch_fullscreen(),
-                    KeyCode::KeyS => self.meter.switch(),
-                    _ => {}
+            } => {
+                if let Some(key) = shortcut(physical_key, state, self.keys) {
+                    return self.own_key(key);
+                }
+                // Keys that were pressed before the window had the keyboard are not ours.
+                let old = is_synthetic && state.is_pressed();
+                if let Some(control) = self.control.as_ref().filter(|_| !old) {
+                    control.key(physical_key, state);
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(control) = &self.control {
+                    control.place(position.x, position.y);
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if let Some(control) = &mut self.control {
+                    control.button(button, state);
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let Some(control) = &mut self.control {
+                    control.wheel(delta);
                 }
             }
             _ => {}
         }
+    }
+
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if let (DeviceEvent::MouseMotion { delta }, Some(control)) = (event, &self.control) {
+            control.moved(delta);
+        }
+    }
+}
+
+/// The letter, if this is one of our shortcuts: with Ctrl, Alt and Shift. Letting go never
+/// is one. The host may have seen the letter go down before the other keys, and has to hear
+/// that it is up.
+fn shortcut(key: PhysicalKey, state: ElementState, held: ModifiersState) -> Option<KeyCode> {
+    let all = held.control_key() && held.alt_key() && held.shift_key();
+    match key {
+        PhysicalKey::Code(
+            key @ (KeyCode::KeyF | KeyCode::KeyM | KeyCode::KeyS | KeyCode::KeyZ),
+        ) if all && state.is_pressed() => Some(key),
+        _ => None,
     }
 }
 
@@ -537,6 +673,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn letting_go_of_a_letter_always_reaches_the_host() {
+        use ElementState::{Pressed, Released};
+        let all = ModifiersState::CONTROL | ModifiersState::ALT | ModifiersState::SHIFT;
+        for key in [KeyCode::KeyF, KeyCode::KeyM, KeyCode::KeyS, KeyCode::KeyZ] {
+            let code = PhysicalKey::Code(key);
+            assert_eq!(shortcut(code, Pressed, all), Some(key));
+            assert_eq!(shortcut(code, Released, all), None);
+            assert_eq!(shortcut(code, Pressed, ModifiersState::CONTROL), None);
+        }
+        let other = PhysicalKey::Code(KeyCode::KeyA);
+        assert_eq!(shortcut(other, Pressed, all), None);
+    }
+
+    #[test]
     fn reasons_are_sentences() {
         let refused = |text: &str| reason(connection::Error::Refused(text.into()));
         assert_eq!(refused("the host stopped"), "The host stopped");
@@ -559,6 +709,7 @@ mod tests {
             trouble: None,
             pictures: false,
             explain: false,
+            takes_input: false,
         };
         let trouble = |receiver: &mut Receiver, trouble| {
             receiver.receive(Event::Trouble(trouble), &wishes, &board);
@@ -587,6 +738,7 @@ mod tests {
             trouble: None,
             pictures: false,
             explain: false,
+            takes_input: false,
         };
         let mut arrive = |number: u32, keyframe| {
             let info = FrameInfo {

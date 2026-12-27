@@ -1,6 +1,6 @@
 //! The commands on Linux.
 
-use std::{error::Error, fs, process::Command, sync::mpsc::Receiver};
+use std::{error::Error, fs, process::Command, sync::mpsc::Receiver, thread};
 
 use flow_core::{
     capture::Capture,
@@ -10,10 +10,13 @@ use flow_core::{
 };
 use flow_encode::nvidia::NvencEncoder;
 use flow_platform_linux::{
-    capture::ScreenCapture, guard::Guard, headless::HeadlessBackend, hyprland::Hyprland, now,
+    capture::ScreenCapture, controls::DesktopControls, guard::Guard, headless::HeadlessBackend,
+    hyprland::Hyprland, main_screen::MainScreen, now, pointer::PointerWatch,
     test_picture::TestPicture,
 };
 pub use flow_platform_linux::{host_name, private_files::*};
+
+use flow_proto::control::Capability;
 
 use crate::{
     Command as HostCommand, display,
@@ -21,8 +24,10 @@ use crate::{
     record::{Memory, Options, System, record},
     recording::Recording,
     say,
-    serve::serve,
+    serve::{self, serve},
 };
+
+pub const CAPABILITIES: &[Capability] = &[Capability::INPUT];
 
 pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
     let backend = HeadlessBackend::from_env()?;
@@ -39,7 +44,7 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
             let keys = Keys::new(args.keys.settings)?;
             serve(&options, keys, &stopped, now, |live, stop, report| {
                 let mut display = display::create(&backend, live.mode)?;
-                let result = show(display.name(), options.test_picture, live, stop, report);
+                let result = show(display.name(), &options, live, stop, report);
                 display::remove(&mut display)?;
                 result
             })
@@ -58,7 +63,7 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
 
 fn show(
     display: &str,
-    test_picture: bool,
+    options: &serve::Options,
     live: &mut Live,
     stop: &mut dyn FnMut() -> bool,
     report: &mut Report,
@@ -68,18 +73,53 @@ fn show(
         mode: live.mode,
         bits_per_second: live.bits_per_second(),
     })?;
-    let picture = if test_picture {
+    let picture = if options.test_picture {
         Some(TestPicture::show(&hyprland, display)?)
     } else {
         None
     };
     let mut capture = ScreenCapture::start(&hyprland, display)?;
+    let failed = |e| {
+        say(&format!(
+            "games may choose the size of another screen, because this one cannot be the main one: {e}"
+        ));
+    };
+    let _main = MainScreen::mark(display, failed)?;
+    let _pointer = control(&hyprland, display, options, live)?;
     let end = stream(live, &mut capture, &mut encoder, stop, report)?;
     say(&format!("captured too late: {}", capture.dropped()));
     if let Some(picture) = picture {
         picture.finish()?;
     }
     Ok(end)
+}
+
+/// Lets the client use the mouse and keyboard, if it can and may. That ends by itself with
+/// the session.
+fn control(
+    hyprland: &Hyprland,
+    display: &str,
+    options: &serve::Options,
+    live: &mut Live,
+) -> Result<Option<PointerWatch>, Box<dyn Error>> {
+    if !options.capabilities.contains(&Capability::INPUT) {
+        return Ok(None);
+    }
+    let Some(inputs) = live.take_inputs() else {
+        return Ok(None);
+    };
+    let mouse = live.mouse();
+    let news = mouse.clone();
+    let mut controls = DesktopControls::new(hyprland, display, move |held| news.held(held))?;
+    let input = thread::Builder::new().name("input".into());
+    input.spawn(move || {
+        if let Err(e) = inputs.run(&mut controls) {
+            say(&format!("the mouse and keyboard stopped: {e}"));
+        }
+    })?;
+    let failed = |e| say(&format!("the pointer cannot be shown: {e}"));
+    let watch = PointerWatch::start(hyprland, display, move |p| mouse.look(p), failed)?;
+    Ok(Some(watch))
 }
 
 fn capture(display: &str, options: &Options, stopped: &Receiver<()>) -> Result<(), Box<dyn Error>> {

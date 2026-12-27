@@ -81,6 +81,9 @@ struct ServeArgs {
     /// Fill the display with a moving test picture.
     #[arg(long)]
     test_picture: bool,
+    /// Clients can only watch, and not use the mouse and keyboard.
+    #[arg(long)]
+    view_only: bool,
     #[command(flatten)]
     keys: KeyArgs,
 }
@@ -90,6 +93,11 @@ impl ServeArgs {
         serve::Options {
             listen: self.listen,
             max_bits: self.bitrate * 1_000_000,
+            capabilities: if self.view_only {
+                Vec::new()
+            } else {
+                system::CAPABILITIES.to_vec()
+            },
             name: system::host_name(),
             test_picture: self.test_picture,
         }
