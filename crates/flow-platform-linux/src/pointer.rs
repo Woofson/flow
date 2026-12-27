@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use flow_proto::control::{MAX_POINTER, Pointer};
+use flow_proto::control::Pointer;
 use wayland_client::{
     Connection, Dispatch, QueueHandle, WEnum, delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
@@ -227,7 +227,7 @@ fn follow(
                 }
                 // The point that clicks is told apart from the picture, often later.
                 if let Some(picture) = &last {
-                    show(pointer(picture, size, state.hot));
+                    show(Pointer::shrunk(picture, size, state.hot));
                 }
                 if state.copied.is_some() {
                     break;
@@ -265,25 +265,6 @@ fn rgba(pixels: &[u8], format: wl_shm::Format) -> Vec<u8> {
         [whole(r), whole(g), whole(b), a]
     };
     pixels.iter().flat_map(convert).collect()
-}
-
-/// `None` if nothing of it can be seen. A very large one is made smaller.
-fn pointer(rgba: &[u8], (width, height): (u32, u32), hot: (i32, i32)) -> Option<Pointer> {
-    let (pixels, _) = rgba.as_chunks::<4>();
-    if pixels.iter().all(|pixel| pixel[3] == 0) {
-        return None;
-    }
-    let step = width.max(height).div_ceil(MAX_POINTER.into()).max(1);
-    let (w, h) = (width.div_ceil(step), height.div_ceil(step));
-    let row = |y: u32| (0..w).map(move |x| (y * step * width + x * step) as usize);
-    let all = (0..h).flat_map(row);
-    let inside = |v: i32, side: u32| (v.max(0) as u32 / step).min(side - 1) as u16;
-    Some(Pointer {
-        width: w as u16,
-        height: h as u16,
-        hot: (inside(hot.0, w), inside(hot.1, h)),
-        pixels: all.flat_map(|at| pixels[at]).collect(),
-    })
 }
 
 impl Dispatch<WlRegistry, GlobalListContents> for State {
@@ -408,22 +389,5 @@ mod tests {
         let pixels = [0, 64, 128, 128, 9, 9, 9, 0];
         let seen = rgba(&pixels, wl_shm::Format::Argb8888);
         assert_eq!(seen, [255, 127, 0, 128, 0, 0, 0, 0]);
-    }
-
-    #[test]
-    fn an_empty_picture_is_none() {
-        assert_eq!(pointer(&[0; 16], (2, 2), (0, 0)), None);
-    }
-
-    #[test]
-    fn large_pointers_become_smaller_and_stay_valid() {
-        for size in [(24, 24), (127, 127), (128, 128), (300, 7), (1024, 1024)] {
-            let pixels = vec![200; (size.0 * size.1 * 4) as usize];
-            for hot in [(0, 0), (-5, 3), (5000, 5000)] {
-                let pointer = pointer(&pixels, size, hot).unwrap();
-                let message = flow_proto::control::Message::Pointer(Some(pointer));
-                assert!(message.to_bytes().is_ok(), "{size:?} {hot:?}");
-            }
-        }
     }
 }

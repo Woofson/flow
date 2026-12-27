@@ -3,6 +3,10 @@
 
 #[cfg(windows)]
 pub mod capture;
+#[cfg(any(windows, test))]
+mod codes;
+#[cfg(windows)]
+pub mod controls;
 #[cfg(windows)]
 mod device;
 #[cfg(windows)]
@@ -11,8 +15,14 @@ mod error;
 pub mod gpu;
 #[cfg(windows)]
 mod guard;
+#[cfg(any(windows, test))]
+mod hold;
+#[cfg(any(windows, test))]
+mod icon;
 #[cfg(windows)]
 mod layout;
+#[cfg(windows)]
+pub mod pointer;
 #[cfg(windows)]
 pub mod private_files;
 #[cfg(windows)]
@@ -31,3 +41,5 @@ pub mod virtual_screen;
 
 #[cfg(windows)]
 pub use error::Error;
+#[cfg(any(windows, test))]
+mod typematic;

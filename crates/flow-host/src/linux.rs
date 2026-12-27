@@ -1,11 +1,12 @@
 //! The commands on Linux.
 
-use std::{error::Error, fs, process::Command, sync::mpsc::Receiver, thread};
+use std::{error::Error, fs, process::Command, sync::mpsc::Receiver};
 
 use flow_core::{
     capture::Capture,
     display::VirtualDisplay,
     encode::EncoderConfig,
+    input::InputThread,
     live::{End, Live, Report, stream},
 };
 use flow_encode::nvidia::NvencEncoder;
@@ -19,7 +20,7 @@ pub use flow_platform_linux::{host_name, private_files::*};
 use flow_proto::control::Capability;
 
 use crate::{
-    Command as HostCommand, display,
+    Command as HostCommand, display, input_failed,
     keys::Keys,
     record::{Memory, Options, System, record},
     recording::Recording,
@@ -85,7 +86,7 @@ fn show(
         ));
     };
     let _main = MainScreen::mark(display, failed)?;
-    let _pointer = control(&hyprland, display, options, live)?;
+    let _control = control(&hyprland, display, options, live)?;
     let end = stream(live, &mut capture, &mut encoder, stop, report)?;
     say(&format!("captured too late: {}", capture.dropped()));
     if let Some(picture) = picture {
@@ -94,14 +95,14 @@ fn show(
     Ok(end)
 }
 
-/// Lets the client use the mouse and keyboard, if it can and may. That ends by itself with
-/// the session.
+/// Lets the client use the mouse and keyboard, if it can and may, until the result is
+/// dropped.
 fn control(
     hyprland: &Hyprland,
     display: &str,
     options: &serve::Options,
     live: &mut Live,
-) -> Result<Option<PointerWatch>, Box<dyn Error>> {
+) -> Result<Option<(InputThread, PointerWatch)>, Box<dyn Error>> {
     if !options.capabilities.contains(&Capability::INPUT) {
         return Ok(None);
     }
@@ -110,16 +111,11 @@ fn control(
     };
     let mouse = live.mouse();
     let news = mouse.clone();
-    let mut controls = DesktopControls::new(hyprland, display, move |held| news.held(held))?;
-    let input = thread::Builder::new().name("input".into());
-    input.spawn(move || {
-        if let Err(e) = inputs.run(&mut controls) {
-            say(&format!("the mouse and keyboard stopped: {e}"));
-        }
-    })?;
+    let controls = DesktopControls::new(hyprland, display, move |held| news.held(held))?;
+    let input = InputThread::start(inputs, controls, input_failed)?;
     let failed = |e| say(&format!("the pointer cannot be shown: {e}"));
     let watch = PointerWatch::start(hyprland, display, move |p| mouse.look(p), failed)?;
-    Ok(Some(watch))
+    Ok(Some((input, watch)))
 }
 
 fn capture(display: &str, options: &Options, stopped: &Receiver<()>) -> Result<(), Box<dyn Error>> {

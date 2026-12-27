@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use flow_core::{input::Hands, key_test::KEY, stats::Times};
+use flow_core::{input::Hands, key_test::KEY, stats::Summary};
 
 use crate::{say, system::now};
 
@@ -35,11 +35,11 @@ struct State {
     answers: u32,
     lost: u32,
     /// From the press until it is drawn here.
-    total: Times,
+    total: Vec<Duration>,
     /// From the press until it is shown on the host.
-    there: Times,
+    there: Vec<Duration>,
     /// From being shown on the host until it is drawn here.
-    back: Times,
+    back: Vec<Duration>,
 }
 
 pub struct KeyTest {
@@ -126,10 +126,10 @@ impl State {
         {
             let total = at.saturating_sub(pressed);
             self.answers += 1;
-            self.total.add(total);
+            self.total.push(total);
             if let Some(delay) = delay {
-                self.there.add(total.saturating_sub(delay));
-                self.back.add(delay);
+                self.there.push(total.saturating_sub(delay));
+                self.back.push(delay);
             }
         }
         true
@@ -143,7 +143,7 @@ impl State {
             ("key press to shown on the host", &self.there),
             ("shown on the host to drawn here", &self.back),
         ] {
-            if let Some(summary) = times.summary() {
+            if let Some(summary) = Summary::of(times) {
                 say(&format!("{name}: {summary}"));
             }
         }
@@ -177,7 +177,7 @@ mod tests {
         // Nobody pressed anything.
         assert!(state.drawn(255, ms(60), Some(ms(15))));
         assert_eq!(state.answers, 1);
-        let median = |times: &Times| times.summary().map(|s| s.median);
+        let median = |times: &[Duration]| Summary::of(times).map(|s| s.median);
         assert_eq!(median(&state.total), Some(ms(21)));
         assert_eq!(median(&state.there), Some(ms(6)));
         assert_eq!(median(&state.back), Some(ms(15)));

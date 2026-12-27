@@ -3,11 +3,13 @@
 use std::{
     collections::BTreeSet,
     fmt::Display,
+    io,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
-        mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError},
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel},
     },
+    thread,
     time::Duration,
 };
 
@@ -48,6 +50,11 @@ pub trait Controls {
     fn move_to(&mut self, x: u16, y: u16) -> Result<(), Self::Error>;
     /// By this many pixels.
     fn move_by(&mut self, x: f64, y: f64) -> Result<(), Self::Error>;
+    /// Repeats the held key if that is due, and returns how long until the next time. Only
+    /// for systems that do not repeat keys by themselves.
+    fn repeat(&mut self) -> Result<Option<Duration>, Self::Error> {
+        Ok(None)
+    }
 }
 
 /// Something from the client, in the order in which it arrived.
@@ -196,12 +203,16 @@ pub struct Inputs {
 }
 
 impl Inputs {
-    /// Does it on `controls` until the session ends. Nothing is held afterwards, and
-    /// nothing stays held while the client is silent. Needs a thread of its own.
-    pub fn run<C: Controls>(&self, controls: &mut C) -> Result<(), C::Error> {
+    /// Does it on `controls` until the session ends or `stop` is set. Nothing is held
+    /// afterwards, and nothing stays held while the client is silent.
+    pub fn run<C: Controls>(&self, controls: &mut C, stop: &AtomicBool) -> Result<(), C::Error> {
         let mut desk = Desk::new(controls);
         loop {
-            match self.arrived.recv_timeout(LOOK) {
+            if stop.load(Ordering::Relaxed) {
+                return desk.release_all();
+            }
+            let next = desk.controls.repeat()?.unwrap_or(LOOK);
+            match self.arrived.recv_timeout(next.min(LOOK)) {
                 Ok(arrived) => desk.arrived(arrived)?,
                 Err(RecvTimeoutError::Timeout) if self.heard.is_long_ago((self.now)()) => {
                     desk.release_all()?;
@@ -210,6 +221,47 @@ impl Inputs {
                 Err(RecvTimeoutError::Disconnected) => return desk.release_all(),
             }
         }
+    }
+}
+
+/// Runs [`Inputs`]. After it is dropped, the client reaches nothing and holds nothing any
+/// more, even if the session goes on for a moment.
+pub struct InputThread {
+    stop: Arc<AtomicBool>,
+    done: Receiver<()>,
+}
+
+impl InputThread {
+    pub fn start<C: Controls + Send + 'static>(
+        inputs: Inputs,
+        mut controls: C,
+        failed: impl FnOnce(C::Error) + Send + 'static,
+    ) -> io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (is_done, done) = sync_channel(1);
+        thread::Builder::new().name("input".into()).spawn({
+            let stop = Arc::clone(&stop);
+            move || {
+                let result = inputs.run(&mut controls, &stop);
+                drop(controls);
+                let _ = is_done.send(());
+                match result {
+                    // Until the session has ended in its own way, somebody has to take what
+                    // still arrives. Otherwise it would end because of that.
+                    Ok(()) => while inputs.arrived.recv().is_ok() {},
+                    Err(error) => failed(error),
+                }
+            }
+        })?;
+        Ok(Self { stop, done })
+    }
+}
+
+impl Drop for InputThread {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        // A desktop that hangs must not keep the host from cleaning up.
+        let _ = self.done.recv_timeout(SILENT);
     }
 }
 
@@ -388,7 +440,7 @@ pub async fn send(datagrams: Datagrams, outbox: Outbox) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use std::{convert::Infallible, sync::mpsc::sync_channel, thread, time::Instant};
+    use std::{convert::Infallible, time::Instant};
 
     use super::*;
 
@@ -562,7 +614,7 @@ mod tests {
         sender.send(key(30, true)).unwrap();
         let desk = thread::spawn(move || {
             let mut timed = Timed(Vec::new());
-            inputs.run(&mut timed).unwrap();
+            inputs.run(&mut timed, &AtomicBool::new(false)).unwrap();
             timed.0
         });
         thread::sleep(SILENT * 2);
@@ -571,5 +623,46 @@ mod tests {
         assert_eq!(seen.len(), 2);
         let held = seen[1].1 - seen[0].1;
         assert!(!seen[1].0 && held < SILENT + LOOK * 4, "held for {held:?}");
+    }
+    #[test]
+    fn a_stopped_thread_holds_nothing_and_the_session_goes_on() {
+        struct Told(SyncSender<bool>);
+        impl Controls for Told {
+            type Error = Infallible;
+            fn key(&mut self, _: u16, down: bool) -> Result<(), Infallible> {
+                self.0.send(down).unwrap();
+                Ok(())
+            }
+            fn button(&mut self, _: Button, _: bool) -> Result<(), Infallible> {
+                Ok(())
+            }
+            fn wheel(&mut self, _: i16, _: i16) -> Result<(), Infallible> {
+                Ok(())
+            }
+            fn move_to(&mut self, _: u16, _: u16) -> Result<(), Infallible> {
+                Ok(())
+            }
+            fn move_by(&mut self, _: f64, _: f64) -> Result<(), Infallible> {
+                Ok(())
+            }
+        }
+        let (sender, arrived) = sync_channel(1);
+        let inputs = Inputs {
+            arrived,
+            heard: Heard::default(),
+            now: || Duration::ZERO,
+        };
+        let (tell, told) = sync_channel(8);
+        let thread = InputThread::start(inputs, Told(tell), |_| ()).unwrap();
+        sender.send(key(30, true)).unwrap();
+        assert_eq!(told.recv(), Ok(true));
+        drop(thread);
+        // Released before the drop returned, not some time later.
+        assert_eq!(told.try_recv(), Ok(false));
+        // More than can wait, so somebody takes it. Nothing of it reaches the desktop.
+        for _ in 0..5 {
+            sender.send(key(31, true)).unwrap();
+        }
+        assert!(told.recv().is_err());
     }
 }

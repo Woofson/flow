@@ -169,6 +169,27 @@ impl Mode {
 }
 
 impl Pointer {
+    /// Makes one from red, green, blue and opacity of every pixel. A very large one gets
+    /// smaller. `None` if nothing of it can be seen, or if the size is not the picture's.
+    pub fn shrunk(rgba: &[u8], (width, height): (u32, u32), hot: (i32, i32)) -> Option<Self> {
+        let (pixels, _) = rgba.as_chunks::<4>();
+        let fits = pixels.len() as u64 == u64::from(width) * u64::from(height);
+        if !fits || pixels.iter().all(|pixel| pixel[3] == 0) {
+            return None;
+        }
+        let step = width.max(height).div_ceil(MAX_POINTER.into()).max(1);
+        let (w, h) = (width.div_ceil(step), height.div_ceil(step));
+        let row = |y: u32| (0..w).map(move |x| (y * step * width + x * step) as usize);
+        let all = (0..h).flat_map(row);
+        let inside = |v: i32, side: u32| (v.max(0) as u32 / step).min(side - 1) as u16;
+        Some(Self {
+            width: w as u16,
+            height: h as u16,
+            hot: (inside(hot.0, w), inside(hot.1, h)),
+            pixels: all.flat_map(|at| pixels[at]).collect(),
+        })
+    }
+
     fn check(&self) -> Result<(), Error> {
         let (width, height) = (self.width, self.height);
         if width > MAX_POINTER || height > MAX_POINTER {
@@ -422,5 +443,34 @@ impl Message {
             other => Self::Unknown(other),
         };
         Ok(Some((message, HEADER_LEN + len)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_pointer_is_none() {
+        assert_eq!(Pointer::shrunk(&[0; 16], (2, 2), (0, 0)), None);
+    }
+
+    #[test]
+    fn a_pointer_of_the_wrong_size_is_none() {
+        for size in [(4, 4), (1, 1), (0, 4), (u32::MAX, u32::MAX)] {
+            assert_eq!(Pointer::shrunk(&[200; 16], size, (0, 0)), None);
+        }
+    }
+
+    #[test]
+    fn large_pointers_become_smaller_and_stay_valid() {
+        for size in [(24, 24), (127, 127), (128, 128), (300, 7), (1024, 1024)] {
+            let pixels = vec![200; (size.0 * size.1 * 4) as usize];
+            for hot in [(0, 0), (-5, 3), (5000, 5000)] {
+                let pointer = Pointer::shrunk(&pixels, size, hot).unwrap();
+                let message = Message::Pointer(Some(pointer));
+                assert!(message.to_bytes().is_ok(), "{size:?} {hot:?}");
+            }
+        }
     }
 }

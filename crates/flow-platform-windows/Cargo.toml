@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 flow-core.workspace = true
+flow-proto.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [

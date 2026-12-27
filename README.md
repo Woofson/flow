@@ -8,9 +8,8 @@ which needs sharp lines and a working SpaceMouse. It is written from scratch in 
 with its own protocol.
 
 > **Early development.** Today a Linux or Windows host can stream a virtual display to a
-> client on Linux or Windows. With a Linux host you can also use your mouse and keyboard,
-> and play games. With a Windows host you can only watch so far. There is no sound yet. It
-> has been tried on the same computer and over a wired network.
+> client on Linux or Windows. You can use your mouse and keyboard there, and play games.
+> There is no sound yet. It has been tried on the same computer and over a wired network.
 
 ## What it is going to do
 
@@ -40,9 +39,9 @@ goes directly between your two computers.
 | Capture and encode on Windows | Done |
 | Sending live video from the host | Done |
 | Clients for Linux and Windows | Done |
-| Mouse and keyboard on a Linux host | Done |
-| Mouse and keyboard on a Windows host | Next |
-| Sound, gamepad, SpaceMouse, web client | Planned |
+| Mouse and keyboard on Linux and Windows hosts | Done |
+| Sound | Next |
+| Gamepad, SpaceMouse, web client | Planned |
 | AMD and Intel graphics on the host | Planned |
 
 Capturing and encoding passed a 10-minute test with a moving test picture at 1920x1080,
@@ -91,9 +90,9 @@ stream is doing: first small, then with all numbers, then not at all.
 
 ### Mouse and keyboard
 
-With a Linux host, your mouse and keyboard control the host while the window has them,
-including shortcuts such as Alt+Tab and the Windows key. The computer in front of you keeps
-a few for itself, such as Ctrl+Alt+Del on Windows.
+Your mouse and keyboard control the host while the window has them, including shortcuts such
+as Alt+Tab and the Windows key. The computer in front of you keeps a few for itself, such as
+Ctrl+Alt+Del on Windows. The keyboard layout is the one of the host.
 
 - **Ctrl+Alt+Shift+Z** gives the mouse and keyboard back to your own computer. Click in the
   window to use the host again.
@@ -105,11 +104,13 @@ If the connection is lost, the host lets go of every key and button after one se
 Every client that you have approved can use the mouse and keyboard. Start the host with
 `--view-only` if they should only watch.
 
-The host needs Hyprland, and your user must be allowed to write to `/dev/uinput`. The keyboard
-layout is the one of the host. The pointer is always an ordinary arrow for now, because
-Hyprland 0.57 does not tell what it looks like. Games started through Xwayland, which are
-most Windows games, choose their size from the virtual display. If one still has an old size
-saved, choose the right one once in its settings.
+A Linux host needs Hyprland, and your user must be allowed to write to `/dev/uinput`. The
+pointer is always an ordinary arrow for now, because Hyprland 0.57 does not tell what it
+looks like. Games started through Xwayland, which are most Windows games, choose their size
+from the virtual display. If one still has an old size saved, choose the right one once in
+its settings.
+
+A Windows host cannot be controlled yet while it is locked or asks for permission.
 
 ### Windows
 

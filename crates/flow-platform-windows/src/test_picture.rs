@@ -5,6 +5,7 @@
 //! recording can then be checked for torn, repeated and missing pictures.
 
 use std::{
+    cell::Cell,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -26,17 +27,29 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
+            Input::{
+                GetRawInputData, HRAWINPUT, KeyboardAndMouse::VK_F24, RAWINPUT, RAWINPUTDEVICE,
+                RAWINPUTHEADER, RID_INPUT, RIDEV_INPUTSINK, RIM_TYPEKEYBOARD,
+                RegisterRawInputDevices,
+            },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE,
-                PeekMessageW, RegisterClassW, SW_SHOWNOACTIVATE, ShowWindow, WNDCLASSW,
-                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                PeekMessageW, RI_KEY_BREAK, RegisterClassW, SW_SHOWNOACTIVATE, ShowWindow,
+                WM_INPUT, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
     core::{Interface, w},
 };
 
+use flow_core::key_test::SPOT;
+
 use crate::{Error, gpu::Gpu};
+
+thread_local! {
+    /// The colour of the spot. Windows calls the window's procedure on the thread that draws.
+    static WHITE: Cell<bool> = const { Cell::new(false) };
+}
 
 const BACKGROUND: u32 = 0x0020_3060;
 const COLOURS: [u32; 6] = [0xff4040, 0x40ff40, 0x4040ff, 0xffff40, 0xff40ff, 0xffffff];
@@ -49,8 +62,9 @@ pub struct TestPicture {
 }
 
 impl TestPicture {
-    /// `screen` is a name such as `\\.\DISPLAY7`.
-    pub fn show(screen: &str) -> Result<Self, Error> {
+    /// `screen` is a name such as `\\.\DISPLAY7`. With `keys`, a spot on the picture changes
+    /// between black and white each time that [`flow_core::key_test::KEY`] is pressed.
+    pub fn show(screen: &str, keys: bool) -> Result<Self, Error> {
         let stop = Arc::new(AtomicBool::new(false));
         let drawn = Arc::new(AtomicU64::new(0));
         let thread = thread::Builder::new().name("test-picture".into()).spawn({
@@ -58,7 +72,8 @@ impl TestPicture {
             move || {
                 // Its own device, like any program whose picture is captured.
                 let gpu = Gpu::of_screen(&screen)?;
-                draw(&gpu, &stop, &drawn).map_err(|e| Error::Graphics("draw the test picture", e))
+                draw(&gpu, keys, &stop, &drawn)
+                    .map_err(|e| Error::Graphics("draw the test picture", e))
             }
         })?;
         Ok(Self {
@@ -128,6 +143,19 @@ impl Window {
         }
     }
 
+    /// Asks for all key presses, whichever window is in front.
+    fn listen(&self) -> windows::core::Result<()> {
+        let keyboard = RAWINPUTDEVICE {
+            // Generic desktop controls, and there the keyboard, from the USB HID usage tables.
+            usUsagePage: 1,
+            usUsage: 6,
+            dwFlags: RIDEV_INPUTSINK,
+            hwndTarget: self.0,
+        };
+        // SAFETY: the size is the one of the structure, and the window is ours.
+        unsafe { RegisterRawInputDevices(&[keyboard], size_of::<RAWINPUTDEVICE>() as u32) }
+    }
+
     /// Answers Windows, which otherwise treats the window as hanging.
     fn answer(&self) {
         let mut message = MSG::default();
@@ -147,15 +175,43 @@ impl Drop for Window {
     }
 }
 
+/// Whether this message says that the key for measuring went down.
+fn is_press(about: LPARAM) -> bool {
+    let mut input = RAWINPUT::default();
+    let mut size = size_of::<RAWINPUT>() as u32;
+    // SAFETY: `input` has room for `size` bytes, and only the part for keyboards is read,
+    // once Windows has said that it is one.
+    unsafe {
+        let read = GetRawInputData(
+            HRAWINPUT(about.0 as _),
+            RID_INPUT,
+            Some((&raw mut input).cast()),
+            &mut size,
+            size_of::<RAWINPUTHEADER>() as u32,
+        );
+        if read == u32::MAX || input.header.dwType != RIM_TYPEKEYBOARD.0 {
+            return false;
+        }
+        let key = input.data.keyboard;
+        key.VKey == VK_F24.0 && u32::from(key.Flags) & RI_KEY_BREAK == 0
+    }
+}
+
 extern "system" fn window_procedure(w: HWND, message: u32, a: WPARAM, b: LPARAM) -> LRESULT {
+    if message == WM_INPUT && is_press(b) {
+        WHITE.set(!WHITE.get());
+    }
     // SAFETY: passes on what Windows gave us.
     unsafe { DefWindowProcW(w, message, a, b) }
 }
 
-fn draw(gpu: &Gpu, stop: &AtomicBool, drawn: &AtomicU64) -> windows::core::Result<()> {
+fn draw(gpu: &Gpu, keys: bool, stop: &AtomicBool, drawn: &AtomicU64) -> windows::core::Result<()> {
     let area = gpu.area();
     let (width, height) = (area.right - area.left, area.bottom - area.top);
     let window = Window::new(area)?;
+    if keys {
+        window.listen()?;
+    }
     let description = DXGI_SWAP_CHAIN_DESC1 {
         Width: width as u32,
         Height: height as u32,
@@ -214,6 +270,11 @@ fn draw(gpu: &Gpu, stop: &AtomicBool, drawn: &AtomicU64) -> windows::core::Resul
                 let (left, right) = (sx(bit * 100), sx(bit * 100 + 100));
                 fill(colour, left, sy(y), right - left, sy(80));
             }
+        }
+        if keys {
+            let [left, top, wide, high] = SPOT.map(|v| v as i32);
+            let colour = if WHITE.get() { 0xffffff } else { 0 };
+            fill(colour, sx(left), sy(top), sx(wide), sy(high));
         }
         // Waits for the screen's next refresh.
         // SAFETY: takes no pointers.

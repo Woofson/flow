@@ -12,6 +12,27 @@ pub struct Summary {
     pub max: Duration,
 }
 
+impl Summary {
+    /// Exact for times of any length, unlike [`Times`], but all of them have to be kept.
+    /// Returns `None` if there are none.
+    pub fn of(times: &[Duration]) -> Option<Self> {
+        let mut times = times.to_vec();
+        times.sort_unstable();
+        let max = times.last().copied()?;
+        let rank = |percent: usize| {
+            times
+                .get((times.len() * percent).div_ceil(100) - 1)
+                .copied()
+        };
+        Some(Self {
+            median: rank(50)?,
+            p95: rank(95)?,
+            p99: rank(99)?,
+            max,
+        })
+    }
+}
+
 /// Collects times in a fixed amount of memory, however long the run is.
 ///
 /// Times are kept to the microsecond, rounded up, so a summary never looks
@@ -161,6 +182,21 @@ mod tests {
         let mut all = Times::default();
         times.into_iter().for_each(|t| all.add(t));
         all.summary()
+    }
+
+    #[test]
+    fn long_times_are_exact_if_all_are_kept() {
+        assert_eq!(Summary::of(&[]), None);
+        let times: Vec<_> = (1..=200).rev().map(Duration::from_millis).collect();
+        let ms = Duration::from_millis;
+        let wanted = Summary {
+            median: ms(100),
+            p95: ms(190),
+            p99: ms(198),
+            max: ms(200),
+        };
+        assert_eq!(Summary::of(&times), Some(wanted));
+        assert_eq!(Summary::of(&times[..1]).map(|s| s.median), Some(ms(200)));
     }
 
     #[test]

@@ -20,7 +20,7 @@ use std::{
 use flow_core::display::{DisplayBackend, DisplayMode, VirtualDisplay};
 
 use crate::{
-    Error,
+    Error, controls,
     device::Device,
     guard::{self, Guard},
     layout::{self, Layout, Screen},
@@ -54,6 +54,8 @@ impl VirtualScreenBackend {
         if !guard::host_was_lost()? {
             return Ok(());
         }
+        // Windows keeps them held after the program that pressed them is gone.
+        controls::release_everything();
         // Windows can take a moment to release the lock. A lock that stays taken
         // belongs to a new host, which has cleaned up before starting.
         let start = Instant::now();

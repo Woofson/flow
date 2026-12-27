@@ -131,7 +131,7 @@ async fn run<F: Future<Output = ()>>(
     let inputs = live.take_inputs().unwrap();
     let desk = thread::spawn({
         let mut desktop = desktop.clone();
-        move || inputs.run(&mut desktop).unwrap()
+        move || inputs.run(&mut desktop, &AtomicBool::new(false)).unwrap()
     });
     let arrow = Pointer {
         width: 1,
