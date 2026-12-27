@@ -1,6 +1,7 @@
 //! Linux implementations of the platform traits. Empty on other systems.
 #![cfg(target_os = "linux")]
 
+pub mod awake;
 pub mod capture;
 pub mod controls;
 mod grip;

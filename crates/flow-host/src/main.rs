@@ -201,6 +201,13 @@ fn input_failed(error: impl std::fmt::Display) {
     say(&format!("the mouse and keyboard stopped: {error}"));
 }
 
+/// The stream works without it.
+fn may_fall_asleep(error: &impl std::fmt::Display) {
+    say(&format!(
+        "this computer may lock itself or sleep during the session: {error}"
+    ));
+}
+
 #[cfg(target_os = "linux")]
 use linux::{self as system, run};
 #[cfg(windows)]

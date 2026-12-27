@@ -11,6 +11,7 @@ use flow_core::{
 };
 use flow_encode::nvidia::{NvencEncoder, Wish, ask_driver};
 use flow_platform_windows::{
+    awake::Awake,
     capture::ScreenCapture,
     controls::DesktopControls,
     gpu::Gpu,
@@ -25,6 +26,7 @@ use flow_proto::control::Capability;
 use crate::{
     Command as HostCommand, display, input_failed,
     keys::Keys,
+    may_fall_asleep,
     record::{Memory, Options, System, record},
     recording::Recording,
     say,
@@ -55,6 +57,7 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
             let options = args.options();
             let keys = Keys::new(args.keys.settings)?;
             serve(&options, keys, &stopped, now, |live, stop, report| {
+                let _awake = Awake::start().inspect_err(may_fall_asleep);
                 let mut display = display::create(&backend, live.mode)?;
                 let result = show(display.name(), &options, live, stop, report);
                 display::remove(&mut display)?;

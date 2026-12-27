@@ -110,6 +110,10 @@ looks like. Games started through Xwayland, which are most Windows games, choose
 from the virtual display. If one still has an old size saved, choose the right one once in
 its settings.
 
+While a client is connected, the host does not lock itself, sleep or switch its screens off
+because nobody touches it. Locking it by hand still works, and afterwards your own settings
+count again. On Linux, this works with programs that listen to Hyprland, such as hypridle.
+
 A Windows host cannot be controlled yet while it is locked or asks for permission.
 
 ### Windows

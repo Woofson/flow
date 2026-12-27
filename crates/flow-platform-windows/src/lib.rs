@@ -2,6 +2,8 @@
 //! call Windows are built on other systems, so that their tests run anywhere.
 
 #[cfg(windows)]
+pub mod awake;
+#[cfg(windows)]
 pub mod capture;
 #[cfg(any(windows, test))]
 mod codes;
