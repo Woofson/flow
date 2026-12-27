@@ -81,6 +81,10 @@ struct ServeArgs {
     /// Fill the display with a moving test picture.
     #[arg(long)]
     test_picture: bool,
+    /// Let the test picture answer to a key, for clients that measure the delay. It takes
+    /// the keyboard of this computer while a client is connected. Only on Linux so far.
+    #[arg(long, requires = "test_picture", conflicts_with = "view_only")]
+    key_test: bool,
     /// Clients can only watch, and not use the mouse and keyboard.
     #[arg(long)]
     view_only: bool,
@@ -100,6 +104,7 @@ impl ServeArgs {
             },
             name: system::host_name(),
             test_picture: self.test_picture,
+            key_test: self.key_test,
         }
     }
 }

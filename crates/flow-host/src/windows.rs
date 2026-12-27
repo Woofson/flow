@@ -51,6 +51,9 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
             avoid_power_saving();
             let stopped = display::stop_signal()?;
             let options = args.options();
+            if options.key_test {
+                return Err("--key-test does not work on Windows yet".into());
+            }
             let keys = Keys::new(args.keys.settings)?;
             serve(&options, keys, &stopped, now, |live, stop, report| {
                 let mut display = display::create(&backend, live.mode)?;

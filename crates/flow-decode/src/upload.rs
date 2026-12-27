@@ -242,7 +242,7 @@ fn extent((width, height): (u32, u32)) -> vk::Extent3D {
 /// # Safety
 ///
 /// `needs` must come from the device of `vulkan`.
-unsafe fn allocate(
+pub unsafe fn allocate(
     vulkan: &Vulkan,
     needs: vk::MemoryRequirements,
     wanted: vk::MemoryPropertyFlags,

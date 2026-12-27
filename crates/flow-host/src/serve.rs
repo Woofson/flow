@@ -31,6 +31,8 @@ pub struct Options {
     /// The highest bitrate in bits per second.
     pub max_bits: u32,
     pub test_picture: bool,
+    /// The test picture answers to a key.
+    pub key_test: bool,
     /// What clients can do here, besides watching.
     pub capabilities: Vec<Capability>,
     /// What clients call this host.

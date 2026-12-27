@@ -12,6 +12,7 @@ use crate::{
     colour::{fit, rows},
     decoder::{NVIDIA, Picture, Vulkan},
     error::{Context, Error},
+    eye::Eye,
     look::{self, LAYERS, Place, Scene},
     player::{Lead, Pane},
     upload::Upload,
@@ -67,6 +68,9 @@ pub struct Screen {
     /// The size that was asked for when the swapchain was made.
     wanted: (u32, u32),
     stale: bool,
+    /// The point of the picture to look at, and what does that.
+    watch: Option<(f32, f32)>,
+    eye: Option<Eye>,
     chip: String,
     vendor: u32,
     // Used last, in this order, when everything above is gone.
@@ -86,6 +90,8 @@ struct Layer {
 
 /// One image of the window.
 struct Target {
+    /// Belongs to the swapchain.
+    image: vk::Image,
     view: vk::ImageView,
     framebuffer: vk::Framebuffer,
     /// Signalled when the drawing is done.
@@ -128,6 +134,8 @@ impl Screen {
             size: vk::Extent2D::default(),
             wanted: (0, 0),
             stale: true,
+            watch: None,
+            eye: None,
             chip: chip.map_or_else(|_| "unknown".into(), |name| name.into_owned()),
             vendor: about.vendor_id,
             vulkan,
@@ -190,6 +198,16 @@ impl Screen {
         } else {
             vk::PresentModeKHR::FIFO
         })
+    }
+
+    pub fn watch(&mut self, point: (f32, f32)) {
+        self.watch = Some(point);
+        // Only images that are made for it can be read.
+        self.stale = true;
+    }
+
+    pub fn watched(&self) -> Option<u8> {
+        self.eye.as_ref().and_then(Eye::brightness)
     }
 
     pub fn decoded(&self) -> Option<Instant> {
@@ -468,6 +486,14 @@ impl Screen {
             } else {
                 vk::CompositeAlphaFlagsKHR::INHERIT
             };
+            let mut usage = vk::ImageUsageFlags::COLOR_ATTACHMENT;
+            let read = vk::ImageUsageFlags::TRANSFER_SRC;
+            if self.watch.is_some() && about.supported_usage_flags.contains(read) {
+                usage |= read;
+                if self.eye.is_none() {
+                    self.eye = Some(Eye::new(&self.vulkan)?);
+                }
+            }
             let old = self.swapchain;
             let mut swapchain = vk::SwapchainCreateInfoKHR::default()
                 .surface(self.surface)
@@ -476,7 +502,7 @@ impl Screen {
                 .image_color_space(self.format.color_space)
                 .image_extent(size)
                 .image_array_layers(1)
-                .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+                .image_usage(usage)
                 .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
                 .pre_transform(about.current_transform)
                 .composite_alpha(alpha)
@@ -503,6 +529,7 @@ impl Screen {
                 .context("images for the window")?;
             for image in images {
                 self.targets.push(Target {
+                    image,
                     view: vk::ImageView::null(),
                     framebuffer: vk::Framebuffer::null(),
                     drawn: vk::Semaphore::null(),
@@ -863,6 +890,11 @@ impl Screen {
                 self.paint(self.layering, layer.set, layer.place, settings);
             }
             device.cmd_end_render_pass(self.buffer);
+            if let (Some(eye), Some(point), Some(picture)) = (&self.eye, self.watch, picture) {
+                let window = (self.size.width, self.size.height);
+                let at = pixel(fit(picture.size(), window), point, window);
+                eye.record(device, self.buffer, target.image, at);
+            }
             device.end_command_buffer(self.buffer).context("commands")?;
 
             let output = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT;
@@ -960,6 +992,17 @@ fn for_picture(picture: &Picture) -> [f32; SETTINGS] {
     settings(size, stored, last_chroma, rows(standard, full_range))
 }
 
+/// Where a point of the picture is in the window.
+fn pixel([x, y, width, height]: Place, point: (f32, f32), window: (u32, u32)) -> (u32, u32) {
+    let at = |start: f32, length: f32, part: f32, most: u32| {
+        ((start + length * part).max(0.0) as u32).min(most.saturating_sub(1))
+    };
+    (
+        at(x, width, point.0, window.0),
+        at(y, height, point.1, window.1),
+    )
+}
+
 /// The part of a place that is inside of the window, which is all that may be drawn to.
 fn cut([x, y, width, height]: Place, window: vk::Extent2D) -> vk::Rect2D {
     let inside = |at: f32, most: u32| (at.max(0.0) as u32).min(most);
@@ -1003,6 +1046,9 @@ impl Drop for Screen {
             for upload in layers.chain(self.video.take()) {
                 upload.destroy(device);
             }
+            if let Some(eye) = self.eye.take() {
+                eye.destroy(device);
+            }
             for target in self.targets.drain(..) {
                 target.destroy(device);
             }
@@ -1025,6 +1071,16 @@ impl Drop for Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_point_of_the_picture_is_found_in_the_window() {
+        let window = (5120, 1440);
+        let place = fit((1920, 1080), window);
+        assert_eq!(pixel(place, (0.0, 0.0), window), (1280, 0));
+        assert_eq!(pixel(place, (0.5, 0.5), window), (2560, 720));
+        assert_eq!(pixel(place, (1.0, 1.0), window), (3840, 1439));
+        assert_eq!(pixel([0.0; 4], (0.5, 0.5), (0, 0)), (0, 0));
+    }
 
     #[test]
     fn nothing_is_drawn_outside_of_the_window() {

@@ -6,6 +6,7 @@ mod canvas;
 mod colour;
 mod decoder;
 mod error;
+mod eye;
 mod look;
 mod player;
 mod screen;

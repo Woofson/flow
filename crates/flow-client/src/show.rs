@@ -11,13 +11,14 @@ use std::{
     time::Duration,
 };
 
-use flow_core::{stats::Times, view::Wishes};
+use flow_core::{key_test, stats::Times, view::Wishes};
 use flow_decode::{Artist, Fed, Feeder, Method, Notice, Pane, Picture, Player, Scene, Tone};
 use tokio::sync::oneshot;
 
 use crate::{
     board::Board,
     hold::Hold,
+    key_test::KeyTest,
     load::{Load, Step},
     meter::{Meter, Shown},
     say,
@@ -132,6 +133,7 @@ pub struct Shared<'a> {
     pub pace: &'a Pace,
     pub meter: &'a Meter,
     pub load: &'a Load,
+    pub key_test: Option<&'a KeyTest>,
 }
 
 /// Runs until no more frames can come. Says on `ready` when it can take the first one.
@@ -195,7 +197,10 @@ fn play(
     scene: &Mutex<Arc<Scene>>,
 ) -> Result<(), Box<dyn Error>> {
     let at = shared.size.get();
-    let player = Player::new(pane, at, method)?;
+    let mut player = Player::new(pane, at, method)?;
+    if shared.key_test.is_some() {
+        player.watch(key_test::MIDDLE);
+    }
     say(&format!(
         "decoding on {} with {}",
         player.chip(),
@@ -326,7 +331,11 @@ impl Stage<'_> {
 
     fn draw(&mut self, picture: Picture, times: &Way) -> Result<(), Box<dyn Error>> {
         let Shared {
-            pace, meter, load, ..
+            pace,
+            meter,
+            load,
+            key_test,
+            ..
         } = self.shared;
         let start = now();
         pace.draws();
@@ -360,6 +369,9 @@ impl Stage<'_> {
         report.draw.add(shown.show);
         let here = end.saturating_sub(times.arrived);
         report.here.add(here);
+        if let (Some(test), Some(brightness)) = (key_test, self.player.watched()) {
+            test.drawn(brightness, end, times.network.map(|network| network + here));
+        }
         if let Some(network) = times.network {
             report.total.add(network + here);
         }

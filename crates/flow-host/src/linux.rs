@@ -74,7 +74,7 @@ fn show(
         bits_per_second: live.bits_per_second(),
     })?;
     let picture = if options.test_picture {
-        Some(TestPicture::show(&hyprland, display)?)
+        Some(TestPicture::show(&hyprland, display, options.key_test)?)
     } else {
         None
     };
@@ -135,7 +135,7 @@ fn capture(display: &str, options: &Options, stopped: &Receiver<()>) -> Result<(
         None => None,
     };
     let picture = if options.test_picture {
-        Some(TestPicture::show(&hyprland, display)?)
+        Some(TestPicture::show(&hyprland, display, false)?)
     } else {
         None
     };

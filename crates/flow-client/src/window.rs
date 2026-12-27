@@ -36,6 +36,7 @@ use crate::{
     board::Board,
     control::Control,
     identity,
+    key_test::KeyTest,
     load::Load,
     meter::Meter,
     say,
@@ -96,6 +97,7 @@ pub fn connect(args: ConnectArgs) -> Result<(), Box<dyn Error>> {
         board: Arc::default(),
         meter: Arc::new(Meter::new(args.host.ip().to_string())),
         link: Arc::default(),
+        key_test: args.key_test.map(|presses| Arc::new(KeyTest::new(presses))),
         control: None,
         window: None,
         opened: Instant::now(),
@@ -160,6 +162,7 @@ struct App {
     meter: Arc<Meter>,
     /// The connection, to say goodbye.
     link: Arc<OnceLock<Datagrams>>,
+    key_test: Option<Arc<KeyTest>>,
     /// Uses the window, so it goes first.
     control: Option<Control>,
     window: Option<Arc<Window>>,
@@ -208,7 +211,7 @@ impl App {
         let player = thread::Builder::new().name("player".into());
         self.player = Some(player.spawn({
             let (board, pace, load) = (board.clone(), pace.clone(), load.clone());
-            let meter = self.meter.clone();
+            let (meter, key_test) = (self.meter.clone(), self.key_test.clone());
             move || {
                 let shared = Shared {
                     size: &size,
@@ -217,6 +220,7 @@ impl App {
                     pace: &pace,
                     meter: &meter,
                     load: &load,
+                    key_test: key_test.as_deref(),
                 };
                 let result = show(pane, method, ready, waiting, &shared);
                 if let Err(e) = result {
@@ -228,7 +232,7 @@ impl App {
         let (screen, wanted) = oneshot::channel();
         self.screen = Some(screen);
         let (quit, link) = (self.quit.clone(), self.link.clone());
-        let explain = self.fullscreen;
+        let (explain, measures) = (self.fullscreen, self.key_test.is_some());
         let meter = self.meter.clone();
         self.runtime.spawn(async move {
             // Frames that come before the decoder is open would only be thrown away.
@@ -266,6 +270,11 @@ impl App {
                     // It ends with the connection, and `view` says why that ended.
                     let _ = input::send(datagrams, outbox).await;
                 });
+            }
+            if measures && !takes_input {
+                let why = "the host does not take keys, so there is nothing to measure";
+                let _ = quit.send_event(News::Blind(why.into()));
+                return;
             }
             let mut receiver = Receiver {
                 frames,
@@ -540,6 +549,16 @@ impl ApplicationHandler<News> for App {
                 }
             }
             News::Hands(hands, picture) => {
+                let hands = Arc::new(hands);
+                if let Some(test) = self.key_test.clone() {
+                    let (hands, quit) = (hands.clone(), self.quit.clone());
+                    thread::spawn(move || {
+                        let _ = quit.send_event(match test.run(&hands) {
+                            Ok(()) => News::Wanted,
+                            Err(e) => News::Blind(e.to_string()),
+                        });
+                    });
+                }
                 if let Some(control) = &mut self.control {
                     control.begin(hands, picture);
                 }

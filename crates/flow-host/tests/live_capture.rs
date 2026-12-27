@@ -50,7 +50,7 @@ fn capture_keeps_up_and_fails_cleanly() {
     assert!(start.elapsed() < Duration::from_millis(100));
 
     // A slow receiver must get fresh frames, and the rest must be dropped.
-    let picture = TestPicture::show(&hyprland, &name).unwrap();
+    let picture = TestPicture::show(&hyprland, &name, false).unwrap();
     let mut capture = ScreenCapture::start(&hyprland, &name).unwrap();
     let (start, mut taken, mut oldest) = (Instant::now(), 0u64, Duration::ZERO);
     let (mut last, mut first) = (0, None);

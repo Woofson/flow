@@ -128,6 +128,18 @@ impl Player {
         self.screen.decoded()
     }
 
+    /// From now on, `watched` says how bright this point of the picture is, from 0 to 1 in
+    /// both directions.
+    pub fn watch(&mut self, point: (f32, f32)) {
+        self.screen.watch(point);
+    }
+
+    /// How bright that point was in the window after the last drawing, from 0 to 255.
+    /// Nothing if the desktop does not let us read our window.
+    pub fn watched(&self) -> Option<u8> {
+        self.screen.watched()
+    }
+
     /// Makes a window of this size black, except for a notice.
     pub fn clear(&mut self, size: (u32, u32)) -> Result<bool, Error> {
         self.screen.show(None, size)

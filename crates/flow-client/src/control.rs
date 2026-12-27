@@ -56,8 +56,8 @@ impl Control {
     }
 
     /// The host takes input from now on.
-    pub fn begin(&mut self, hands: Hands, picture: (u32, u32)) {
-        self.hands = Some(Arc::new(hands));
+    pub fn begin(&mut self, hands: Arc<Hands>, picture: (u32, u32)) {
+        self.hands = Some(hands);
         self.picture = picture;
         self.apply();
     }

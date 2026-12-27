@@ -12,6 +12,7 @@ use flow_core::{
 mod board;
 mod control;
 mod hold;
+mod key_test;
 mod keys;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -76,6 +77,10 @@ struct ConnectArgs {
     /// Print every so many seconds what happened since the last time, for long tests.
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
     log: Option<u64>,
+    /// Press a key so many times by itself, measure how long the picture takes to answer,
+    /// and stop. The host has to run with `--test-picture --key-test`.
+    #[arg(long, value_name = "PRESSES", value_parser = clap::value_parser!(u32).range(1..=10_000))]
+    key_test: Option<u32>,
     #[command(flatten)]
     keys: KeyArgs,
 }

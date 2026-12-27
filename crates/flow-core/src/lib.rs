@@ -10,6 +10,7 @@ pub mod encode;
 pub mod identity;
 pub mod input;
 pub mod key_file;
+pub mod key_test;
 pub mod latest;
 pub mod live;
 pub mod picture;

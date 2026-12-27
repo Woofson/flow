@@ -1,8 +1,8 @@
 //! A moving test picture that covers one output, for tests and measurements.
 //!
-//! It takes no keyboard or mouse input. Each picture shows its number as 16
-//! black or white cells, at the top and again at the bottom. A recording can
-//! then be checked for torn, repeated and missing pictures.
+//! It takes no mouse input, and the keyboard only to measure the delay of keys. Each
+//! picture shows its number as 16 black or white cells, at the top and again at the
+//! bottom. A recording can then be checked for torn, repeated and missing pictures.
 
 use std::{
     fs::File,
@@ -15,16 +15,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+use flow_core::key_test::{KEY, SPOT};
 use wayland_client::{
-    Connection, Dispatch, QueueHandle, delegate_noop,
+    Connection, Dispatch, QueueHandle, WEnum, delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{
         wl_buffer::{self, WlBuffer},
         wl_callback::{self, WlCallback},
         wl_compositor::WlCompositor,
+        wl_keyboard::{self, KeyState, WlKeyboard},
         wl_output::{self, WlOutput},
         wl_region::WlRegion,
         wl_registry::{self, WlRegistry},
+        wl_seat::WlSeat,
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
         wl_surface::WlSurface,
@@ -53,7 +56,9 @@ pub struct TestPicture {
 }
 
 impl TestPicture {
-    pub fn show(hyprland: &Hyprland, output: &str) -> Result<Self, Error> {
+    /// With `keys`, it takes the keyboard, and a spot on it changes between black and white
+    /// each time that [`KEY`] is pressed.
+    pub fn show(hyprland: &Hyprland, output: &str, keys: bool) -> Result<Self, Error> {
         let monitors = hyprland.monitors()?;
         let monitor = monitors.iter().find(|m| m.name == output);
         let monitor = monitor.ok_or_else(|| Error::NoOutput(output.to_owned()))?;
@@ -63,7 +68,7 @@ impl TestPicture {
         let drawn = Arc::new(AtomicU64::new(0));
         let thread = thread::Builder::new().name("test-picture".into()).spawn({
             let (output, stop, drawn) = (output.to_owned(), stop.clone(), Arc::clone(&drawn));
-            move || draw(&connection, &output, size, &stop, &drawn)
+            move || draw(&connection, &output, size, keys, &stop, &drawn)
         });
         Ok(Self {
             stop,
@@ -103,12 +108,15 @@ struct State {
     due: bool,
     configured: bool,
     closed: bool,
+    /// The colour of the spot.
+    white: bool,
 }
 
 fn draw(
     connection: &Connection,
     output: &str,
     (width, height): (usize, usize),
+    keys: bool,
     stop: &Stop,
     drawn: &AtomicU64,
 ) -> Result<(), Error> {
@@ -120,6 +128,7 @@ fn draw(
         due: true,
         configured: false,
         closed: false,
+        white: false,
     };
     let outputs: Vec<(u32, WlOutput)> = globals
         .contents()
@@ -168,7 +177,15 @@ fn draw(
         shell.get_layer_surface(&surface, Some(wl_output), Layer::Overlay, name, &handle, ());
     layer.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
     layer.set_exclusive_zone(-1);
-    layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+    let keyboard = if keys {
+        let seat: WlSeat = globals.bind(&handle, 1..=1, ()).map_err(wayland)?;
+        // Like a full-screen game, so that the desktop passes the keys on in the same way.
+        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        Some(seat.get_keyboard(&handle, ()))
+    } else {
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        None
+    };
     surface.commit();
     let deadline = Some(Instant::now() + Duration::from_secs(3));
     if !wayland::wait(connection, &mut queue, &mut state, stop, deadline, |s| {
@@ -198,6 +215,11 @@ fn draw(
         for bit in 0..16 {
             let colour = if number >> bit & 1 == 1 { 0xffffff } else { 0 };
             row[sx(bit * 100)..sx(bit * 100 + 100)].fill(colour);
+        }
+        if keyboard.is_some() {
+            let [left, _, wide, _] = SPOT.map(|v| v as usize);
+            let colour = if state.white { 0xffffff } else { 0 };
+            row[sx(left)..sx(left + wide)].fill(colour);
         }
         for y in [20, 980] {
             fill(buffer, sy(y), sy(80), &row).map_err(Error::Io)?;
@@ -273,6 +295,27 @@ impl Dispatch<WlCallback, ()> for State {
     }
 }
 
+impl Dispatch<WlKeyboard, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_keyboard::Event::Key {
+            key,
+            state: WEnum::Value(KeyState::Pressed),
+            ..
+        } = event
+            && key == u32::from(KEY)
+        {
+            state.white = !state.white;
+        }
+    }
+}
+
 impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
     fn event(
         state: &mut Self,
@@ -295,6 +338,7 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
 
 delegate_noop!(State: WlCompositor);
 delegate_noop!(State: WlRegion);
+delegate_noop!(State: ignore WlSeat);
 delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: WlShmPool);
 delegate_noop!(State: ignore WlSurface);
