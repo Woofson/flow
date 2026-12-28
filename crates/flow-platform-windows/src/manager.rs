@@ -1,0 +1,179 @@
+//! What the desktop part of the installed host asks the manager for, because it needs
+//! rights that it does not have. One line for a question, and one for the answer.
+
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    sync::{Arc, Mutex, PoisonError},
+};
+
+use flow_core::display::DisplayMode;
+
+use crate::Error;
+
+/// Longer lines are no lines of ours.
+const LONGEST: usize = 500;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Question {
+    /// Switch the virtual display on, in this mode.
+    On(DisplayMode),
+    Off,
+    /// The user wants the host to stop.
+    Stop,
+}
+
+impl Question {
+    fn to_line(self) -> String {
+        match self {
+            Self::On(mode) => format!("on {mode}"),
+            Self::Off => "off".into(),
+            Self::Stop => "stop".into(),
+        }
+    }
+
+    fn from_line(line: &str) -> Option<Self> {
+        match line {
+            "off" => Some(Self::Off),
+            "stop" => Some(Self::Stop),
+            _ => line.strip_prefix("on ")?.parse().ok().map(Self::On),
+        }
+    }
+}
+
+/// Leads from the desktop part to the manager.
+#[derive(Clone)]
+pub struct Manager(Arc<Mutex<File>>);
+
+impl Manager {
+    pub fn new(pipe: File) -> Self {
+        Self(Arc::new(Mutex::new(pipe)))
+    }
+
+    /// Waits for the answer.
+    pub fn ask(&self, question: Question) -> Result<(), Error> {
+        let mut pipe = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        say(&mut *pipe, &question.to_line())?;
+        match hear(&mut *pipe)?.as_deref() {
+            Some("ok") => Ok(()),
+            Some(why) => Err(Error::Manager(why.to_owned())),
+            None => Err(Error::Manager("the manager of the host is gone".into())),
+        }
+    }
+}
+
+/// Runs in the manager: answers questions until the desktop part is gone. That may be any
+/// program of the user by now, so it can ask for nothing else.
+pub fn answer<T: Read + Write>(
+    pipe: &mut T,
+    mut work: impl FnMut(Question) -> Result<(), Error>,
+) -> io::Result<()> {
+    while let Some(line) = hear(pipe)? {
+        let Some(question) = Question::from_line(&line) else {
+            return Err(io::Error::other("the desktop part is confused"));
+        };
+        match work(question) {
+            Ok(()) => say(pipe, "ok")?,
+            Err(why) => say(pipe, &why.to_string())?,
+        }
+    }
+    Ok(())
+}
+
+fn say(pipe: &mut impl Write, line: &str) -> io::Result<()> {
+    let line = line.replace(char::is_control, " ");
+    let mut end = line.len().min(LONGEST - 1);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    pipe.write_all(format!("{}\n", &line[..end]).as_bytes())
+}
+
+/// The next line, or `None` at the end. Byte by byte, because lines are rare and short.
+fn hear(pipe: &mut impl Read) -> io::Result<Option<String>> {
+    let mut line = Vec::new();
+    loop {
+        let mut byte = [0];
+        match pipe.read(&mut byte) {
+            Ok(0) => return Ok(None),
+            Ok(_) if byte[0] == b'\n' => {
+                return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
+            }
+            Ok(_) if line.len() >= LONGEST => return Err(io::Error::other("a line is too long")),
+            Ok(_) => line.push(byte[0]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    /// Reads from one place and writes to another.
+    struct Both(Cursor<Vec<u8>>, Vec<u8>);
+
+    impl Read for Both {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            self.0.read(bytes)
+        }
+    }
+
+    impl Write for Both {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.1.write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn talk(text: &[u8]) -> (Vec<Question>, String, bool) {
+        let mut pipe = Both(Cursor::new(text.to_vec()), Vec::new());
+        let mut heard = Vec::new();
+        let result = answer(&mut pipe, |question| {
+            heard.push(question);
+            match question {
+                Question::Off => Err(Error::Manager("two\nlines".repeat(200))),
+                _ => Ok(()),
+            }
+        });
+        (heard, String::from_utf8(pipe.1).unwrap(), result.is_ok())
+    }
+
+    #[test]
+    fn questions_get_one_answer_each() {
+        let mode = DisplayMode::new(1920, 1080, 60).unwrap();
+        for question in [Question::On(mode), Question::Off, Question::Stop] {
+            assert_eq!(Question::from_line(&question.to_line()), Some(question));
+        }
+        let (heard, answers, fine) = talk(b"on 1920x1080@60\noff\nstop\n");
+        assert_eq!(heard, [Question::On(mode), Question::Off, Question::Stop]);
+        assert!(fine);
+        let answers: Vec<_> = answers.lines().collect();
+        assert_eq!((answers[0], answers[2], answers.len()), ("ok", "ok", 3));
+        assert!(answers[1].starts_with("two lines") && answers[1].len() < LONGEST);
+    }
+
+    #[test]
+    fn nonsense_ends_the_talk() {
+        for text in [
+            &b"on 99999999x1@1\n"[..],
+            b"on\n",
+            b"\n",
+            b"off \n",
+            b"\xff\xfe\n",
+            b"start C:\\evil.exe\n",
+            &[b'x'; 5000],
+        ] {
+            let (heard, answers, fine) = talk(text);
+            assert!(heard.is_empty() && answers.is_empty() && !fine);
+        }
+        // Half a line at the end is nothing.
+        assert_eq!(talk(b"stop\nof").0, [Question::Stop]);
+    }
+}

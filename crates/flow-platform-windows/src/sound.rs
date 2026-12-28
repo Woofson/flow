@@ -431,9 +431,12 @@ struct Memory(PathBuf);
 
 impl Memory {
     fn new() -> io::Result<Self> {
-        let data = std::env::var_os("ProgramData")
-            .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "ProgramData is not set"))?;
-        Ok(Self(Path::new(&data).join("remote-flow").join("speakers")))
+        // Of the user, because the installed host may write nowhere else.
+        let data = std::env::var_os("LOCALAPPDATA")
+            .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "LOCALAPPDATA is not set"))?;
+        let folder = Path::new(&data).join("remote-flow");
+        fs::create_dir_all(&folder)?;
+        Ok(Self(folder.join("speakers")))
     }
 
     fn read(&self) -> io::Result<Vec<Before>> {

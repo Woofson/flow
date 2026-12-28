@@ -6,9 +6,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::installed;
+
 /// The usual place for settings. Windows lets only the user and administrators read it,
-/// and files in it inherit that.
+/// and files in it inherit that. The installed host has a place of its own.
 pub fn settings_folder() -> Option<PathBuf> {
+    if installed::is_this() {
+        return installed::keys_folder().ok();
+    }
+    folder_of_user()
+}
+
+pub(crate) fn folder_of_user() -> Option<PathBuf> {
     let folder = PathBuf::from(std::env::var_os("APPDATA")?);
     folder.is_absolute().then(|| folder.join("remote-flow"))
 }

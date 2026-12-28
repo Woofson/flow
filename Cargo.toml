@@ -55,6 +55,8 @@ wayland-protocols = { version = "0.32", features = ["client", "staging", "unstab
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 windows = "0.62"
 windows-core = "0.62"
+windows-registry = "0.6"
+windows-service = "0.8"
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen"] }
 zbus = { version = "6", default-features = false, features = ["tokio"] }
 x11rb = { version = "0.14", default-features = false, features = ["randr"] }

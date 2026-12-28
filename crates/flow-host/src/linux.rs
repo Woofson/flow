@@ -35,7 +35,9 @@ pub use flow_platform_linux::{host_name, menu, now, private_files::*, tray};
 use flow_proto::control::Capability;
 
 use crate::{
-    Command as HostCommand, display, input_failed, may_fall_asleep, no_sound,
+    Command as HostCommand, display, input_failed, may_fall_asleep,
+    network::Network,
+    no_sound,
     record::{Memory, Options, System, record},
     recording::Recording,
     say,
@@ -47,7 +49,7 @@ pub const CAPABILITIES: &[Capability] = &[Capability::SOUND];
 
 pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
     let backend = HeadlessBackend::from_env()?;
-    if let HostCommand::Guard = command {
+    if let HostCommand::Guard { .. } = command {
         let screens = backend.guard();
         restore_leftovers().map_err(|e| -> Box<dyn Error> { e })?;
         return Ok(screens?);
@@ -59,7 +61,8 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
     match command {
         HostCommand::Serve(args) => {
             let options = args.options();
-            serve(&options, &stopped, now, |client, stop| {
+            let network = Network::start(now)?;
+            serve(&options, network.end(), &stopped, |client, stop| {
                 let _awake = Hyprland::from_env()
                     .map_err(Into::into)
                     .and_then(|hyprland| Awake::start(&hyprland))
@@ -73,6 +76,7 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
                 display::remove(&mut display)?;
                 result
             })
+            .map(drop)
         }
         HostCommand::Display(args) => display::hold(&backend, &args, &stopped),
         HostCommand::Capture(args) => {

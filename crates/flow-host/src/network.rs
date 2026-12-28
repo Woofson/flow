@@ -35,6 +35,8 @@ const LOG_PERIOD: Duration = Duration::from_secs(10);
 const PATIENCE: Duration = Duration::from_secs(4);
 
 pub struct Options {
+    /// Clients only hear that nobody is signed in here.
+    pub nobody: bool,
     pub listen: SocketAddr,
     /// The highest bitrate in bits per second.
     pub max_bits: u32,
@@ -108,10 +110,10 @@ fn connect(
     let end = NetworkEnd::new(input, output)?;
     let result = listen(&end, options, keys, now);
     if let Err(error) = &result {
-        // The other part tells the user.
+        // The other part tells the user, if there is one.
         end.failed(&error.to_string())?;
     }
-    Ok(())
+    if options.nobody { result } else { Ok(()) }
 }
 
 fn listen(
@@ -144,6 +146,7 @@ fn listen(
         host.clone(),
         ready,
         options.max_bits,
+        options.nobody,
         now,
         end.nudge(),
     ));
@@ -185,7 +188,14 @@ fn name_of(key: Fingerprint, list: &Keys) -> String {
 /// The client that has the screen, or is about to get it.
 type Current = Arc<Mutex<Option<(Fingerprint, Datagrams)>>>;
 
-async fn accept(host: Arc<Host>, ready: mpsc::Sender<Live>, max_bits: u32, now: Now, nudge: Nudge) {
+async fn accept(
+    host: Arc<Host>,
+    ready: mpsc::Sender<Live>,
+    max_bits: u32,
+    nobody: bool,
+    now: Now,
+    nudge: Nudge,
+) {
     let unfinished = Arc::new(Semaphore::new(MAX_UNFINISHED));
     let current = Current::default();
     let log = Arc::new(Log::default());
@@ -205,6 +215,10 @@ async fn accept(host: Arc<Host>, ready: mpsc::Sender<Live>, max_bits: u32, now: 
                 Err(error) => return log.say(&format!("{address} turned away: {error}")),
             };
             let key = session.peer.key;
+            if nobody {
+                session.refuse("nobody is signed in on that computer").await;
+                return log.say(&format!("{address} turned away: nobody is here, key {key}"));
+            }
             let Some(session) = admit(session, &current).await else {
                 return log.say(&format!(
                     "{address} turned away: the host is in use, key {key}"

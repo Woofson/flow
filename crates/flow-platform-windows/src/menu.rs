@@ -19,13 +19,13 @@ use windows::{
     core::{HSTRING, Interface, w},
 };
 
-use crate::{private_files::settings_folder, quote::quoted};
+use crate::{private_files::folder_of_user, quote::quoted};
 
 const PICTURE: &[u8] = include_bytes!("../../../assets/RemoteIcon-256.png");
 
 /// The entry, and its picture.
 fn files() -> io::Result<[PathBuf; 2]> {
-    let settings = settings_folder();
+    let settings = folder_of_user();
     let missing = || io::Error::other("there is no folder for programs");
     let settings = settings.ok_or_else(missing)?;
     let programs = settings
@@ -44,6 +44,17 @@ pub fn add(program: &Path, options: &[String]) -> io::Result<PathBuf> {
         }
     }
     fs::write(&picture, picture_file())?;
+    link(&entry, program, options, &picture)?;
+    Ok(entry)
+}
+
+/// Makes an entry that starts `program` with administrator rights.
+pub(crate) fn link(
+    entry: &Path,
+    program: &Path,
+    options: &[String],
+    picture: &Path,
+) -> io::Result<()> {
     let options: Vec<_> = options.iter().map(|word| quoted(word)).collect();
     // SAFETY: COM is ready on this thread before it is used, and stays so until the program
     // ends, which is soon. All texts outlive the calls.
@@ -53,15 +64,15 @@ pub fn add(program: &Path, options: &[String]) -> io::Result<PathBuf> {
         link.SetPath(&HSTRING::from(program))?;
         link.SetArguments(&HSTRING::from(options.join(" ")))?;
         link.SetDescription(w!("Let your other computers use this one"))?;
-        link.SetIconLocation(&HSTRING::from(picture.as_path()), 0)?;
+        link.SetIconLocation(&HSTRING::from(picture), 0)?;
         // The terminal window is there for a moment, until the host closes it.
         link.SetShowCmd(SW_SHOWMINNOACTIVE)?;
         let data: IShellLinkDataList = link.cast()?;
         data.SetFlags(data.GetFlags()? | SLDF_RUNAS_USER.0 as u32)?;
         let file: IPersistFile = link.cast()?;
-        file.Save(&HSTRING::from(entry.as_path()), true)?;
+        file.Save(&HSTRING::from(entry), true)?;
     }
-    Ok(entry)
+    Ok(())
 }
 
 /// Returns false if there was no entry.
@@ -78,7 +89,7 @@ pub fn remove() -> io::Result<bool> {
 }
 
 /// An icon file with one picture, which is a PNG file with 256 times 256 pixels.
-fn picture_file() -> Vec<u8> {
+pub(crate) fn picture_file() -> Vec<u8> {
     const START: u32 = 6 + 16;
     // Nothing, an icon, and one of them.
     let mut file: Vec<u8> = [0_u16, 1, 1].iter().flat_map(|n| n.to_le_bytes()).collect();

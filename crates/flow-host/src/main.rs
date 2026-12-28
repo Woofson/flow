@@ -12,10 +12,14 @@ mod icon;
 mod keys;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(windows)]
+mod manage;
 mod network;
 mod record;
 mod recording;
 mod serve;
+#[cfg(windows)]
+mod setup;
 #[cfg(windows)]
 mod windows;
 
@@ -53,14 +57,54 @@ enum Command {
     RemoveFromMenu,
     /// Started by the host itself: restores the screens if the host is killed.
     #[command(hide = true)]
-    Guard,
+    Guard {
+        /// The manager of the installed host switches the display off.
+        #[arg(long)]
+        managed: bool,
+    },
     /// Started by the host itself: shows its icon.
     #[command(hide = true)]
     Tray,
     /// Started by the host itself, with the same options: the part that talks to the
     /// network.
     #[command(hide = true)]
-    Network(ServeArgs),
+    Network(NetworkArgs),
+    /// Install the host, so that it starts with Windows. Asks for administrator rights.
+    #[cfg(windows)]
+    Install(setup::InstallArgs),
+    /// Remove the installed host.
+    #[cfg(windows)]
+    Uninstall(setup::UninstallArgs),
+    /// Start the installed host again after it was stopped.
+    #[cfg(windows)]
+    Start(setup::Tell),
+    /// Started by Windows: the manager of the installed host.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    Service(ServeArgs),
+    /// Started by the manager: the part with the screen, the sound and the input.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    Desktop(DesktopArgs),
+}
+
+#[derive(Args)]
+struct NetworkArgs {
+    /// There is no screen to show, because nobody is signed in.
+    #[arg(long)]
+    nobody: bool,
+    #[command(flatten)]
+    serve: ServeArgs,
+}
+
+#[cfg(windows)]
+#[derive(Args)]
+struct DesktopArgs {
+    /// The name of the pipes to the other parts.
+    #[arg(long)]
+    link: String,
+    #[command(flatten)]
+    serve: ServeArgs,
 }
 
 #[derive(Args)]
@@ -130,8 +174,9 @@ impl ServeArgs {
         }
     }
 
-    fn network(&self) -> network::Options {
+    fn network(&self, nobody: bool) -> network::Options {
         network::Options {
+            nobody,
             listen: self.listen,
             max_bits: self.bitrate * 1_000_000,
             capabilities: if self.view_only {
@@ -192,6 +237,12 @@ fn main() -> ExitCode {
         Command::RemoveFromMenu => remove_from_menu(),
         Command::Tray => icon::run(),
         Command::Network(args) => run_network(args),
+        #[cfg(windows)]
+        Command::Install(args) => setup::install(&args),
+        #[cfg(windows)]
+        Command::Uninstall(args) => setup::uninstall(&args),
+        #[cfg(windows)]
+        Command::Start(tell) => setup::start(&tell),
         Command::Serve(args) if args.from_menu => run(Command::Serve(args)).inspect_err(|e| {
             let text = format!("The host stopped: {e}");
             if let Err(e) = system::tray::tell(&text) {
@@ -209,9 +260,9 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_network(args: ServeArgs) -> Result<(), Box<dyn Error>> {
-    let options = args.network();
-    network::run(&options, &Keys::new(args.keys.settings)?, system::now)
+fn run_network(args: NetworkArgs) -> Result<(), Box<dyn Error>> {
+    let options = args.serve.network(args.nobody);
+    network::run(&options, &Keys::new(args.serve.keys.settings)?, system::now)
 }
 
 fn show_key(args: KeyArgs) -> Result<(), Box<dyn Error>> {

@@ -33,7 +33,8 @@ pub fn load_or_create(
             }
             Ok(made?)
         }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+        // A program that may not write here is not told that the file is there.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists || path.exists() => {
             check(path).map_err(|e| about(&e))?;
             let secret = fs::read(path).map_err(|e| about(&e))?;
             Ok(Identity::from_secret(&secret).map_err(|e| about(&e))?)
@@ -63,6 +64,10 @@ mod tests {
         let first = load_or_create(&path, new, |_| Ok(())).unwrap();
         let again = load_or_create(&path, new, |_| Ok(())).unwrap();
         assert_eq!(first.fingerprint(), again.fingerprint());
+        let may_not = |_: &Path| Err(io::ErrorKind::PermissionDenied.into());
+        let again = load_or_create(&path, may_not, |_| Ok(())).unwrap();
+        assert_eq!(first.fingerprint(), again.fingerprint());
         fs::remove_file(&path).unwrap();
+        assert!(load_or_create(&path, may_not, |_| Ok(())).is_err());
     }
 }

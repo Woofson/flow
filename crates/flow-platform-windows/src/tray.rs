@@ -33,12 +33,13 @@ use windows::{
             WindowsAndMessaging::{
                 AppendMenuW, ChangeWindowMessageFilterEx, CreateIconIndirect, CreatePopupMenu,
                 CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow,
-                DispatchMessageW, EndMenu, GetMessageW, GetSystemMetrics, HICON, ICONINFO,
-                MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
-                MSGFLT_ALLOW, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
-                RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_NONOTIFY,
-                TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_CLOSE,
-                WM_CONTEXTMENU, WM_NULL, WNDCLASSW, WS_POPUP,
+                DispatchMessageW, EndMenu, GetMessageW, GetSystemMetrics, HICON, ICONINFO, IDNO,
+                IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK,
+                MB_SETFOREGROUND, MB_YESNOCANCEL, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE, MF_GRAYED,
+                MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW, MessageBoxW, PostMessageW,
+                PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
+                SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+                WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_NULL, WNDCLASSW, WS_POPUP,
             },
         },
     },
@@ -344,12 +345,31 @@ pub fn leave_terminal() {
 
 /// Shows a message on the desktop, and waits until the user has closed it.
 pub fn tell(text: &str) -> Result<(), Error> {
-    let style = MB_OK | MB_ICONERROR | MB_SETFOREGROUND;
+    message(text, MB_OK | MB_ICONERROR).map(drop)
+}
+
+/// The same, but nothing is wrong.
+pub fn inform(text: &str) -> Result<(), Error> {
+    message(text, MB_OK | MB_ICONINFORMATION).map(drop)
+}
+
+/// Yes or no, or `None` if the user wants neither. No is what comes first.
+pub fn ask(text: &str) -> Result<Option<bool>, Error> {
+    let answer = message(text, MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2)?;
+    Ok(match answer {
+        IDYES => Some(true),
+        IDNO => Some(false),
+        _ => None,
+    })
+}
+
+fn message(text: &str, style: MESSAGEBOX_STYLE) -> Result<MESSAGEBOX_RESULT, Error> {
+    let style = style | MB_SETFOREGROUND;
     // SAFETY: both texts outlive the call.
     let answer = unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Remote Host"), style) };
     if answer.0 == 0 {
         let e = windows::core::Error::from_thread();
         return Err(Error::Graphics("show a message", e));
     }
-    Ok(())
+    Ok(answer)
 }

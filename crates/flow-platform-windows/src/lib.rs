@@ -22,11 +22,19 @@ mod hold;
 #[cfg(any(windows, test))]
 mod icon;
 #[cfg(windows)]
+pub mod installed;
+#[cfg(windows)]
 mod layout;
+#[cfg(windows)]
+pub mod manager;
 #[cfg(windows)]
 pub mod menu;
 #[cfg(windows)]
+pub mod parts;
+#[cfg(windows)]
 pub mod pointer;
+#[cfg(windows)]
+pub mod power;
 #[cfg(windows)]
 pub mod private_files;
 #[cfg(any(windows, test))]
@@ -35,6 +43,10 @@ mod quote;
 pub mod refresh;
 #[cfg(any(windows, test))]
 mod rhythm;
+#[cfg(windows)]
+pub mod rights;
+#[cfg(windows)]
+pub mod service;
 pub mod settings;
 #[cfg(windows)]
 pub mod shortcuts;

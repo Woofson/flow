@@ -120,7 +120,34 @@ remote-host remove-from-menu
 ```
 
 On Windows, the entry asks for administrator rights each time, because the host needs them. If you
-move the program, add it again.
+move the program, add it again. Or install the host there, which asks only once:
+
+### Installing the host on Windows
+
+```sh
+remote-host install                             # asks for administrator rights once
+remote-host uninstall
+```
+
+The host starts with Windows then, and listens on port 47600 of every network. It does not open the
+firewall of Windows: allow `C:\Program Files\Remote Host\remote-host.exe` there for the computers
+that should connect. `remote-host install --help` shows the options. To change them, install again.
+
+- The installed host has a key and a list of clients of its own. `--keys-from FOLDER` takes over those
+  of another folder. Use the installed program to approve clients, in a terminal that runs as
+  administrator.
+- Stopping the host from its icon lasts until Windows starts again, or until you start **Remote Host**
+  in the Start menu.
+- Clients can use the mouse and keyboard in windows of administrators too.
+- Somebody has to be signed in. Clients hear that nobody is, if so.
+- `C:\ProgramData\Remote Host\host.log` says what happened. Only administrators can read it.
+- Uninstalling, here or in the settings of Windows, keeps the key and the clients unless you want them
+  deleted.
+
+The host runs as separate parts. The one that talks to the network can read the key and the list of
+clients, but it can write no files and start no programs. The one with the picture, the sound and the
+input has only the rights of the user. A manager with all rights starts them and switches the virtual
+display on and off. It never talks to the network.
 
 ### Toolbar
 
@@ -188,7 +215,7 @@ client does not hear it.
 On Windows you also need
 [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver),
 installed but disabled, with the NVIDIA card chosen in its settings. Run `remote-host` as
-administrator. Your own screens go dark while it records and come back afterwards.
+administrator, or install it. Your own screens go dark while it records and come back afterwards.
 
 Programs for Windows are built on Linux, with MinGW-w64. `scripts/windows.sh` says what the
 client needs for that, and which files of FFmpeg have to be next to `remote-client.exe`.

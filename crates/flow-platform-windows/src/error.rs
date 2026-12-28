@@ -29,6 +29,8 @@ pub enum Error {
     Graphics(&'static str, windows::core::Error),
     /// The helper that cleans up after a crash did not start.
     Guard,
+    /// The manager of the installed host could not do something, and why.
+    Manager(String),
     Io(io::Error),
 }
 
@@ -53,6 +55,7 @@ impl fmt::Display for Error {
             Self::Changed => f.write_str("the captured screen changed its size"),
             Self::Graphics(what, e) => write!(f, "cannot {what}: {e}"),
             Self::Guard => f.write_str("the helper that cleans up after a crash did not start"),
+            Self::Manager(why) => f.write_str(why),
             Self::Io(e) => e.fmt(f),
         }
     }

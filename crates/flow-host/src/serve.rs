@@ -8,13 +8,12 @@ use std::{
 };
 
 use flow_core::{
-    link::Show,
-    live::Now,
+    link::{ScreenEnd, Show},
     show::End,
     tray::{Choice, Status},
 };
 
-use crate::{icon::Icon, network::Network, say};
+use crate::{icon::Icon, say};
 
 pub struct Options {
     pub test_picture: bool,
@@ -27,25 +26,26 @@ pub struct Options {
 }
 
 /// Serves clients until a stop is requested. `run` sets up a screen for one client,
-/// streams it, and puts everything back.
+/// streams it, and puts everything back. Returns whether the user has stopped the host with
+/// the icon.
 pub fn serve(
     options: &Options,
+    network: &ScreenEnd,
     stopped: &Receiver<()>,
-    now: Now,
     mut run: impl FnMut(&mut Show, &mut dyn FnMut() -> bool) -> Result<End, Box<dyn Error>>,
-) -> Result<(), Box<dyn Error>> {
-    let network = Network::start(now)?;
+) -> Result<bool, Box<dyn Error>> {
     let icon = options.icon.then(Icon::start).transpose();
     let icon = icon.unwrap_or_else(|e| {
         say(&format!("there is no icon: {e}"));
         None
     });
     let mut quit = false;
+    let mut chosen = false;
     while !quit {
-        quit = !matches!(stopped.try_recv(), Err(TryRecvError::Empty));
         // Without a client, there is only one thing to choose.
-        quit |= icon.as_ref().and_then(Icon::choice) == Some(Choice::Stop);
-        let Some(mut show) = network.end().next(Duration::from_millis(50))? else {
+        chosen = icon.as_ref().and_then(Icon::choice) == Some(Choice::Stop);
+        quit = chosen || !matches!(stopped.try_recv(), Err(TryRecvError::Empty));
+        let Some(mut show) = network.next(Duration::from_millis(50))? else {
             continue;
         };
         if let Some(icon) = &icon {
@@ -55,7 +55,7 @@ pub fn serve(
         let mut stop = || {
             quit |= !matches!(stopped.try_recv(), Err(TryRecvError::Empty));
             match icon.as_ref().and_then(Icon::choice) {
-                Some(Choice::Stop) => quit = true,
+                Some(Choice::Stop) => (quit, chosen) = (true, true),
                 Some(Choice::Disconnect) => leave = true,
                 None => {}
             }
@@ -75,5 +75,5 @@ pub fn serve(
             icon.show(Status::Waiting);
         }
     }
-    Ok(())
+    Ok(chosen)
 }

@@ -4,14 +4,12 @@
 //! afterwards. While it is on, it is the only screen: a slower screen next to it
 //! would slow the whole desktop down (`docs/adr/0002-windows-capture-path.md`).
 //!
-//! A lock file shows that a host is running. Windows releases the lock when the
-//! program ends in any way. A second file, the marker, shows that Remote Flow
-//! switched the display on, so a display that someone else uses is left alone.
+//! A host that a user has started does this itself, with administrator rights. In the
+//! installed host, the manager switches the display, and this part does the rest.
 
 use std::{
-    fs::{self, File, OpenOptions, TryLockError},
-    io::{self, Read},
-    path::{Path, PathBuf},
+    fs, io,
+    path::Path,
     process::Command,
     thread,
     time::{Duration, Instant},
@@ -21,21 +19,53 @@ use flow_core::display::{DisplayBackend, DisplayMode, VirtualDisplay};
 
 use crate::{
     Error, controls,
-    device::Device,
     guard::{self, Guard},
     layout::{self, Layout, Screen},
-    settings, sound,
+    manager::{Manager, Question},
+    power::{Place, Powered},
+    sound,
 };
 
-/// Where the driver looks for its settings, unless the registry says otherwise.
-const SETTINGS: &str = r"C:\VirtualDisplayDriver\vdd_settings.xml";
 const DRIVER_NAME: &str = "the virtual display";
 const WAIT: Duration = Duration::from_secs(10);
 
 /// Switches the virtual display on and off.
 pub struct VirtualScreenBackend {
-    directory: PathBuf,
+    power: Power,
     guard: fn() -> io::Result<Command>,
+}
+
+/// Who switches the display.
+enum Power {
+    Own(Place),
+    Manager(Manager),
+}
+
+/// The display while it is on.
+enum Switch {
+    Own(Powered),
+    Manager(Manager),
+}
+
+impl Power {
+    fn on(&self, mode: DisplayMode) -> Result<Switch, Error> {
+        Ok(match self {
+            Self::Own(place) => Switch::Own(Powered::on(place, mode)?),
+            Self::Manager(manager) => {
+                manager.ask(Question::On(mode))?;
+                Switch::Manager(manager.clone())
+            }
+        })
+    }
+}
+
+impl Switch {
+    fn off(&mut self) -> Result<(), Error> {
+        match self {
+            Self::Own(powered) => powered.off(),
+            Self::Manager(manager) => manager.ask(Question::Off),
+        }
+    }
 }
 
 impl VirtualScreenBackend {
@@ -45,7 +75,15 @@ impl VirtualScreenBackend {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "ProgramData is not set"))?;
         let directory = Path::new(&data).join("remote-flow");
         fs::create_dir_all(&directory)?;
-        Ok(Self { directory, guard })
+        let power = Power::Own(Place(directory));
+        Ok(Self { power, guard })
+    }
+
+    /// For the desktop part of the installed host. Its helper process calls
+    /// [`guard_managed`].
+    pub fn managed(manager: Manager, guard: fn() -> io::Result<Command>) -> Self {
+        let power = Power::Manager(manager);
+        Self { power, guard }
     }
 
     /// Waits until the host that started this process ends, and cleans up if it
@@ -68,49 +106,42 @@ impl VirtualScreenBackend {
         }
     }
 
-    /// Returns `None` if a running host has the lock.
-    fn lock(&self) -> Result<Option<File>, Error> {
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.directory.join("display.lock"))?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(file)),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(e)) => Err(e.into()),
-        }
-    }
-
-    fn marker(&self) -> PathBuf {
-        self.directory.join("display.on")
-    }
-
     /// Switches off a display that an earlier run left on. Returns whether there
     /// was one, or `None` if a running host has the lock.
     fn clean_up(&self) -> Result<Option<bool>, Error> {
-        let Some(_lock) = self.lock()? else {
-            return Ok(None);
+        let was_on = match &self.power {
+            Power::Own(place) => place.clean_up()?,
+            // The manager did that before it started us.
+            Power::Manager(_) => Some(false),
         };
-        if !self.marker().exists() {
-            sound::restore_leftovers(false);
-            return Ok(Some(false));
+        match was_on {
+            Some(true) => screens_are_back()?,
+            Some(false) => sound::restore_leftovers(false),
+            None => {}
         }
-        let device = Device::find()?;
-        let was_on = device.is_on()?;
-        if was_on {
-            device.switch_off()?;
-            // Windows goes back to the other screens by itself. Asking for them
-            // is only a second try.
-            if wait_for("removed", || Ok(real_screens()?.is_some())).is_err() {
-                layout::apply_remembered()?;
-                wait_for("removed", || Ok(real_screens()?.is_some()))?;
-            }
-        }
-        fs::remove_file(self.marker())?;
-        sound::restore_leftovers(true);
-        Ok(Some(was_on))
+        Ok(was_on)
     }
+}
+
+/// Runs in the helper process of the desktop part. Waits until that ends, and puts back
+/// what it did not. The manager switches the display off.
+pub fn guard_managed() -> Result<(), Error> {
+    if guard::host_was_lost()? {
+        controls::release_everything();
+        screens_are_back()?;
+    }
+    Ok(())
+}
+
+/// Waits until the ordinary screens are back, and puts the speakers back.
+fn screens_are_back() -> Result<(), Error> {
+    // Windows goes back to them by itself. Asking for them is only a second try.
+    if wait_for("removed", || Ok(real_screens()?.is_some())).is_err() {
+        layout::apply_remembered()?;
+        wait_for("removed", || Ok(real_screens()?.is_some()))?;
+    }
+    sound::restore_leftovers(true);
+    Ok(())
 }
 
 impl DisplayBackend for VirtualScreenBackend {
@@ -123,28 +154,25 @@ impl DisplayBackend for VirtualScreenBackend {
     }
 
     fn create(&self, mode: DisplayMode) -> Result<VirtualScreen, Error> {
-        let lock = self.lock()?.ok_or(Error::InUse)?;
-        let device = Device::find()?;
-        if device.is_on()? {
-            return Err(Error::AlreadyOn);
-        }
         let before = Layout::current()?;
         let screens_before = before.screens()?;
-        write_settings(Path::new(SETTINGS), mode)?;
-        let guard = Guard::start((self.guard)()?)?;
-        // Built before the display is on, so every error below switches it off.
+        let mut guard = Guard::start((self.guard)()?)?;
+        let switch = match self.power.on(mode) {
+            Ok(switch) => switch,
+            Err(error) => {
+                guard.dismiss();
+                return Err(error);
+            }
+        };
+        // Every error below switches it off.
         let mut display = VirtualScreen {
-            device,
+            switch,
             before,
             screens_before,
-            marker: self.marker(),
             name: String::new(),
             removed: false,
-            _lock: lock,
             guard,
         };
-        File::create(&display.marker)?;
-        display.device.switch_on()?;
         wait_for("ready", || {
             let screens = Layout::current()?.screens()?;
             Ok(screens.iter().any(Screen::is_virtual))
@@ -162,14 +190,12 @@ impl DisplayBackend for VirtualScreenBackend {
 
 /// The virtual display, which is the only screen until this value is dropped.
 pub struct VirtualScreen {
-    device: Device,
+    // Released before the guard sees that we are gone, because the guard needs its lock.
+    switch: Switch,
     before: Layout,
     screens_before: Vec<Screen>,
-    marker: PathBuf,
     name: String,
     removed: bool,
-    // Released before the guard sees that we are gone, because the guard needs it.
-    _lock: File,
     guard: Guard,
 }
 
@@ -188,17 +214,11 @@ impl VirtualDisplay for VirtualScreen {
         // The old screens first, so that the desktop always has one. If that
         // fails, switching the device off still brings them back.
         let _ = self.before.apply();
-        if self.device.is_on()? {
-            self.device.switch_off()?;
-        }
+        self.switch.off()?;
         let restored = || Ok(Layout::current()?.screens()? == self.screens_before);
         if wait_for("removed", restored).is_err() {
             layout::apply_remembered()?;
             wait_for("replaced by the old screens", restored)?;
-        }
-        match fs::remove_file(&self.marker) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
         }
         self.removed = true;
         // Here and not where the sound ends, because it may hang, and because speakers in a
@@ -215,23 +235,6 @@ impl Drop for VirtualScreen {
         // once we are gone. Callers that want the error call `remove` first.
         let _ = self.remove();
     }
-}
-
-fn write_settings(path: &Path, mode: DisplayMode) -> Result<(), Error> {
-    let mut old = String::new();
-    let file = File::open(path)?;
-    if file.metadata()?.len() > settings::MAX_LENGTH {
-        return Err(Error::Settings("the end: the file is too long"));
-    }
-    file.take(settings::MAX_LENGTH).read_to_string(&mut old)?;
-    let new = settings::with_only_mode(&old, mode).map_err(Error::Settings)?;
-    if new != old {
-        // Never leaves a half-written file behind.
-        let temporary = path.with_extension("xml.new");
-        fs::write(&temporary, new)?;
-        fs::rename(&temporary, path)?;
-    }
-    Ok(())
 }
 
 /// The screens, if at least one is on and none of them is the virtual display.

@@ -1,15 +1,21 @@
 //! The commands on Windows.
 
 use std::{
-    error::Error, fs::File, io, os::windows::io::AsHandle, process::Command, sync::mpsc::Receiver,
+    error::Error,
+    fs::File,
+    io::{self, Read},
+    os::windows::io::AsHandle,
+    process::Command,
+    sync::mpsc::{self, Receiver},
+    thread,
 };
 
 use flow_core::{
     capture::Capture,
-    display::VirtualDisplay,
+    display::{DisplayBackend, VirtualDisplay},
     encode::EncoderConfig,
     input::InputThread,
-    link::Show,
+    link::{ScreenEnd, Show},
     show::{End, stream},
 };
 use flow_encode::nvidia::{NvencEncoder, Wish, ask_driver};
@@ -18,11 +24,14 @@ use flow_platform_windows::{
     capture::ScreenCapture,
     controls::DesktopControls,
     gpu::Gpu,
+    manager::{Manager, Question},
+    parts::Lines,
     pointer::PointerWatch,
+    service,
     sound::HostSound,
     system::{graphics_memory_mib, normal_memory_kb, wait_precisely},
     test_picture::TestPicture,
-    virtual_screen::VirtualScreenBackend,
+    virtual_screen::{VirtualScreenBackend, guard_managed},
 };
 pub use flow_platform_windows::{
     menu,
@@ -33,7 +42,9 @@ pub use flow_platform_windows::{
 use flow_proto::control::Capability;
 
 use crate::{
-    Command as HostCommand, display, input_failed, may_fall_asleep, no_sound,
+    Command as HostCommand, DesktopArgs, ServeArgs, display, input_failed, manage, may_fall_asleep,
+    network::Network,
+    no_sound,
     record::{Memory, Options, System, record},
     recording::Recording,
     say,
@@ -44,14 +55,20 @@ use crate::{
 pub const CAPABILITIES: &[Capability] = &[Capability::SOUND];
 
 pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
-    let backend = VirtualScreenBackend::new(guard_command)?;
+    let command = match command {
+        HostCommand::Service(_) => return Ok(service::run(manage::run)?),
+        HostCommand::Desktop(args) => return desktop(&args),
+        HostCommand::Guard { managed: true } => return Ok(guard_managed()?),
+        command => command,
+    };
+    let backend = VirtualScreenBackend::new(|| guard_command(&[]))?;
     match command {
         HostCommand::Display(args) => {
             let stopped = display::stop_signal()?;
             display::hold(&backend, &args, &stopped)
         }
         HostCommand::Capture(args) => {
-            avoid_power_saving();
+            avoid_power_saving(say);
             let stopped = display::stop_signal()?;
             let options = args.options();
             let mut display = display::create(&backend, options.mode)?;
@@ -63,28 +80,69 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
             if args.from_menu {
                 tray::leave_terminal();
             }
-            avoid_power_saving();
+            avoid_power_saving(say);
             let stopped = display::stop_signal()?;
-            let options = args.options();
-            serve(&options, &stopped, now, |client, stop| {
-                let _awake = Awake::start().inspect_err(may_fall_asleep);
-                let mut display = display::create(&backend, client.mode)?;
-                let sound = sound(args.speakers, client);
-                let result = show(display.name(), &options, client, stop);
-                if let Some(sound) = sound {
-                    say(&format!("sound: {} samples missed", sound.missed()));
-                }
-                display::remove(&mut display)?;
-                result
-            })
+            let network = Network::start(now)?;
+            serve_with(&args, &backend, network.end(), &stopped).map(drop)
         }
-        HostCommand::Guard => Ok(backend.guard()?),
+        HostCommand::Guard { .. } => Ok(backend.guard()?),
         _ => unreachable!("main handles the other commands"),
     }
 }
 
+/// The part of the installed host that runs on the desktop of the user, until the manager
+/// wants it to end.
+fn desktop(args: &DesktopArgs) -> Result<(), Box<dyn Error>> {
+    let Lines {
+        show,
+        orders,
+        ask,
+        mut life,
+    } = Lines::open(&args.link)?;
+    // It looks every millisecond whether there is room again.
+    wait_precisely();
+    let (stop, stopped) = mpsc::channel();
+    thread::Builder::new().name("life".into()).spawn(move || {
+        // It never says anything. The end comes when the manager wants that, or is gone.
+        let _ = life.read(&mut [0]);
+        let _ = stop.send(());
+    })?;
+    let manager = Manager::new(ask);
+    let guard = || guard_command(&["--managed"]);
+    let backend = VirtualScreenBackend::managed(manager.clone(), guard);
+    // What a user who signed out in the middle of a session has left.
+    backend.remove_leftovers()?;
+    let network = ScreenEnd::new(orders, show, now)?;
+    network.ready()?;
+    if serve_with(&args.serve, &backend, &network, &stopped)? {
+        manager.ask(Question::Stop)?;
+    }
+    Ok(())
+}
+
+/// Returns whether the user has stopped the host with the icon.
+fn serve_with(
+    args: &ServeArgs,
+    backend: &VirtualScreenBackend,
+    network: &ScreenEnd,
+    stopped: &Receiver<()>,
+) -> Result<bool, Box<dyn Error>> {
+    let options = args.options();
+    serve(&options, network, stopped, |client, stop| {
+        let _awake = Awake::start().inspect_err(may_fall_asleep);
+        let mut display = display::create(backend, client.mode)?;
+        let sound = sound(args.speakers, client);
+        let result = show(display.name(), &options, client, stop);
+        if let Some(sound) = sound {
+            say(&format!("sound: {} samples missed", sound.missed()));
+        }
+        display::remove(&mut display)?;
+        result
+    })
+}
+
 /// Without this, it still works, but every frame may take longer to encode.
-fn avoid_power_saving() {
+pub fn avoid_power_saving(say: impl Fn(&str)) {
     match ask_driver(&[Wish::FullSpeed]) {
         Ok(true) => say("told the NVIDIA driver not to save power during a stream"),
         Ok(false) => {}
@@ -162,9 +220,9 @@ pub fn pipes() -> io::Result<(File, File)> {
     Ok((input.into(), output.into()))
 }
 
-fn guard_command() -> io::Result<Command> {
+fn guard_command(options: &[&str]) -> io::Result<Command> {
     let mut command = Command::new(std::env::current_exe()?);
-    command.arg("guard");
+    command.arg("guard").args(options);
     Ok(command)
 }
 
