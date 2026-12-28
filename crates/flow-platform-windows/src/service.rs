@@ -163,16 +163,17 @@ pub fn start() -> io::Result<bool> {
     Ok(true)
 }
 
-/// Stops it, if there is one, and waits until everything is put back.
-pub fn stop() -> io::Result<()> {
+/// Stops it, if there is one, and waits until everything is put back. Returns whether it ran.
+pub fn stop() -> io::Result<bool> {
     let Some(service) = open(ServiceAccess::STOP | ServiceAccess::QUERY_STATUS)? else {
-        return Ok(());
+        return Ok(false);
     };
     match service.stop() {
-        Err(e) if is(&e, ERROR_SERVICE_NOT_ACTIVE.0) => return Ok(()),
+        Err(e) if is(&e, ERROR_SERVICE_NOT_ACTIVE.0) => return Ok(false),
         result => result.map_err(plain)?,
     };
-    wait(&service, ServiceState::Stopped)
+    wait(&service, ServiceState::Stopped)?;
+    Ok(true)
 }
 
 /// Returns false if there was none.

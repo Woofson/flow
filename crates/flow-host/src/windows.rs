@@ -24,7 +24,7 @@ use flow_platform_windows::{
     capture::ScreenCapture,
     controls::DesktopControls,
     gpu::Gpu,
-    manager::{Manager, Question},
+    manager::{Manager, Question, beat},
     parts::Lines,
     pointer::PointerWatch,
     service,
@@ -108,6 +108,7 @@ fn desktop(args: &DesktopArgs) -> Result<(), Box<dyn Error>> {
         let _ = stop.send(());
     })?;
     let manager = Manager::new(ask);
+    manager.show_life()?;
     let guard = || guard_command(&["--managed"]);
     let backend = VirtualScreenBackend::managed(manager.clone(), guard);
     // What a user who signed out in the middle of a session has left.
@@ -127,7 +128,8 @@ fn serve_with(
     network: &ScreenEnd,
     stopped: &Receiver<()>,
 ) -> Result<bool, Box<dyn Error>> {
-    let options = args.options();
+    let mut options = args.options();
+    options.beat = beat;
     serve(&options, network, stopped, |client, stop| {
         let _awake = Awake::start().inspect_err(may_fall_asleep);
         let mut display = display::create(backend, client.mode)?;

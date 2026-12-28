@@ -120,7 +120,19 @@ pub fn install(args: &InstallArgs) -> Result<()> {
 }
 
 fn try_install(args: &InstallArgs) -> Result<String> {
-    service::stop()?;
+    let ran = service::stop()?;
+    replace(args).inspect_err(|_| {
+        // Better the old one than none.
+        if ran && let Err(e) = service::start() {
+            say(&format!(
+                "the host that was installed does not run now: {e}"
+            ));
+        }
+    })
+}
+
+/// While the installed host is stopped.
+fn replace(args: &InstallArgs) -> Result<String> {
     installed::make_folders()?;
     let folder = installed::keys_folder()?;
     if let Some(from) = &args.keys_from {

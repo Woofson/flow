@@ -94,6 +94,7 @@ impl Powered {
         if self.device.is_on()? {
             self.device.switch_off()?;
         }
+        // Only now: the marker is what makes somebody try again.
         match fs::remove_file(&self.marker) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
@@ -109,6 +110,11 @@ impl Drop for Powered {
         // run tries again.
         let _ = self.off();
     }
+}
+
+/// Whether the display is on, whoever did that.
+pub fn is_on() -> Result<bool, Error> {
+    Device::find()?.is_on()
 }
 
 fn write_settings(path: &Path, mode: DisplayMode) -> Result<(), Error> {

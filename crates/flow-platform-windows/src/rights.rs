@@ -38,6 +38,9 @@ pub const NETWORK: &str = "S-1-9-2412933440-3290059495-2031553477-971676243-6654
 const WRITE_RESTRICTED_CODE: &str = "S-1-5-33";
 const EVERYONE: &str = "S-1-1-0";
 const LOW: &str = "S-1-16-4096";
+/// A little more than the ordinary programs of a user, which can then not change a program
+/// with this level. Windows gives it to programs with `TokenUIAccess` that it starts itself.
+const ABOVE_USUAL: &str = "S-1-16-8208";
 
 /// For errors that would not say what went wrong.
 pub fn during(what: &str) -> impl Fn(io::Error) -> io::Error {
@@ -150,6 +153,11 @@ impl User {
                 size_of_val(&on) as u32,
             )
         }?;
+        // Without this, any program of the user could take over ours, and use the windows of
+        // administrators through it.
+        token
+            .trust(ABOVE_USUAL)
+            .map_err(during("protect it from other programs"))?;
         Ok(token)
     }
 }
@@ -236,21 +244,29 @@ impl Token {
             .map_err(|e| during("take rights away")(e.into()))?;
             Self(Owned::new(token))
         };
-        let low = Sid::new(LOW)?;
+        limited.trust(LOW).map_err(during("trust it less"))?;
+        Ok(limited)
+    }
+
+    /// Programs can change only what Windows trusts as much as them, or less.
+    fn trust(&self, level: &str) -> io::Result<()> {
+        let level = Sid::new(level)?;
         let label = TOKEN_MANDATORY_LABEL {
-            Label: entry(&low, SE_GROUP_INTEGRITY),
+            Label: SID_AND_ATTRIBUTES {
+                Sid: level.0,
+                Attributes: SE_GROUP_INTEGRITY as u32,
+            },
         };
         // SAFETY: the label has the size that is given, and outlives the call.
         unsafe {
             SetTokenInformation(
-                *limited.0,
+                *self.0,
                 TokenIntegrityLevel,
                 (&raw const label).cast(),
                 size_of_val(&label) as u32,
             )
-        }
-        .map_err(|e| during("trust it less")(e.into()))?;
-        Ok(limited)
+        }?;
+        Ok(())
     }
 
     /// One that can be changed, and that programs can be started with.

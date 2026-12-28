@@ -171,6 +171,7 @@ impl ServeArgs {
             key_test: self.key_test,
             icon: !self.no_icon,
             view_only: self.view_only,
+            beat: || {},
         }
     }
 

@@ -21,7 +21,7 @@ use crate::{
     Error, controls,
     guard::{self, Guard},
     layout::{self, Layout, Screen},
-    manager::{Manager, Question},
+    manager::{self, Manager, Question},
     power::{Place, Powered},
     sound,
 };
@@ -121,6 +121,23 @@ impl VirtualScreenBackend {
         }
         Ok(was_on)
     }
+
+    /// The same, but later than at the start.
+    fn clean_up_again(&self) -> Result<(), Error> {
+        let screens = Layout::current()?.screens()?;
+        if !screens.iter().any(Screen::is_virtual) {
+            return Ok(());
+        }
+        match &self.power {
+            Power::Own(_) => drop(self.clean_up()?),
+            // An error if it is not ours.
+            Power::Manager(manager) => {
+                manager.ask(Question::Off)?;
+                screens_are_back()?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Runs in the helper process of the desktop part. Waits until that ends, and puts back
@@ -154,6 +171,8 @@ impl DisplayBackend for VirtualScreenBackend {
     }
 
     fn create(&self, mode: DisplayMode) -> Result<VirtualScreen, Error> {
+        // The last session may not have managed to switch it off.
+        self.clean_up_again()?;
         let before = Layout::current()?;
         let screens_before = before.screens()?;
         let mut guard = Guard::start((self.guard)()?)?;
@@ -248,6 +267,7 @@ fn real_screens() -> Result<Option<Vec<Screen>>, Error> {
 fn wait_for(what: &'static str, done: impl Fn() -> Result<bool, Error>) -> Result<(), Error> {
     let start = Instant::now();
     loop {
+        manager::beat();
         let last = done();
         if matches!(last, Ok(true)) {
             return Ok(());

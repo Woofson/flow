@@ -192,7 +192,10 @@ pub fn install(options: Vec<OsString>, version: &str) -> io::Result<()> {
         if program.try_exists()? {
             fs::rename(&program, &old)?;
         }
-        fs::rename(&new, &program)?;
+        if let Err(e) = fs::rename(&new, &program) {
+            let _ = fs::rename(&old, &program);
+            return Err(e);
+        }
         let _ = fs::remove_file(&old);
     }
     let picture = folder.join(PICTURE);

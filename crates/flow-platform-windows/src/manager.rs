@@ -4,7 +4,12 @@
 use std::{
     fs::File,
     io::{self, Read, Write},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU32, Ordering},
+    },
+    thread,
+    time::Duration,
 };
 
 use flow_core::display::DisplayMode;
@@ -21,6 +26,8 @@ pub enum Question {
     Off,
     /// The user wants the host to stop.
     Stop,
+    /// Nothing. It only shows that the desktop part still works.
+    Alive,
 }
 
 impl Question {
@@ -29,6 +36,7 @@ impl Question {
             Self::On(mode) => format!("on {mode}"),
             Self::Off => "off".into(),
             Self::Stop => "stop".into(),
+            Self::Alive => "alive".into(),
         }
     }
 
@@ -36,6 +44,7 @@ impl Question {
         match line {
             "off" => Some(Self::Off),
             "stop" => Some(Self::Stop),
+            "alive" => Some(Self::Alive),
             _ => line.strip_prefix("on ")?.parse().ok().map(Self::On),
         }
     }
@@ -59,6 +68,43 @@ impl Manager {
             Some(why) => Err(Error::Manager(why.to_owned())),
             None => Err(Error::Manager("the manager of the host is gone".into())),
         }
+    }
+}
+
+/// Counts what the desktop part does, so that somebody notices if it hangs.
+static BEATS: AtomicU32 = AtomicU32::new(0);
+/// How often to look at them, and how often without a new one before that means something.
+/// Nothing that it does in between takes that long. Not a time, because a computer that
+/// sleeps does nothing either.
+const LOOK: Duration = Duration::from_secs(1);
+const LOOKS: u32 = 15;
+
+/// To be called again and again by the thread that has the screen.
+pub fn beat() {
+    BEATS.fetch_add(1, Ordering::Relaxed);
+}
+
+impl Manager {
+    /// Tells the manager regularly that this program works, as long as somebody calls
+    /// [`beat`].
+    pub fn show_life(&self) -> io::Result<()> {
+        let manager = self.clone();
+        thread::Builder::new().name("beat".into()).spawn(move || {
+            let (mut last, mut without) = (None, 0);
+            loop {
+                thread::sleep(LOOK);
+                let beats = BEATS.load(Ordering::Relaxed);
+                without = if last.replace(beats) == Some(beats) {
+                    without + 1
+                } else {
+                    0
+                };
+                if without < LOOKS && manager.ask(Question::Alive).is_err() {
+                    return;
+                }
+            }
+        })?;
+        Ok(())
     }
 }
 
@@ -148,7 +194,12 @@ mod tests {
     #[test]
     fn questions_get_one_answer_each() {
         let mode = DisplayMode::new(1920, 1080, 60).unwrap();
-        for question in [Question::On(mode), Question::Off, Question::Stop] {
+        for question in [
+            Question::On(mode),
+            Question::Off,
+            Question::Stop,
+            Question::Alive,
+        ] {
             assert_eq!(Question::from_line(&question.to_line()), Some(question));
         }
         let (heard, answers, fine) = talk(b"on 1920x1080@60\noff\nstop\n");

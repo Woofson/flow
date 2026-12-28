@@ -23,6 +23,8 @@ pub struct Options {
     pub icon: bool,
     /// Clients cannot use the mouse and keyboard, whatever the network part says.
     pub view_only: bool,
+    /// Called again and again, for somebody who wants to know that this still works.
+    pub beat: fn(),
 }
 
 /// Serves clients until a stop is requested. `run` sets up a screen for one client,
@@ -42,6 +44,7 @@ pub fn serve(
     let mut quit = false;
     let mut chosen = false;
     while !quit {
+        (options.beat)();
         // Without a client, there is only one thing to choose.
         chosen = icon.as_ref().and_then(Icon::choice) == Some(Choice::Stop);
         quit = chosen || !matches!(stopped.try_recv(), Err(TryRecvError::Empty));
@@ -53,6 +56,7 @@ pub fn serve(
         }
         let mut leave = false;
         let mut stop = || {
+            (options.beat)();
             quit |= !matches!(stopped.try_recv(), Err(TryRecvError::Empty));
             match icon.as_ref().and_then(Icon::choice) {
                 Some(Choice::Stop) => (quit, chosen) = (true, true),

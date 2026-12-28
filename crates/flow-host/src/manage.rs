@@ -8,7 +8,7 @@ use std::{
     os::windows::io::OwnedHandle,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{Receiver, RecvTimeoutError},
     },
     thread::{self, JoinHandle},
@@ -20,7 +20,7 @@ use flow_platform_windows::{
     installed::{self, Log},
     manager::{Question, answer},
     parts::{Doors, Ends, Part},
-    power::{Place, Powered},
+    power::{self, Place, Powered},
     rights::{User, during},
     service::Event,
 };
@@ -38,6 +38,36 @@ const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// About four minutes: a network can take long after the computer has started.
 const TRIES: u32 = 12;
 const LONGEST_LINE: u64 = 1000;
+
+/// The desktop part says every second that it works. This many looks without a word from it
+/// mean that it hangs.
+const LOOKS: u32 = 40;
+
+/// What the desktop part has said, for the thread that watches it.
+#[derive(Default)]
+struct Heard {
+    /// The user wants the host to stop.
+    stop: AtomicBool,
+    /// It waits for an answer.
+    waits: AtomicBool,
+    /// Looks since its last word.
+    silent: AtomicU32,
+}
+
+impl Heard {
+    /// Call it with every look. Returns whether the desktop part hangs.
+    fn hangs(&self) -> bool {
+        !self.waits.load(Ordering::Relaxed) && self.silent.fetch_add(1, Ordering::Relaxed) >= LOOKS
+    }
+
+    fn during(&self, work: impl FnOnce() -> Result<(), Error>) -> Result<(), Error> {
+        self.waits.store(true, Ordering::Relaxed);
+        let result = work();
+        self.silent.store(0, Ordering::Relaxed);
+        self.waits.store(false, Ordering::Relaxed);
+        result
+    }
+}
 
 enum End {
     Stop,
@@ -173,8 +203,8 @@ fn with_user(
         life,
     } = ends;
     let _ = copy_lines(lines, log);
-    let stop = Arc::new(AtomicBool::new(false));
-    let screen = answers(ask, place, log, &stop)?;
+    let heard = Arc::new(Heard::default());
+    let screen = answers(ask, place, log, &heard)?;
     let network = network(&words(["network"], options), show, orders, log);
     let network = network.inspect_err(|_| desktop.kill())?;
 
@@ -182,7 +212,7 @@ fn with_user(
     let end = loop {
         let event = events.recv_timeout(LOOK);
         if matches!(event, Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected))
-            || stop.load(Ordering::Relaxed)
+            || heard.stop.load(Ordering::Relaxed)
         {
             break End::Stop;
         }
@@ -199,6 +229,10 @@ fn with_user(
         }
         if let Some(why) = ended {
             break End::Failed(why);
+        }
+        if event.is_err() && heard.hangs() {
+            desktop.kill();
+            break End::Failed("the desktop part hangs".into());
         }
     };
 
@@ -263,29 +297,39 @@ fn answers(
     mut ask: std::fs::File,
     place: &Place,
     log: &Arc<Log>,
-    stop: &Arc<AtomicBool>,
+    heard: &Arc<Heard>,
 ) -> io::Result<JoinHandle<()>> {
-    let (place, log, stop) = (place.clone(), log.clone(), stop.clone());
+    let (place, log, heard) = (place.clone(), log.clone(), heard.clone());
     thread::Builder::new().name("screen".into()).spawn(move || {
         let mut screen: Option<Powered> = None;
-        let result = answer(&mut ask, |question| {
+        let mut work = |question| {
             match question {
                 Question::On(mode) => {
                     screen = None;
                     screen = Some(Powered::on(&place, mode)?);
                 }
-                Question::Off => {
-                    if let Some(mut screen) = screen.take() {
-                        screen.off()?;
+                Question::Off => match &mut screen {
+                    // It is kept if this fails, for another try.
+                    Some(on) => {
+                        on.off()?;
+                        screen = None;
                     }
-                }
+                    None => {
+                        let cleaned = place.clean_up()? == Some(true);
+                        if !cleaned && power::is_on()? {
+                            return Err(Error::AlreadyOn);
+                        }
+                    }
+                },
+                Question::Alive => {}
                 Question::Stop => {
                     log.say("the user stops the host");
-                    stop.store(true, Ordering::Relaxed);
+                    heard.stop.store(true, Ordering::Relaxed);
                 }
             }
             Ok(())
-        });
+        };
+        let result = answer(&mut ask, |question| heard.during(|| work(question)));
         if let Err(e) = result {
             log.say(&format!("the desktop part asks for nothing more: {e}"));
         }
@@ -301,6 +345,21 @@ fn answers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_part_that_says_nothing_hangs() {
+        let heard = Heard::default();
+        assert!((0..LOOKS).all(|_| !heard.hangs()));
+        assert!(heard.hangs());
+        // However long the answer takes, that is not its fault.
+        let answer = heard.during(|| {
+            assert!((0..LOOKS * 2).all(|_| !heard.hangs()));
+            Ok(())
+        });
+        assert!(answer.is_ok());
+        assert!((0..LOOKS).all(|_| !heard.hangs()));
+        assert!(heard.hangs());
+    }
 
     #[test]
     fn it_waits_longer_each_time_but_never_long() {
