@@ -300,7 +300,7 @@ fn nonsense_ends_the_link_and_nothing_else() {
         // A message of another kind, and one that is too long.
         vec![99, 0, 0, 0, 0],
         vec![1, 0xff, 0xff, 0xff, 0xff],
-        b"flow-host: a line of text\n".to_vec(),
+        b"remote-host: a line of text\n".to_vec(),
     ];
     for bytes in strange {
         let (mut network, end, _other) = raw();

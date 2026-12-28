@@ -562,7 +562,7 @@ fn draw_start(words: bool, s: f32, fonts: &Fonts) -> Canvas {
             let place = area.left + (WIDTH * s - letters.width(text)) / 2.0;
             canvas.write(letters, text, (place, area.top + y * s), line * s, colour);
         };
-        middle(fonts.titles(22.0 * s), "Remote Flow", LOGO, TITLE, TEXT);
+        middle(fonts.titles(22.0 * s), "Remote Client", LOGO, TITLE, TEXT);
         let below = LOGO + TITLE;
         middle(fonts.words(13.0 * s), "Not connected", below, LINE, MUTED);
     }

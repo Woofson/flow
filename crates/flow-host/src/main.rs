@@ -20,7 +20,11 @@ mod serve;
 mod windows;
 
 #[derive(Parser)]
-#[command(version, about = "Remote Flow host agent")]
+#[command(
+    version,
+    name = "remote-host",
+    about = "Remote Host: lets other computers use this one"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -272,7 +276,7 @@ fn remove_from_menu() -> Result<(), Box<dyn Error>> {
 /// Prints a line. Unlike `println!`, it does not panic when the terminal is gone.
 fn say(line: &str) {
     use std::io::Write;
-    let _ = writeln!(std::io::stderr(), "flow-host: {line}");
+    let _ = writeln!(std::io::stderr(), "remote-host: {line}");
 }
 
 /// The session ends too then, with the next key.

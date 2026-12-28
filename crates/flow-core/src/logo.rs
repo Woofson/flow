@@ -1,10 +1,14 @@
-//! The logo of Remote Flow, which is part of the program.
+//! The logo of Remote, which is part of the program. One has a trail of small squares, which
+//! need room. The other one is for icons.
 
 use std::{io::Cursor, sync::OnceLock};
 
 use image_webp::{DecodingError, WebPDecoder};
 
-const FILE: &[u8] = include_bytes!("../../../assets/flow.webp");
+const LARGE: &[u8] = include_bytes!("../../../assets/RemoteNew.webp");
+const SMALL: &[u8] = include_bytes!("../../../assets/RemoteIcon.webp");
+/// From this size on, the small squares can be seen.
+const ROOM: usize = 128;
 
 /// A square picture.
 pub struct Logo {
@@ -13,10 +17,16 @@ pub struct Logo {
     pub size: usize,
 }
 
-/// Reads the file the first time.
-pub fn logo() -> Option<&'static Logo> {
-    static LOGO: OnceLock<Option<Logo>> = OnceLock::new();
-    LOGO.get_or_init(|| read().ok().flatten()).as_ref()
+/// The one that looks best with this many pixels. Reads its file the first time.
+pub fn logo(size: usize) -> Option<&'static Logo> {
+    static LOGOS: [OnceLock<Option<Logo>>; 2] = [const { OnceLock::new() }; 2];
+    let [large, small] = &LOGOS;
+    let (logo, file) = if size < ROOM {
+        (small, SMALL)
+    } else {
+        (large, LARGE)
+    };
+    logo.get_or_init(|| read(file).ok().flatten()).as_ref()
 }
 
 /// The green of Remote and Brum, for things that go well.
@@ -25,10 +35,11 @@ const GREEN: [f32; 3] = [16.0, 185.0, 129.0];
 /// The logo as an icon with `size` times `size` pixels, in the order of `Logo::bytes`. With
 /// a green light in the corner if `lit`.
 pub fn icon(size: usize, lit: bool) -> Vec<u8> {
+    let logo = logo(size);
     let mut bytes = Vec::with_capacity(size * size * 4);
     for y in 0..size {
         for x in 0..size {
-            let [mut red, mut green, mut blue, mut solid] = logo()
+            let [mut red, mut green, mut blue, mut solid] = logo
                 .map(|logo| logo.average(x, y, size))
                 .unwrap_or_default();
             if lit {
@@ -83,8 +94,8 @@ impl Logo {
 }
 
 /// `None` if there is nothing in the picture.
-fn read() -> Result<Option<Logo>, DecodingError> {
-    let mut file = WebPDecoder::new(Cursor::new(FILE))?;
+fn read(file: &[u8]) -> Result<Option<Logo>, DecodingError> {
+    let mut file = WebPDecoder::new(Cursor::new(file))?;
     let (width, height) = file.dimensions();
     let (width, height) = (width as usize, height as usize);
     let mut bytes = vec![0; file.output_buffer_size().unwrap_or_default()];
@@ -124,13 +135,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_logo_is_there_and_has_no_empty_edges() {
-        let logo = read().unwrap().unwrap();
-        assert!((300..2000).contains(&logo.size), "{}", logo.size);
-        let (pixels, _) = logo.bytes.as_chunks::<4>();
-        assert_eq!(pixels.len(), logo.size * logo.size);
-        let column = |x: usize| pixels.iter().skip(x).step_by(logo.size).any(|p| p[3] > 8);
-        assert!(column(0) && column(logo.size - 1));
+    fn the_logos_are_there_and_have_no_empty_edges() {
+        for file in [LARGE, SMALL] {
+            let logo = read(file).unwrap().unwrap();
+            assert!((300..2000).contains(&logo.size), "{}", logo.size);
+            let (pixels, _) = logo.bytes.as_chunks::<4>();
+            assert_eq!(pixels.len(), logo.size * logo.size);
+            let column = |x: usize| pixels.iter().skip(x).step_by(logo.size).any(|p| p[3] > 8);
+            let row = |y: usize| {
+                pixels[y * logo.size..][..logo.size]
+                    .iter()
+                    .any(|p| p[3] > 8)
+            };
+            let last = logo.size - 1;
+            assert!(column(0) && column(last) || row(0) && row(last));
+        }
     }
 
     #[test]

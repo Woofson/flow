@@ -21,11 +21,11 @@ mod desktop;
 
 use desktop::{has_flow_display, layout, signal, wait_until_gone};
 
-/// Starts `flow-host display` and waits until the display exists. Keep the
+/// Starts `remote-host display` and waits until the display exists. Keep the
 /// reader: closing it would break the program's output.
 #[expect(clippy::zombie_processes, reason = "every caller waits for the child")]
 fn start_host() -> (Child, BufReader<ChildStderr>, Vec<String>) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_flow-host"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_remote-host"))
         // The time limit makes sure nothing stays if this test itself dies.
         .args(["display", "--seconds", "20"])
         .stderr(Stdio::piped())

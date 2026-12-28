@@ -314,7 +314,7 @@ impl Canvas {
 
     /// Draws the logo as large as this area.
     pub fn logo(&mut self, area: Area) {
-        if let Some(logo) = flow_core::logo::logo() {
+        if let Some(logo) = flow_core::logo::logo((area.right - area.left) as usize) {
             self.picture(area, &logo.bytes, logo.size);
         }
     }

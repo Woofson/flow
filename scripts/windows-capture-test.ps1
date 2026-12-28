@@ -2,7 +2,7 @@
 #
 #   windows-capture-test.ps1 FOLDER SECONDS
 #
-# FOLDER holds flow-host.exe and gets video.h265, video.csv and report.txt. This
+# FOLDER holds remote-host.exe and gets video.h265, video.csv and report.txt. This
 # has to run as administrator. The recording itself runs in the desktop session of
 # the user at the console, who must be signed in, unlocked and an administrator.
 
@@ -40,7 +40,7 @@ $system = New-ScheduledTaskPrincipal -UserId SYSTEM -LogonType ServiceAccount -R
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -Priority 4
 Register-ScheduledTask "$name-undo" -Force -Action $undo -Trigger $when -Principal $system -Settings $settings | Out-Null
 try {
-    $command = "/v:on /c $Folder\flow-host.exe capture --mode 1920x1080@60 --test-picture --seconds $Seconds --output $Folder\video.h265 2> $Folder\report.txt & echo exit !errorlevel!>> $Folder\report.txt"
+    $command = "/v:on /c $Folder\remote-host.exe capture --mode 1920x1080@60 --test-picture --seconds $Seconds --output $Folder\video.h265 2> $Folder\report.txt & echo exit !errorlevel!>> $Folder\report.txt"
     $run = New-ScheduledTaskAction -Execute "$env:windir\System32\cmd.exe" -Argument $command
     $person = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
     Register-ScheduledTask $name -Force -Action $run -Principal $person -Settings $settings | Out-Null
@@ -54,7 +54,7 @@ try {
     Start-Sleep 1
 } finally {
     # Ends only the copy that was started here. Its helper restores the screens.
-    Get-Process flow-host -ErrorAction SilentlyContinue | Where-Object Path -eq "$Folder\flow-host.exe" |
+    Get-Process remote-host -ErrorAction SilentlyContinue | Where-Object Path -eq "$Folder\remote-host.exe" |
         Stop-Process -Force -ErrorAction SilentlyContinue
     if ("$((Get-Display).Problem)" -ne 'CM_PROB_DISABLED') {
         'the virtual display was still on'

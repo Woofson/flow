@@ -161,7 +161,7 @@ fn change(window: HWND, what: NOTIFY_ICON_MESSAGE) -> bool {
         },
         ..Default::default()
     };
-    let tip = format!("Remote Flow Host\n{}", status.text());
+    let tip = format!("Remote Host\n{}", status.text());
     // The last place stays zero, which ends the text.
     let room = data.szTip.len() - 1;
     for (to, from) in data.szTip[..room].iter_mut().zip(tip.encode_utf16()) {
@@ -251,13 +251,13 @@ impl Window {
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(window_procedure),
                 hInstance: instance,
-                lpszClassName: w!("flow-host-icon"),
+                lpszClassName: w!("remote-host-icon"),
                 ..Default::default()
             });
             Self(CreateWindowExW(
                 WINDOW_EX_STYLE(0),
-                w!("flow-host-icon"),
-                w!("Remote Flow Host"),
+                w!("remote-host-icon"),
+                w!("Remote Host"),
                 WS_POPUP,
                 0,
                 0,
@@ -346,7 +346,7 @@ pub fn leave_terminal() {
 pub fn tell(text: &str) -> Result<(), Error> {
     let style = MB_OK | MB_ICONERROR | MB_SETFOREGROUND;
     // SAFETY: both texts outlive the call.
-    let answer = unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Remote Flow Host"), style) };
+    let answer = unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Remote Host"), style) };
     if answer.0 == 0 {
         let e = windows::core::Error::from_thread();
         return Err(Error::Graphics("show a message", e));

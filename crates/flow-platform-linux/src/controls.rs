@@ -238,7 +238,7 @@ fn millis() -> u32 {
 fn keyboard() -> io::Result<VirtualDevice> {
     let keys: AttributeSet<KeyCode> = (1..=MAX_KEY).map(KeyCode).collect();
     VirtualDevice::builder()?
-        .name("Remote Flow keyboard")
+        .name("Remote Host keyboard")
         .with_keys(&keys)?
         .build()
 }

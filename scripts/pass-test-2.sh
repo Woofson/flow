@@ -26,7 +26,7 @@ cargo build --quiet --release -p flow-host --target "$target"
 built="$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
 ssh "${options[@]}" "$host" "mkdir $there"
 trap 'ssh "${options[@]}" "$host" "rmdir /s /q $there"' EXIT
-scp -q "${options[@]}" "$built/$target/release/flow-host.exe" scripts/windows-capture-test.ps1 "$there_scp/"
+scp -q "${options[@]}" "$built/$target/release/remote-host.exe" scripts/windows-capture-test.ps1 "$there_scp/"
 ssh "${options[@]}" "$host" "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $there\\windows-capture-test.ps1 $there $seconds" |
   tr -d '\r' | tee "$work/session"
 scp -q "${options[@]}" "$there_scp/report.txt" "$there_scp/video.h265" "$there_scp/video.csv" "$work/"
@@ -93,7 +93,7 @@ checks = {
     "every frame decodes without errors": len(tops) == len(rows) and not pixels.stderr and not pixels.returncode,
     "no torn pictures": torn == 0,
     f"at most 0.1% of pictures repeated or missing ({repeated + missing})": repeated + missing <= few,
-    "flow-host ended normally": re.search(r"^exit 0$", report, re.M) is not None,
+    "remote-host ended normally": re.search(r"^exit 0$", report, re.M) is not None,
     "the screens are as before, and the virtual display is off":
         bool(screens["before"]) and screens["before"] == screens["after"] and "still on" not in session,
 }

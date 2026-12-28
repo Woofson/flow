@@ -127,7 +127,7 @@ impl Window {
             let window = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 w!("flow-test-picture"),
-                w!("Remote Flow test picture"),
+                w!("Remote Host test picture"),
                 WS_POPUP,
                 area.left,
                 area.top,

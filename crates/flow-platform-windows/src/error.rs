@@ -37,9 +37,9 @@ impl fmt::Display for Error {
         match self {
             Self::NoDriver => f.write_str("Virtual Display Driver is not installed"),
             Self::NotAdministrator => f.write_str("the virtual display needs administrator rights"),
-            Self::InUse => f.write_str("another Remote Flow host is using the virtual display"),
+            Self::InUse => f.write_str("another Remote Host is using the virtual display"),
             Self::AlreadyOn => f.write_str(
-                "the virtual display is already on, and not because of Remote Flow; \
+                "the virtual display is already on, and not because of Remote Host; \
                  disable \"Virtual Display Driver\" in Device Manager first",
             ),
             Self::Settings(element) => {

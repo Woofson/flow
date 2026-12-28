@@ -106,7 +106,7 @@ if total and sent is not None:
     checks["no decoding errors"] = errors == 0
 else:
     checks["both final reports are there"] = False
-for line in re.findall(r"flow-host: ((?:skipped because|left out|video|encode|shown or).*)", host):
+for line in re.findall(r"remote-host: ((?:skipped because|left out|video|encode|shown or).*)", host):
     print("host:", line)
 print()
 for name, passed in checks.items():

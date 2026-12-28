@@ -55,7 +55,7 @@ pub struct InvalidKey;
 
 impl fmt::Display for InvalidKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "this is not a Remote Flow key or fingerprint")
+        write!(f, "this is not a Remote key or fingerprint")
     }
 }
 

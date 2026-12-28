@@ -7,6 +7,9 @@ ordinary remote desktops struggle with: **games**, which need speed, and **CAD**
 which needs sharp lines and a working SpaceMouse. It is written from scratch in Rust,
 with its own protocol.
 
+The programs are called **Remote Host** and **Remote Client**, because they belong to Remote.
+Flow is the name of this project and of its protocol.
+
 > **Early development.** Today a Linux or Windows host can stream a virtual display to a
 > client on Linux or Windows. You can use your mouse and keyboard there, and play games.
 > The host's sound comes along. Flow has been tried on the same computer and over a wired
@@ -71,7 +74,7 @@ It records 30 seconds of a test picture to a video file, with the times of every
 in a table next to it:
 
 ```sh
-flow-host capture --test-picture --mode 1920x1080@60 --seconds 30 --output test.h265
+remote-host capture --test-picture --mode 1920x1080@60 --seconds 30 --output test.h265
 ```
 
 To see it live, start a client on Linux or Windows. It also needs FFmpeg 9 and clang to
@@ -79,11 +82,11 @@ build. The host has to approve the key of each client once:
 
 ```sh
 cargo build --release -p flow-client
-flow-client key                               # on the client
-flow-host approve CLIENT_KEY laptop           # on the host
-flow-host key                                 # on the host
-flow-host serve --listen 0.0.0.0:47600        # on the host
-flow-client connect HOST_ADDRESS:47600 --key HOST_KEY
+remote-client key                               # on the client
+remote-host approve CLIENT_KEY laptop           # on the host
+remote-host key                                 # on the host
+remote-host serve --listen 0.0.0.0:47600        # on the host
+remote-client connect HOST_ADDRESS:47600 --key HOST_KEY
 ```
 
 The host makes a screen of the same size as yours, unless you add something like
@@ -91,7 +94,7 @@ The host makes a screen of the same size as yours, unless you add something like
 window says what it is waiting for when something takes long. Ctrl+Alt+Shift+S shows how the
 stream is doing: first small, then with all numbers, then not at all.
 
-`flow-client` without anything else opens a window that is not connected. It has no list of
+`remote-client` without anything else opens a window that is not connected. It has no list of
 hosts yet, so connect as shown above. After disconnecting, the window stays, and its last
 button closes it.
 
@@ -112,8 +115,8 @@ To start the host without a terminal, add it to the Start menu, or to the menu o
 Linux. The options are those of `serve`:
 
 ```sh
-flow-host add-to-menu --listen 0.0.0.0:47600
-flow-host remove-from-menu
+remote-host add-to-menu --listen 0.0.0.0:47600
+remote-host remove-from-menu
 ```
 
 On Windows, the entry asks for administrator rights each time, because the host needs them. If you
@@ -170,7 +173,7 @@ meanwhile. Linux computers need PipeWire for it.
 - The volume keys change the volume of the host while the window has the keyboard. The
   host's own speakers get their old volume back afterwards, even if Flow crashes.
 
-A Linux host has a virtual speaker called Remote Flow during a connection, which is the
+A Linux host has a virtual speaker called Remote Client during a connection, which is the
 default one. Every connection starts with full volume.
 
 A Windows host mutes its speakers during a connection, and Windows shows them as muted. The
@@ -184,11 +187,11 @@ client does not hear it.
 
 On Windows you also need
 [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver),
-installed but disabled, with the NVIDIA card chosen in its settings. Run `flow-host` as
+installed but disabled, with the NVIDIA card chosen in its settings. Run `remote-host` as
 administrator. Your own screens go dark while it records and come back afterwards.
 
 Programs for Windows are built on Linux, with MinGW-w64. `scripts/windows.sh` says what the
-client needs for that, and which files of FFmpeg have to be next to `flow-client.exe`.
+client needs for that, and which files of FFmpeg have to be next to `remote-client.exe`.
 
 ## Safety
 

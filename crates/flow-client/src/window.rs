@@ -51,7 +51,7 @@ use crate::{
 /// after this long, any screen will do.
 const FIND_SCREEN: Duration = Duration::from_secs(1);
 const LOOK_AGAIN: Duration = Duration::from_millis(10);
-const NAME: &str = "Remote Flow";
+const NAME: &str = "Remote Client";
 const FULLSCREEN_KEYS: &[&str] = &["Ctrl", "Alt", "Shift", "F"];
 const GAME_KEYS: &[&str] = &["Ctrl", "Alt", "Shift", "M"];
 const TOOLBAR_KEYS: &[&str] = &["Ctrl", "Alt", "Shift", "T"];

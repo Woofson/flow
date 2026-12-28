@@ -33,7 +33,11 @@ use windows as system;
 compile_error!("Remote Flow clients run on Linux and Windows only");
 
 #[derive(Parser)]
-#[command(version, about = "Remote Flow client")]
+#[command(
+    version,
+    name = "remote-client",
+    about = "Remote Client: shows the screen of a host"
+)]
 struct Cli {
     /// Without one, the window opens and is not connected to anything.
     #[command(subcommand)]
@@ -67,7 +71,7 @@ impl KeyArgs {
 struct ConnectArgs {
     /// Address and port of the host, such as 192.168.1.10:47600.
     host: SocketAddr,
-    /// The key that `flow-host key` shows on the host.
+    /// The key that `remote-host key` shows on the host.
     #[arg(long)]
     key: Fingerprint,
     #[command(flatten)]
@@ -133,5 +137,5 @@ fn identity(args: KeyArgs) -> Result<Identity, Box<dyn Error>> {
 /// Prints a line. Unlike `println!`, it does not panic when the terminal is gone.
 fn say(line: &str) {
     use std::io::Write;
-    let _ = writeln!(std::io::stderr(), "flow-client: {line}");
+    let _ = writeln!(std::io::stderr(), "remote-client: {line}");
 }

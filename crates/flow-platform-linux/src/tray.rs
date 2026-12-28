@@ -16,7 +16,7 @@ use zbus::{Connection, Variant};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
-const NAME: &str = "Remote Flow Host";
+const NAME: &str = "Remote Host";
 /// Bars take the size that fits best.
 const SIZES: [usize; 5] = [16, 22, 32, 48, 64];
 
@@ -30,7 +30,7 @@ impl<F: Fn(Choice) + Send + 'static> Tray for HostTray<F> {
     const MENU_ON_ACTIVATE: bool = true;
 
     fn id(&self) -> String {
-        "remote-flow-host".into()
+        "remote-host".into()
     }
 
     fn title(&self) -> String {
@@ -120,7 +120,7 @@ pub fn tell(text: &str) -> Result<(), Error> {
     let message = (
         NAME,
         0_u32,
-        "remote-flow",
+        "remote-host",
         NAME,
         text,
         actions,

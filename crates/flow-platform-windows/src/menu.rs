@@ -21,7 +21,7 @@ use windows::{
 
 use crate::{private_files::settings_folder, quote::quoted};
 
-const PICTURE: &[u8] = include_bytes!("../../../assets/flow-256.png");
+const PICTURE: &[u8] = include_bytes!("../../../assets/RemoteIcon-256.png");
 
 /// The entry, and its picture.
 fn files() -> io::Result<[PathBuf; 2]> {
@@ -31,10 +31,7 @@ fn files() -> io::Result<[PathBuf; 2]> {
     let programs = settings
         .with_file_name("Microsoft")
         .join(r"Windows\Start Menu\Programs");
-    Ok([
-        programs.join("Remote Flow Host.lnk"),
-        settings.join("host.ico"),
-    ])
+    Ok([programs.join("Remote Host.lnk"), settings.join("host.ico")])
 }
 
 /// Adds the entry, or replaces it. It runs `program` with `options` and administrator

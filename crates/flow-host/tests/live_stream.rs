@@ -34,7 +34,7 @@ mod network;
 use desktop::{has_flow_display, places, signal, wait_until_gone};
 use network::{Network, bad_network};
 
-const HOST: &str = env!("CARGO_BIN_EXE_flow-host");
+const HOST: &str = env!("CARGO_BIN_EXE_remote-host");
 const MODE: Mode = Mode {
     width: 1920,
     height: 1080,
@@ -50,7 +50,7 @@ struct Running {
 }
 
 impl Running {
-    /// Starts `flow-host serve` with its own settings, and lets `client` in.
+    /// Starts `remote-host serve` with its own settings, and lets `client` in.
     fn start(name: &str, client: &Identity, more: &[&str]) -> Self {
         let settings = format!("flow-stream-{name}-{}", std::process::id());
         let settings = std::env::temp_dir().join(settings);

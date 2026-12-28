@@ -18,7 +18,7 @@ use libloading::{
 
 use super::Error;
 
-const PROFILE_NAME: &str = "Remote Flow";
+const PROFILE_NAME: &str = "Remote Host";
 /// `NVDRS_CURRENT_PROFILE_LOCATION`: not inherited from the settings for all programs.
 const IN_THIS_PROFILE: u32 = 0;
 /// `NVAPI_EXECUTABLE_NOT_FOUND`, `NVAPI_PROFILE_NOT_FOUND`, `NVAPI_SETTING_NOT_FOUND`.

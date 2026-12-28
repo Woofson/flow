@@ -184,7 +184,7 @@ impl Bar {
                 (Tool::Shrink, _) => ("Shrink to a button", ""),
                 (Tool::Hide, _) => ("Hide the toolbar", "Ctrl+Alt+Shift+T"),
                 (Tool::Disconnect, _) => ("Disconnect", ""),
-                (Tool::Quit, _) => ("Close Remote Flow", ""),
+                (Tool::Quit, _) => ("Close Remote Client", ""),
             },
         };
         Some(Tip { text, keys })

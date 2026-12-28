@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const PICTURE: &[u8] = include_bytes!("../../../assets/flow-256.png");
+const PICTURE: &[u8] = include_bytes!("../../../assets/RemoteIcon-256.png");
 
 fn files() -> io::Result<[PathBuf; 2]> {
     let set = |name| std::env::var_os(name).map(PathBuf::from);
@@ -21,8 +21,8 @@ fn files() -> io::Result<[PathBuf; 2]> {
         .or_else(home)
         .ok_or_else(|| io::Error::other("there is no folder for programs"))?;
     Ok([
-        folder.join("applications/remote-flow-host.desktop"),
-        folder.join("icons/hicolor/256x256/apps/remote-flow.png"),
+        folder.join("applications/remote-host.desktop"),
+        folder.join("icons/hicolor/256x256/apps/remote-host.png"),
     ])
 }
 
@@ -64,10 +64,10 @@ fn text(program: &str, options: &[String]) -> String {
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
-         Name=Remote Flow Host\n\
+         Name=Remote Host\n\
          Comment=Let your other computers use this one\n\
          Exec={}\n\
-         Icon=remote-flow\n\
+         Icon=remote-host\n\
          Terminal=false\n\
          Categories=Network;RemoteAccess;\n",
         command.join(" ")

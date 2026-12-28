@@ -25,9 +25,7 @@ pub struct Awake(HANDLE);
 impl Awake {
     pub fn start() -> Result<Self> {
         // `powercfg /requests` shows it.
-        let mut why: Vec<u16> = "A Remote Flow client is connected\0"
-            .encode_utf16()
-            .collect();
+        let mut why: Vec<u16> = "A Remote client is connected\0".encode_utf16().collect();
         let context = REASON_CONTEXT {
             Version: POWER_REQUEST_CONTEXT_VERSION,
             Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,

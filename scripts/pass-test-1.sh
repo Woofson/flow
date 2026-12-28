@@ -30,7 +30,7 @@ layout() {
 
 cargo build --release -q -p flow-host
 layout >"$work/before"
-./target/release/flow-host capture --test-picture --mode 1920x1080@120 \
+./target/release/remote-host capture --test-picture --mode 1920x1080@120 \
   --seconds "$seconds" --output "$work/video.h265" 2>&1 | tee "$work/report"
 layout >"$work/after"
 

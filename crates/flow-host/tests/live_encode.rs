@@ -41,7 +41,7 @@ fn the_recording_shows_every_picture() {
     fs::create_dir_all(&dir).unwrap();
     let video = dir.join("test.h265");
     let path = video.to_str().unwrap();
-    let status = Command::new(env!("CARGO_BIN_EXE_flow-host"))
+    let status = Command::new(env!("CARGO_BIN_EXE_remote-host"))
         .args([
             "capture",
             "--test-picture",

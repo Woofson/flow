@@ -256,7 +256,7 @@ All of this is **planned** (milestone 8).
 | `flow-platform-linux`, `flow-platform-windows` | Virtual screen and capture |
 | `flow-encode` | NVENC, CUDA and OpenGL |
 | `flow-decode` | FFmpeg, Vulkan and VAAPI |
-| `flow-host`, `flow-client` | The two programs that you start |
+| `flow-host`, `flow-client` | The two programs that you start, called `remote-host` and `remote-client` |
 
 ## Words in the measurements
 

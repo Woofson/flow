@@ -49,7 +49,7 @@ use crate::{hyprland::runtime_dir, now};
 
 /// The name of the virtual speaker for programs, and the one that people see.
 const NAME: &str = "remote-flow";
-const TITLE: &str = "Remote Flow";
+const TITLE: &str = "Remote Client";
 /// Where PipeWire keeps the speaker that the user has chosen.
 const CHOSEN: &str = "default.configured.audio.sink";
 /// The file with the choice that has to be put back.

@@ -236,7 +236,7 @@ A paired client controls the whole machine, so every connection is encrypted and
 
 The project is one Cargo workspace. Platform code sits behind traits, and the shared core never contains an operating-system check.
 
-Every crate name starts with `flow-`, so `proto` is published in the workspace as `flow-proto`. The binaries are `flow-host` and `flow-client`. No crate may depend on Remote.
+Every crate name starts with `flow-`, so `proto` is published in the workspace as `flow-proto`. The binaries are `remote-host` and `remote-client`: Flow is the name of the project and its protocol, and people see the name Remote. No crate may depend on Remote.
 
 | Crate | Contents |
 | --- | --- |
