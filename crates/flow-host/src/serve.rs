@@ -76,7 +76,7 @@ pub fn serve(
     let (ready, clients) = mpsc::channel();
     let accepting = runtime.spawn(accept(host.clone(), ready, options.max_bits, now));
     let icon = options.icon.then(Icon::start).transpose();
-    let mut icon = icon.unwrap_or_else(|e| {
+    let icon = icon.unwrap_or_else(|e| {
         say(&format!("there is no icon: {e}"));
         None
     });
@@ -98,8 +98,8 @@ pub fn serve(
         live.introduce(&options.name);
         let start = Instant::now();
         let mut report = Report::default();
-        if let Some(icon) = &mut icon {
-            icon.show(&Status::connected(&name_of(key, &list)));
+        if let Some(icon) = &icon {
+            icon.show(Status::connected(&name_of(key, &list)));
         }
         let mut leave = false;
         let mut stop = || {
@@ -125,8 +125,8 @@ pub fn serve(
                 live.end(&format!("the host could not go on: {error}"));
             }
         }
-        if let Some(icon) = &mut icon {
-            icon.show(&Status::Waiting);
+        if let Some(icon) = &icon {
+            icon.show(Status::Waiting);
         }
     }
     accepting.abort();

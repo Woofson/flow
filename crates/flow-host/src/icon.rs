@@ -4,8 +4,8 @@
 use std::{
     error::Error,
     io::{self, BufRead, BufReader, Read, Write},
-    process::{Child, ChildStdin, Command, Stdio},
-    sync::mpsc::{self, Receiver},
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver, Sender},
     thread,
     time::{Duration, Instant},
 };
@@ -21,7 +21,8 @@ const PATIENCE: Duration = Duration::from_secs(1);
 
 pub struct Icon {
     program: Child,
-    input: Option<ChildStdin>,
+    /// To the thread that tells the program. `None` while this ends.
+    news: Option<Sender<Status>>,
     choices: Receiver<Choice>,
 }
 
@@ -39,19 +40,24 @@ impl Icon {
                 while lines(Choice::from_line).is_some_and(|c| send.send(c).is_ok()) {}
             })?;
         }
+        let (news, inbox) = mpsc::channel();
+        if let Some(input) = program.stdin.take() {
+            thread::Builder::new()
+                .name("icon-news".into())
+                .spawn(move || tell(input, &inbox))?;
+        }
         Ok(Self {
-            input: program.stdin.take(),
+            news: Some(news),
             program,
             choices,
         })
     }
 
-    pub fn show(&mut self, status: &Status) {
-        if let Some(input) = &mut self.input
-            && writeln!(input, "{}", status.to_line()).is_err()
-        {
-            say("the icon is gone");
-            self.input = None;
+    /// Never waits, whatever the program does.
+    pub fn show(&self, status: Status) {
+        if let Some(news) = &self.news {
+            // If this fails, the program is gone, and that was said already.
+            let _ = news.send(status);
         }
     }
 
@@ -64,7 +70,7 @@ impl Icon {
 impl Drop for Icon {
     fn drop(&mut self) {
         // It ends when it hears nothing more.
-        self.input = None;
+        self.news = None;
         let start = Instant::now();
         while start.elapsed() < PATIENCE {
             if !matches!(self.program.try_wait(), Ok(None)) {
@@ -74,6 +80,16 @@ impl Drop for Icon {
         }
         let _ = self.program.kill();
         let _ = self.program.wait();
+    }
+}
+
+/// Tells the program everything new until there is nothing more to come. A program that
+/// hangs holds up only this thread.
+fn tell(mut input: impl Write, news: &Receiver<Status>) {
+    for status in news {
+        if writeln!(input, "{}", status.to_line()).is_err() {
+            return say("the icon is gone");
+        }
     }
 }
 
@@ -109,6 +125,17 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_program_hears_everything_until_the_end() {
+        let (send, news) = mpsc::channel();
+        send.send(Status::connected("laptop")).unwrap();
+        send.send(Status::Waiting).unwrap();
+        drop(send);
+        let mut heard = Vec::new();
+        tell(&mut heard, &news);
+        assert_eq!(heard, b"connected laptop\nwaiting\n");
+    }
 
     #[test]
     fn strange_lines_are_left_out() {

@@ -590,7 +590,8 @@ fn listen(
             main.quit();
         }
     };
-    let (blocks, inbox) = mpsc::sync_channel(BLOCKS);
+    // Pauses need room too, so that a block never gets lost because of them.
+    let (blocks, inbox) = mpsc::sync_channel(BLOCKS * 2);
     let (used, empty) = mpsc::sync_channel(BLOCKS);
     for _ in 0..BLOCKS {
         let _ = used.try_send(Vec::with_capacity(MOST * 2));

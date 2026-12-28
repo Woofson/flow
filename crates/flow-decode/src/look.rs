@@ -755,8 +755,8 @@ fn draw_stats(stats: &Stats, room: Room, fonts: &Fonts) -> Canvas {
 pub type Place = [f32; 4];
 
 /// Where the overlay, the card and the messages go, whose drawings have these sizes, in
-/// this order. Messages slide in from above, below the toolbar if it is there. Everything gets smaller only if the window is
-/// too small.
+/// this order. Messages slide in from above, below the toolbar if it is there. Everything
+/// gets smaller only if the window is too small.
 fn arrange(
     [stats, card]: [Option<(u32, u32)>; 2],
     toasts: &[((u32, u32), f32)],
