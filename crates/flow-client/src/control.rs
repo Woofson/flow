@@ -35,6 +35,8 @@ pub struct Control {
     wanted: bool,
     /// The mouse is held in the window, for a game.
     locked: bool,
+    /// What the mouse looks like on the toolbar, while it is there.
+    on_toolbar: Option<CursorIcon>,
     /// Parts of a wheel step that were not sent yet.
     wheel: (f64, f64),
 }
@@ -51,6 +53,7 @@ impl Control {
             focused: window.has_focus(),
             wanted: true,
             locked: false,
+            on_toolbar: None,
             wheel: (0.0, 0.0),
         }
     }
@@ -76,6 +79,39 @@ impl Control {
 
     pub fn is_active(&self) -> bool {
         self.active().is_some()
+    }
+
+    /// The user has taken the mouse and keyboard back, or the host never had them.
+    pub fn is_free(&self) -> bool {
+        self.hands.is_none() || !self.wanted
+    }
+
+    /// Whether the host could have the mouse and keyboard.
+    pub fn has_host(&self) -> bool {
+        self.hands.is_some()
+    }
+
+    /// The mouse is held in the window, for a game.
+    pub fn is_locked(&self) -> bool {
+        self.locked
+    }
+
+    pub fn is_game_mouse(&self) -> bool {
+        self.game.is_on()
+    }
+
+    /// The host has the mouse and keyboard again.
+    pub fn take(&mut self) {
+        self.wanted = true;
+        self.apply();
+    }
+
+    /// The mouse is on the toolbar and looks like this, or it is not there any more.
+    pub fn on_toolbar(&mut self, cursor: Option<CursorIcon>) {
+        if self.on_toolbar != cursor {
+            self.on_toolbar = cursor;
+            self.apply();
+        }
     }
 
     pub fn pointer(&mut self, events: &ActiveEventLoop, pointer: Option<Pointer>) {
@@ -141,6 +177,9 @@ impl Control {
             }
         }
         self.window.set_cursor_visible(!lock);
+        if let Some(cursor) = self.on_toolbar {
+            return self.window.set_cursor(cursor);
+        }
         match (&self.look, active) {
             (Some(cursor), Some(_)) => self.window.set_cursor(cursor.clone()),
             _ => self.window.set_cursor(CursorIcon::Default),
@@ -172,8 +211,7 @@ impl Control {
     pub fn button(&mut self, button: MouseButton, state: ElementState) {
         if self.hands.is_some() && !self.wanted && state.is_pressed() {
             // This click only says that the host shall have the mouse again.
-            self.wanted = true;
-            return self.apply();
+            return self.take();
         }
         let button = match button {
             MouseButton::Left => Button::Left,

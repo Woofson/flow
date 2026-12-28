@@ -3,7 +3,10 @@
 
 use std::{
     collections::VecDeque,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -137,9 +140,14 @@ const MADE_UP: u32 = 4;
 const MAX_WAITING: usize = 100;
 /// A larger hole is skipped instead of filled.
 const MAX_HOLE: u32 = 20;
+/// The volume changes by this much with each sample, so from 1 to 0 in 5 ms.
+const FADE: f32 = 1.0 / PIECE as f32;
 
 /// Plays what arrives. One thread adds packets, and the sound system takes samples.
-pub struct Player(Mutex<State>);
+pub struct Player {
+    state: Mutex<State>,
+    muted: AtomicBool,
+}
 
 struct Piece {
     number: u32,
@@ -168,6 +176,8 @@ struct State {
     looked: u64,
     calm: u64,
     report: Report,
+    /// How loud the last sample was, from 0 to 1.
+    volume: f32,
 }
 
 /// What happened since the last report.
@@ -202,7 +212,7 @@ impl std::fmt::Display for Report {
 
 impl Player {
     pub fn new() -> Result<Self, Error> {
-        Ok(Self(Mutex::new(State {
+        let state = State {
             decoder: Decoder::new(RATE, Channels::Stereo)?,
             waiting: VecDeque::new(),
             next: None,
@@ -216,11 +226,16 @@ impl Player {
             looked: 0,
             calm: 0,
             report: Report::default(),
-        })))
+            volume: 1.0,
+        };
+        Ok(Self {
+            state: Mutex::new(state),
+            muted: AtomicBool::new(false),
+        })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Adds what came from the network. `began` is the packet's time on our clock.
@@ -239,7 +254,20 @@ impl Player {
     /// Fills `out` with samples for the left and right ear in turns. The first one is
     /// heard at `heard`.
     pub fn fill(&self, out: &mut [f32], heard: Duration) {
-        self.state().fill(out, heard);
+        let mut state = self.state();
+        state.fill(out, heard);
+        let wanted = if self.is_muted() { 0.0 } else { 1.0 };
+        state.go_to(wanted, out);
+    }
+
+    /// Silent or not. Everything else goes on, so that the sound is right at once when it
+    /// comes back.
+    pub fn mute(&self, muted: bool) {
+        self.muted.store(muted, Ordering::Relaxed);
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.muted.load(Ordering::Relaxed)
     }
 
     /// What happened since the last call.
@@ -249,6 +277,19 @@ impl Player {
 }
 
 impl State {
+    /// Makes `out` as loud as wanted. Slowly enough that there is no click.
+    fn go_to(&mut self, wanted: f32, out: &mut [f32]) {
+        if self.volume == wanted && wanted == 1.0 {
+            return;
+        }
+        let (samples, _) = out.as_chunks_mut::<2>();
+        for both in samples {
+            let step = (wanted - self.volume).clamp(-FADE, FADE);
+            self.volume += step;
+            *both = both.map(|sample| sample * self.volume);
+        }
+    }
+
     fn insert(&mut self, piece: Piece) {
         let number = piece.number;
         if self

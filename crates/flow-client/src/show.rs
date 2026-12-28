@@ -172,9 +172,11 @@ fn paint(mut artist: Artist, stopped: &Receiver<()>, shared: &Shared, scene: &Mu
             turn = new_turn;
             stats = meter.stats(time);
         }
+        let notice = board.notice(time);
         let notice = Notice {
-            stats: stats.clone(),
-            ..board.notice(time)
+            // They would be about something that is over.
+            stats: stats.clone().filter(|_| !notice.logo),
+            ..notice
         };
         let now = (notice, size.get(), size.scale());
         if before.as_ref() == Some(&now) {
@@ -282,6 +284,9 @@ impl Stage<'_> {
             self.due = true;
             self.player.lay_over(&self.above)?;
         }
+        if self.shared.board.is_empty() && self.last.take().is_some() {
+            self.due = true;
+        }
         let size = self.shared.size.get();
         if self.at != size {
             self.at = size;
@@ -337,6 +342,10 @@ impl Stage<'_> {
             key_test,
             ..
         } = self.shared;
+        if self.shared.board.is_empty() {
+            // The connection is over.
+            return Ok(());
+        }
         let start = now();
         pace.draws();
         let shown = self.player.show(&picture, self.at)?;

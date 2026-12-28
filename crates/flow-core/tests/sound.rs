@@ -266,6 +266,41 @@ fn sound_that_stops_at_once_is_played_to_its_end() {
     assert_eq!((report.gaps, report.lost), (0, 0));
 }
 
+#[test]
+fn muting_is_silent_without_a_click() {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let sink = sent.clone();
+    let mut sender = SoundSender::new(move |p| sink.lock().unwrap().push(p)).unwrap();
+    // A deep tone, the same for both ears.
+    let tone = |i: usize| ((i / 2) as f32 * 0.013).sin() * 0.5;
+    let samples: Vec<f32> = (0..48_000).map(tone).collect();
+    sender.add(&samples, Duration::ZERO).unwrap();
+    let player = Player::new().unwrap();
+    for packet in std::mem::take(&mut *sent.lock().unwrap()) {
+        player.add(&Packet::parse(&packet).unwrap(), None);
+    }
+    let play = |muted| {
+        let mut out = [0.0; 4800];
+        player.mute(muted);
+        player.fill(&mut out, Duration::ZERO);
+        out
+    };
+    play(false);
+    let loud = |out: &[f32]| out.iter().fold(0.0_f32, |most, s| most.max(s.abs())) > 0.4;
+    assert!(loud(&play(false)));
+    let fading = play(true);
+    let jump = |out: &[f32]| {
+        let pairs = out.windows(3).map(|w| (w[0] - w[2]).abs());
+        pairs.fold(0.0, f32::max)
+    };
+    assert!(jump(&fading) < 0.02, "{}", jump(&fading));
+    assert!(fading[600..].iter().all(|s| *s == 0.0));
+    assert!(play(true).iter().all(|s| *s == 0.0));
+    let back = play(false);
+    assert!(jump(&back) < 0.02, "{}", jump(&back));
+    assert!(loud(&back));
+}
+
 /// Nothing from the network may make the player panic, or use memory without a limit.
 #[test]
 fn nonsense_is_survived() {

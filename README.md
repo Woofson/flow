@@ -91,6 +91,23 @@ The host makes a screen of the same size as yours, unless you add something like
 window says what it is waiting for when something takes long. Ctrl+Alt+Shift+S shows how the
 stream is doing: first small, then with all numbers, then not at all.
 
+`flow-client` without anything else opens a window that is not connected. It has no list of
+hosts yet, so connect as shown above. After disconnecting, the window stays, and its last
+button closes it.
+
+### Toolbar
+
+The toolbar at the top of the window has buttons for the mouse and keyboard, the game mouse,
+the sound, the metrics, full screen and for disconnecting. Move the mouse onto a button to
+read what it does. What you click there never reaches the host.
+
+- Drag it by the dots to move it. The client remembers the place. A middle click on the dots
+  puts it back in the middle of the top.
+- Double-click the dots to shrink it to a round button. Click that to open it again.
+- **Ctrl+Alt+Shift+T** hides it and shows it again. Holding the mouse at the top edge of the
+  window for a second shows it too.
+- When a game holds the mouse, press Ctrl+Alt+Shift+Z first. The toolbar appears then.
+
 ### Mouse and keyboard
 
 Your mouse and keyboard control the host while the window has them, including shortcuts such

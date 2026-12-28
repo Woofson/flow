@@ -25,6 +25,7 @@ flow-encode = { path = "crates/flow-encode" }
 flow-platform-linux = { path = "crates/flow-platform-linux" }
 flow-platform-windows = { path = "crates/flow-platform-windows" }
 flow-proto = { path = "crates/flow-proto" }
+image-webp = "0.2"
 ab_glyph = { version = "0.2", default-features = false, features = ["std"] }
 aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys"] }
 ash = "0.38"

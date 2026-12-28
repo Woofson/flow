@@ -868,9 +868,15 @@ impl Screen {
                     &barriers,
                 );
             }
-            let black = [vk::ClearValue {
+            // Black next to a picture, and the dark grey of Remote without one.
+            let [red, green, blue] = if picture.is_some() {
+                [0.0; 3]
+            } else {
+                look::VOID
+            };
+            let empty = [vk::ClearValue {
                 color: vk::ClearColorValue {
-                    float32: [0.0, 0.0, 0.0, 1.0],
+                    float32: [red, green, blue, 1.0],
                 },
             }];
             let area = vk::Rect2D::default().extent(self.size);
@@ -878,7 +884,7 @@ impl Screen {
                 .render_pass(self.pass)
                 .framebuffer(target.framebuffer)
                 .render_area(area)
-                .clear_values(&black);
+                .clear_values(&empty);
             device.cmd_begin_render_pass(self.buffer, &pass, vk::SubpassContents::INLINE);
             if let Some(picture) = picture {
                 let place = fit(picture.size(), (self.size.width, self.size.height));

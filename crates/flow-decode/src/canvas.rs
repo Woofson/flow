@@ -312,6 +312,42 @@ impl Canvas {
         }
     }
 
+    /// Draws a square picture into an area. `bytes` has red, green, blue and how solid it
+    /// is, for each of `count` times `count` pixels. It should not be smaller than the area.
+    pub fn picture(&mut self, area: Area, bytes: &[u8], count: usize) {
+        let step = count as f32 / (area.right - area.left).max(1.0);
+        let (pixels, _) = bytes.as_chunks::<4>();
+        self.each(area, |x, y| {
+            // The average of everything that this pixel covers.
+            let range = |at: f32| {
+                let first = ((at - 0.5) * step).max(0.0) as usize;
+                let last = ((at + 0.5) * step).max(0.0).ceil() as usize;
+                first..last.min(count)
+            };
+            let (across, along) = (range(x - area.left), range(y - area.top));
+            let mut sum = [0.0; 4];
+            let mut number = 0.0_f32;
+            for row in along {
+                for pixel in pixels
+                    .iter()
+                    .skip(row * count)
+                    .take(count)
+                    .skip(across.start)
+                    .take(across.len())
+                {
+                    let [red, green, blue, solid] = pixel.map(|n| f32::from(n) / 255.0);
+                    for (sum, n) in sum.iter_mut().zip([red, green, blue, 1.0]) {
+                        *sum += n * solid;
+                    }
+                    number += 1.0;
+                }
+            }
+            let [red, green, blue, solid] = sum;
+            let colour = [red, green, blue].map(|n| n / solid.max(0.001));
+            (colour, solid / number.max(1.0))
+        });
+    }
+
     /// Writes one line of text into a line of this height.
     pub fn write(
         &mut self,

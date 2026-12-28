@@ -19,6 +19,7 @@ mod linux;
 mod load;
 mod meter;
 mod show;
+mod toolbar;
 mod window;
 #[cfg(windows)]
 mod windows;
@@ -34,8 +35,9 @@ compile_error!("Remote Flow clients run on Linux and Windows only");
 #[derive(Parser)]
 #[command(version, about = "Remote Flow client")]
 struct Cli {
+    /// Without one, the window opens and is not connected to anything.
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -46,11 +48,19 @@ enum Command {
     Connect(ConnectArgs),
 }
 
-#[derive(Args)]
+#[derive(Args, Clone, Default)]
 struct KeyArgs {
     /// Folder with the key, instead of the usual one.
     #[arg(long)]
     settings: Option<PathBuf>,
+}
+
+impl KeyArgs {
+    /// The folder for settings.
+    fn folder(self) -> Result<PathBuf, &'static str> {
+        let usual = || system::settings_folder().ok_or("there is no folder for settings");
+        self.settings.map_or_else(usual, Ok)
+    }
 }
 
 #[derive(Args)]
@@ -60,6 +70,12 @@ struct ConnectArgs {
     /// The key that `flow-host key` shows on the host.
     #[arg(long)]
     key: Fingerprint,
+    #[command(flatten)]
+    options: Options,
+}
+
+#[derive(Args, Default)]
+struct Options {
     /// Size and refresh rate of the screen that the host makes, as WIDTHxHEIGHT@HZ.
     /// Normally the same as the screen that the window is on.
     #[arg(long)]
@@ -90,8 +106,9 @@ struct ConnectArgs {
 
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
-        Command::Key(args) => identity(args).map(|own| println!("{}", own.fingerprint())),
-        Command::Connect(args) => window::connect(args),
+        Some(Command::Key(args)) => identity(args).map(|own| println!("{}", own.fingerprint())),
+        Some(Command::Connect(args)) => window::open(Some((args.host, args.key)), args.options),
+        None => window::open(None, Options::default()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -104,8 +121,7 @@ fn main() -> ExitCode {
 
 /// Reads this client's key, or makes one the first time.
 fn identity(args: KeyArgs) -> Result<Identity, Box<dyn Error>> {
-    let usual = || system::settings_folder().ok_or("there is no folder for settings");
-    let folder = args.settings.map_or_else(usual, Ok)?;
+    let folder = args.folder()?;
     system::create_private_folder(&folder)?;
     load_or_create(
         &folder.join("client.key"),

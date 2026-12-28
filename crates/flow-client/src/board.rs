@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use flow_decode::{Card, Kind, Notice, Toast, Tone};
+use flow_decode::{Bar, Card, Kind, Notice, Toast, Tone};
 
 /// Shorter waits do not need a counter.
 const COUNT_FROM: u64 = 3;
@@ -43,6 +43,11 @@ struct Lines {
     wait: Option<Wait>,
     /// The oldest first.
     messages: Vec<Message>,
+    bar: Option<Bar>,
+    /// There is video to be seen.
+    video: bool,
+    /// The connection is over, and there is nothing more to say about it.
+    ended: bool,
 }
 
 /// Written by the connection and read by the thread that draws.
@@ -55,9 +60,9 @@ impl Board {
     }
 
     fn put(&self, new: Option<Wait>) {
-        let wait = &mut self.lines().wait;
-        if !matches!(wait, Some(Wait::Over { .. })) {
-            *wait = new;
+        let mut lines = self.lines();
+        if !lines.ended {
+            lines.wait = new;
         }
     }
 
@@ -70,12 +75,27 @@ impl Board {
         }));
     }
 
-    /// Nothing that we wait for later replaces this.
-    pub fn over(&self, title: &str, text: &str) {
-        self.put(Some(Wait::Over {
+    /// The connection is over, and `why` has a title and a text for the user. Nothing
+    /// that we wait for later replaces this.
+    pub fn over(&self, why: Option<(&str, &str)>) {
+        let mut lines = self.lines();
+        lines.ended = true;
+        lines.video = false;
+        lines.wait = why.map(|(title, text)| Wait::Over {
             title: title.into(),
             text: text.into(),
-        }));
+        });
+    }
+
+    /// Video comes from now on, and takes the place of the logo.
+    pub fn has_video(&self) {
+        let mut lines = self.lines();
+        lines.video = !lines.ended;
+    }
+
+    /// Whether there is no video to be seen.
+    pub fn is_empty(&self) -> bool {
+        !self.lines().video
     }
 
     /// There is nothing to wait for any more.
@@ -109,6 +129,11 @@ impl Board {
             start: now,
             end,
         });
+    }
+
+    /// The toolbar, or nothing if it cannot be seen.
+    pub fn put_bar(&self, bar: Option<Bar>) {
+        self.lines().bar = bar;
     }
 
     /// What to show now.
@@ -147,9 +172,11 @@ impl Board {
             (message.toast.clone(), come.min(left))
         });
         Notice {
+            logo: !lines.video,
             stats: None,
             card,
             toasts: toasts.collect(),
+            bar: lines.bar.clone(),
         }
     }
 }
@@ -177,7 +204,12 @@ mod tests {
         assert_eq!(card(14_000).unwrap().aside, "4 s");
         board.clear();
         assert_eq!(card(14_000), None);
-        board.over("The end", "It broke");
+        board.has_video();
+        assert!(!board.is_empty());
+        board.over(Some(("The end", "It broke")));
+        // Some of this may still be on its way.
+        board.has_video();
+        assert!(board.is_empty());
         board.clear();
         board.waiting("Connecting", "Again", ms(21_000));
         assert_eq!(card(99_000).unwrap().title, "The end");

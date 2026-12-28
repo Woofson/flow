@@ -4,11 +4,13 @@
 use std::sync::Arc;
 
 use crate::{
-    canvas::{Area, Canvas, Colour, Fonts, Stroke},
+    bar::{Bar, Face, Tip, draw_bar, draw_tip},
+    canvas::{Area, Canvas, Colour, Fonts, Letters, Stroke},
     error::Error,
+    logo::draw_logo,
 };
 
-const fn hex(rgb: u32) -> Colour {
+pub(crate) const fn hex(rgb: u32) -> Colour {
     let [_, red, green, blue] = rgb.to_be_bytes();
     [
         red as f32 / 255.0,
@@ -18,23 +20,24 @@ const fn hex(rgb: u32) -> Colour {
 }
 
 /// The theme "Woofsons Amber Charcoal".
-const PANEL: Colour = hex(0x18181b);
+pub(crate) const VOID: Colour = hex(0x121214);
+pub(crate) const PANEL: Colour = hex(0x18181b);
 const HEADER: Colour = hex(0x202024);
-const ACTIVE: Colour = hex(0x27272a);
-const BORDER: Colour = hex(0x3f3f46);
-const TEXT: Colour = hex(0xf4f4f5);
-const MUTED: Colour = hex(0xa1a1aa);
+pub(crate) const ACTIVE: Colour = hex(0x27272a);
+pub(crate) const BORDER: Colour = hex(0x3f3f46);
+pub(crate) const TEXT: Colour = hex(0xf4f4f5);
+pub(crate) const MUTED: Colour = hex(0xa1a1aa);
 const DIM: Colour = hex(0x71717a);
-const AMBER: Colour = hex(0xf59e0b);
+pub(crate) const AMBER: Colour = hex(0xf59e0b);
 const GREEN: Colour = hex(0x10b981);
-const RED: Colour = hex(0xef4444);
+pub(crate) const RED: Colour = hex(0xef4444);
 const BLUE: Colour = hex(0x38bdf8);
 const WHITE: Colour = [1.0; 3];
-const BLACK: Colour = [0.0; 3];
+pub(crate) const BLACK: Colour = [0.0; 3];
 
 /// Remote blurs what is behind its messages. That would cost time for every picture, so
 /// they are more solid here.
-const SOLID: f32 = 0.93;
+pub(crate) const SOLID: f32 = 0.93;
 
 /// Room for shadows on every side.
 const MARGIN: f32 = 40.0;
@@ -45,8 +48,9 @@ const CARD_WIDTH: f32 = 400.0;
 const MOST_LINES: usize = 6;
 /// The newest messages.
 const TOASTS: usize = 3;
-/// These, a card and the overlay.
-pub const LAYERS: usize = TOASTS + 2;
+/// These, the logo, a card, the overlay, the toolbar and the words about one of its
+/// buttons.
+pub const LAYERS: usize = TOASTS + 5;
 
 /// What kind of message it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,10 +122,13 @@ pub struct Row {
 /// Everything that lies on top of the video at one moment.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Notice {
+    /// There is no video, so the logo is shown.
+    pub logo: bool,
     pub stats: Option<Stats>,
     pub card: Option<Card>,
     /// From top to bottom, with how much of each has come in or is left, from 0 to 1.
     pub toasts: Vec<(Toast, f32)>,
+    pub bar: Option<Bar>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,6 +136,21 @@ enum Piece {
     Stats(Stats),
     Toast(Toast),
     Card(Card),
+    Bar(Face),
+    Tip(Tip),
+    Logo {
+        /// Whether there is something to read below it.
+        words: bool,
+    },
+}
+
+/// The scale as the desktop gives it, without impossible ones.
+pub(crate) fn sane(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(0.5, 5.0)
+    } else {
+        1.0
+    }
 }
 
 /// How large things are in this window.
@@ -142,11 +164,7 @@ struct Room {
 
 impl Room {
     fn new(window: (u32, u32), scale: f32) -> Self {
-        let scale = if scale.is_finite() {
-            scale.clamp(0.5, 5.0)
-        } else {
-            1.0
-        };
+        let scale = sane(scale);
         // Wider windows make no difference, so nothing has to be drawn again for them.
         let width = (window.0 as f32 / scale).min(TOAST_WIDTH + 2.0 * EDGE);
         Self { scale, width }
@@ -220,6 +238,8 @@ pub(crate) struct Layer {
     pub place: Place,
     /// From 0 to 1.
     pub visible: f32,
+    /// It changes again right away.
+    pub moving: bool,
 }
 
 /// Everything on top of the video, ready to be shown.
@@ -229,7 +249,7 @@ pub struct Scene(pub(crate) Vec<Layer>);
 impl Scene {
     /// Whether it changes again right away.
     pub fn is_moving(&self) -> bool {
-        self.0.iter().any(|layer| layer.visible < 1.0)
+        self.0.iter().any(|layer| layer.moving)
     }
 }
 
@@ -252,17 +272,9 @@ impl Artist {
     /// `scale` is how large the desktop wants things to be, usually 1.
     pub fn paint(&mut self, notice: Notice, window: (u32, u32), scale: f32) -> Scene {
         let room = Room::new(window, scale);
-        let (has_stats, has_card) = (notice.stats.is_some(), notice.card.is_some());
-        let stats = notice.stats.map(|stats| (Piece::Stats(stats), 1.0));
-        let card = notice.card.map(|card| (Piece::Card(card), 1.0));
-        // The newest are at the end.
-        let skipped = notice.toasts.len().saturating_sub(TOASTS);
-        let toasts = notice.toasts.into_iter().skip(skipped);
-        let toasts = toasts.map(|(toast, visible)| (Piece::Toast(toast), visible));
-
         let old = std::mem::take(&mut self.done);
-        let mut parts = Vec::new();
-        for (piece, visible) in stats.into_iter().chain(card).chain(toasts) {
+        // The size of what is there, and the drawing.
+        let mut make = |piece: Piece, room: Room| {
             let same = old.iter().find(|(p, r, _)| *p == piece && *r == room);
             let drawing = same.map_or_else(
                 || {
@@ -274,24 +286,87 @@ impl Artist {
                 },
                 |(_, _, drawing)| drawing.clone(),
             );
-            parts.push((drawing.clone(), visible.clamp(0.0, 1.0)));
-            self.done.push((piece, room, drawing));
-        }
-        let sizes: Vec<_> = parts.iter().map(|(d, part)| (d.size, *part)).collect();
-        let (stats, rest) = sizes.split_at(usize::from(has_stats));
-        let (card, toasts) = rest.split_at(usize::from(has_card));
-        let only = |part: &[((u32, u32), f32)]| part.first().map(|(size, _)| *size);
-        let places = arrange([only(stats), only(card)], toasts, window, room.scale);
-        let layers = parts.into_iter().zip(places);
-        Scene(
-            layers
-                .map(|((drawing, visible), place)| Layer {
+            self.done.push((piece, room, drawing.clone()));
+            drawing
+        };
+        let stats = notice.stats.map(|stats| make(Piece::Stats(stats), room));
+        let card = notice.card.map(|card| make(Piece::Card(card), room));
+        // The newest are at the end.
+        let skipped = notice.toasts.len().saturating_sub(TOASTS);
+        let toasts = notice.toasts.into_iter().skip(skipped);
+        let toasts: Vec<_> = toasts
+            .map(|(toast, visible)| (make(Piece::Toast(toast), room), visible.clamp(0.0, 1.0)))
+            .collect();
+
+        let sizes: Vec<_> = toasts.iter().map(|(d, part)| (d.size, *part)).collect();
+        let only = |part: &Option<Arc<Drawing>>| part.as_ref().map(|drawing| drawing.size);
+        let bar = notice.bar;
+        let taken = bar.as_ref().map(|bar| bar.place(window, scale));
+        let places = arrange(
+            [only(&stats), only(&card)],
+            &sizes,
+            window,
+            room.scale,
+            taken,
+        );
+        let (has_stats, card_too) = (stats.is_some(), card.clone());
+        let parts = stats.into_iter().chain(card).map(|drawing| (drawing, 1.0));
+        let layers = parts.chain(toasts).zip(places);
+        let mut layers: Vec<Layer> = layers
+            .map(|((drawing, visible), place)| Layer {
+                drawing,
+                place,
+                visible,
+                moving: visible < 1.0,
+            })
+            .collect();
+
+        if notice.logo {
+            // Above the card, which comes after the overlay.
+            let card = only(&card_too).map(|_| layers[usize::from(has_stats)].place);
+            let drawing = make(
+                Piece::Logo {
+                    words: card.is_none(),
+                },
+                room,
+            );
+            if let Some(place) = logo_place(drawing.size, card, window, room.scale) {
+                let layer = Layer {
                     drawing,
                     place,
-                    visible,
-                })
-                .collect(),
-        )
+                    visible: 1.0,
+                    moving: false,
+                };
+                layers.insert(0, layer);
+            }
+        }
+        if let Some(bar) = bar {
+            let unit = bar.unit(window, scale);
+            let room = Room {
+                scale: unit,
+                width: 0.0,
+            };
+            let margin = margin(unit);
+            let [left, top, ..] = bar.place(window, scale);
+            let drawing = make(Piece::Bar(bar.face.clone()), room);
+            let (width, height) = drawing.size;
+            layers.push(Layer {
+                place: [left - margin, top - margin, width as f32, height as f32],
+                drawing,
+                visible: bar.visible.clamp(0.0, 1.0),
+                moving: bar.dragged,
+            });
+            if let Some(tip) = bar.tip() {
+                let drawing = make(Piece::Tip(tip), room);
+                layers.push(Layer {
+                    place: bar.tip_place(drawing.size, margin, window, scale),
+                    drawing,
+                    visible: 1.0,
+                    moving: false,
+                });
+            }
+        }
+        Scene(layers)
     }
 }
 
@@ -310,11 +385,14 @@ fn draw(piece: &Piece, room: Room, fonts: &Fonts) -> Canvas {
         Piece::Card(card) => draw_card(card, room, fonts),
         Piece::Stats(Stats::Small { tone, parts }) => draw_pill(*tone, parts, room, fonts),
         Piece::Stats(stats) => draw_stats(stats, room, fonts),
+        Piece::Bar(face) => draw_bar(face, room.scale),
+        Piece::Tip(tip) => draw_tip(*tip, room.scale, fonts),
+        Piece::Logo { words } => draw_start(*words, room.scale, fonts),
     }
 }
 
 /// Room for a box of this size in units, and the box itself.
-fn start(scale: f32, width: f32, height: f32) -> (Canvas, Area) {
+pub(crate) fn start(scale: f32, width: f32, height: f32) -> (Canvas, Area) {
     let (width, height) = ((width * scale).ceil(), (height * scale).ceil());
     let margin = margin(scale);
     let whole = |length: f32| (length + 2.0 * margin) as usize;
@@ -467,6 +545,47 @@ fn draw_card(card: &Card, room: Room, fonts: &Fonts) -> Canvas {
         canvas.write(fonts.words(SIZE * s), line, place, LINE * s, MUTED);
     }
     canvas
+}
+
+/// What is in the window while there is no video.
+fn draw_start(words: bool, s: f32, fonts: &Fonts) -> Canvas {
+    const LOGO: f32 = 200.0;
+    const WIDTH: f32 = 320.0;
+    const TITLE: f32 = 32.0;
+    const LINE: f32 = 22.0;
+
+    let height = LOGO + if words { TITLE + LINE } else { 0.0 };
+    let (mut canvas, area) = start(s, WIDTH, height);
+    let left = area.left + (WIDTH - LOGO) / 2.0 * s;
+    draw_logo(&mut canvas, Area::new(left, area.top, LOGO * s, LOGO * s));
+    if words {
+        let mut middle = |letters: Letters<'_>, text: &str, y: f32, line: f32, colour| {
+            let place = area.left + (WIDTH * s - letters.width(text)) / 2.0;
+            canvas.write(letters, text, (place, area.top + y * s), line * s, colour);
+        };
+        middle(fonts.titles(22.0 * s), "Remote Flow", LOGO, TITLE, TEXT);
+        let below = LOGO + TITLE;
+        middle(fonts.words(13.0 * s), "Not connected", below, LINE, MUTED);
+    }
+    canvas
+}
+
+/// The logo is in the middle of the window, or above the card. `None` if there is no room.
+fn logo_place(
+    size: (u32, u32),
+    card: Option<Place>,
+    window: (u32, u32),
+    scale: f32,
+) -> Option<Place> {
+    let (width, height) = (size.0 as f32, size.1 as f32);
+    let margin = margin(scale);
+    let x = ((window.0 as f32 - width) / 2.0).floor();
+    let y = match card {
+        // Both have a margin.
+        Some([_, top, ..]) => top + 2.0 * margin - height,
+        None => ((window.1 as f32 - height) / 2.0).floor(),
+    };
+    (x + margin >= 0.0 && y + margin >= 0.0).then_some([x, y, width, height])
 }
 
 /// A round light, with its middle at this place in pixels.
@@ -637,13 +756,14 @@ fn draw_stats(stats: &Stats, room: Room, fonts: &Fonts) -> Canvas {
 pub type Place = [f32; 4];
 
 /// Where the overlay, the card and the messages go, whose drawings have these sizes, in
-/// this order. Messages slide in from above. Everything gets smaller only if the window is
+/// this order. Messages slide in from above, below the toolbar if it is there. Everything gets smaller only if the window is
 /// too small.
 fn arrange(
     [stats, card]: [Option<(u32, u32)>; 2],
     toasts: &[((u32, u32), f32)],
     window: (u32, u32),
     scale: f32,
+    bar: Option<Place>,
 ) -> Vec<Place> {
     const TOP: f32 = 20.0;
     const GAP: f32 = 8.0;
@@ -669,6 +789,15 @@ fn arrange(
         [middle(right, width), middle(bottom, height), width, height]
     });
     let mut top = TOP * scale;
+    if let Some([x, y, width, height]) = bar {
+        let middle = right / 2.0;
+        let half = TOAST_WIDTH / 2.0 * scale;
+        let beside = x > middle + half || x + width < middle - half;
+        // About as high as one message.
+        if !beside && y < top + 48.0 * scale {
+            top = top.max(y + height + GAP * scale);
+        }
+    }
     let toasts = toasts.iter().map(|(size, visible)| {
         let (width, height, margin) = fit(*size);
         let mut y = top - margin - SLIDE * scale * (1.0 - visible);
@@ -769,9 +898,11 @@ mod tests {
         let mut paint = |texts: &[&str], part, window| {
             let toasts = texts.iter().map(|text| (toast(text), part));
             let notice = Notice {
+                logo: false,
                 stats: None,
                 card: None,
                 toasts: toasts.collect(),
+                bar: None,
             };
             artist.paint(notice, window, 1.0)
         };
@@ -789,11 +920,38 @@ mod tests {
     }
 
     #[test]
+    fn the_logo_never_covers_the_card() {
+        let mut artist = Artist::new().unwrap();
+        let mut places = |card: bool, window| {
+            let card = card.then(|| Card {
+                kind: Kind::Ended,
+                title: "The end".into(),
+                text: "Nothing\n\nmore".into(),
+                aside: String::new(),
+            });
+            let notice = Notice {
+                logo: true,
+                card,
+                ..Notice::default()
+            };
+            let layers = artist.paint(notice, window, 1.0).0;
+            layers.iter().map(|layer| layer.place).collect::<Vec<_>>()
+        };
+        let [logo, card] = places(true, (1280, 720))[..] else {
+            panic!("the logo or the card is missing");
+        };
+        assert!(logo[1] + logo[3] - 80.0 <= card[1]);
+        assert_eq!(places(false, (1280, 720)).len(), 1);
+        // The card is more important if there is no room for both.
+        assert_eq!(places(true, (640, 360)).len(), 1);
+    }
+
+    #[test]
     fn messages_are_at_the_top_and_move_up() {
         let size = (480, 120);
         let window = (1920, 1080);
         let others = [Some((380, 330)), Some((480, 280))];
-        let all = arrange(others, &[(size, 1.0), (size, 1.0)], window, 1.0);
+        let all = arrange(others, &[(size, 1.0), (size, 1.0)], window, 1.0, None);
         // The overlay is 300 wide, and 16 from the right.
         assert_eq!(all[0], [1564.0, -20.0, 380.0, 330.0]);
         assert_eq!(all[1], [720.0, 400.0, 480.0, 280.0]);
@@ -801,9 +959,14 @@ mod tests {
         // 20 below the edge, without the margin for the shadow. 40 high, and 8 between.
         assert_eq!(toasts[0], [720.0, -20.0, 480.0, 120.0]);
         assert_eq!(toasts[1][1], 28.0);
-        let half = arrange([None; 2], &[(size, 0.5), (size, 1.0)], window, 1.0);
+        let half = arrange([None; 2], &[(size, 0.5), (size, 1.0)], window, 1.0, None);
         assert_eq!((half[0][1], half[1][1]), (-26.0, 4.0));
-        let small = arrange([None; 2], &[(size, 1.0)], (200, 1080), 1.0);
+        let small = arrange([None; 2], &[(size, 1.0)], (200, 1080), 1.0, None);
         assert_eq!(small[0][2], 240.0);
+        // The toolbar pushes them down only where it is in the way.
+        let first = |bar| arrange([None; 2], &[(size, 1.0)], window, 1.0, Some(bar))[0][1];
+        assert_eq!(first([800.0, 8.0, 300.0, 36.0]), 52.0 - 40.0);
+        assert_eq!(first([8.0, 8.0, 300.0, 36.0]), -20.0);
+        assert_eq!(first([800.0, 700.0, 300.0, 36.0]), -20.0);
     }
 }

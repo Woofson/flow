@@ -2,6 +2,7 @@
 
 use std::{
     error::Error,
+    net::SocketAddr,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicU32, AtomicU64, Ordering},
@@ -19,9 +20,9 @@ use flow_core::{
     sound::Player,
     view::{Event, Trouble, Wishes, view},
 };
-use flow_decode::{Method, Pane, Tone};
+use flow_decode::{Bar, Method, Pane, Tone, Tool};
 use flow_proto::control::{Capability, Mode, Pointer};
-use tokio::{runtime::Runtime, sync::oneshot, time};
+use tokio::{runtime::Runtime, sync::oneshot, task::AbortHandle, time};
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
@@ -33,7 +34,7 @@ use winit::{
 };
 
 use crate::{
-    ConnectArgs,
+    Options,
     board::Board,
     control::Control,
     identity,
@@ -43,14 +44,17 @@ use crate::{
     say,
     show::{Arrived, MOST, Pace, Shared, Size, show},
     system::{self, Speaker, now},
+    toolbar::{Press, Status, Toolbar},
 };
 
 /// The desktop says which screen a window is on once it is visible. It may never be, so
 /// after this long, any screen will do.
 const FIND_SCREEN: Duration = Duration::from_secs(1);
 const LOOK_AGAIN: Duration = Duration::from_millis(10);
+const NAME: &str = "Remote Flow";
 const FULLSCREEN_KEYS: &[&str] = &["Ctrl", "Alt", "Shift", "F"];
 const GAME_KEYS: &[&str] = &["Ctrl", "Alt", "Shift", "M"];
+const TOOLBAR_KEYS: &[&str] = &["Ctrl", "Alt", "Shift", "T"];
 const RELEASE_KEYS: &[&str] = &["Ctrl", "Alt", "Shift", "Z"];
 
 /// What the connection tells the window.
@@ -67,12 +71,22 @@ enum News {
     Pointer(Option<Pointer>),
     /// Whether a program on the host holds the mouse.
     Held(bool),
+    /// The host's sound is played here from now on.
+    Sound,
 }
 
-pub fn connect(args: ConnectArgs) -> Result<(), Box<dyn Error>> {
+/// Opens the window, and connects to the host if there is one: its address and key.
+pub fn open(host: Option<(SocketAddr, HostKey)>, args: Options) -> Result<(), Box<dyn Error>> {
     let method = args.decoder.as_deref().map(str::parse::<Method>);
     let method = method.transpose()?;
-    let own = identity(args.keys)?;
+    let folder = args.keys.clone().folder()?;
+    system::create_private_folder(&folder)?;
+    let title = host.map(|(address, _)| format!("{NAME} - {address}"));
+    let name = host.map_or_else(String::new, |(address, _)| address.ip().to_string());
+    let host = match host {
+        Some((address, key)) => Some((address, key, identity(args.keys)?)),
+        None => None,
+    };
     system::prepare();
     let runtime = Runtime::new()?;
 
@@ -87,8 +101,9 @@ pub fn connect(args: ConnectArgs) -> Result<(), Box<dyn Error>> {
         });
     }
     let mut app = App {
-        host: Some((args.host, args.key, own)),
-        title: format!("Remote Flow - {}", args.host),
+        connected: host.is_some(),
+        host,
+        title: title.unwrap_or_else(|| NAME.into()),
         mode: args.mode,
         fullscreen: args.fullscreen,
         method,
@@ -96,9 +111,16 @@ pub fn connect(args: ConnectArgs) -> Result<(), Box<dyn Error>> {
         runtime,
         size: Arc::default(),
         board: Arc::default(),
-        meter: Arc::new(Meter::new(args.host.ip().to_string())),
+        meter: Arc::new(Meter::new(name)),
         link: Arc::default(),
+        task: None,
         key_test: args.key_test.map(|presses| Arc::new(KeyTest::new(presses))),
+        // Nothing may cover the picture during a measurement.
+        toolbar: args
+            .key_test
+            .is_none()
+            .then(|| Toolbar::new(Some(folder.join("toolbar")))),
+        drawn: None,
         sound: (system::SOUND && !args.no_sound).then(Arc::default),
         control: None,
         window: None,
@@ -154,7 +176,9 @@ type HostKey = flow_core::identity::Fingerprint;
 
 struct App {
     /// Taken when the connection starts.
-    host: Option<(std::net::SocketAddr, HostKey, Identity)>,
+    host: Option<(SocketAddr, HostKey, Identity)>,
+    /// There is a connection, or there will be one soon.
+    connected: bool,
     title: String,
     /// What the user asked for, if anything.
     mode: Option<DisplayMode>,
@@ -167,7 +191,12 @@ struct App {
     meter: Arc<Meter>,
     /// The connection, to say goodbye.
     link: Arc<OnceLock<Datagrams>>,
+    /// Makes the connection and receives.
+    task: Option<AbortHandle>,
     key_test: Option<Arc<KeyTest>>,
+    toolbar: Option<Toolbar>,
+    /// The toolbar as it was given to the board the last time.
+    drawn: Option<Bar>,
     /// `None` if this client plays no sound.
     sound: Option<Sound>,
     /// Uses the window, so it goes first.
@@ -187,9 +216,9 @@ struct App {
 impl App {
     /// Opens the window first, so that it can say what goes on from then on.
     fn start(&mut self, events: &ActiveEventLoop) -> Result<(), Box<dyn Error>> {
-        let Some((address, key, own)) = self.host.take() else {
+        if self.window.is_some() {
             return Ok(());
-        };
+        }
         let size = self
             .mode
             .map_or((1280, 720), |mode| (mode.width(), mode.height()));
@@ -205,7 +234,10 @@ impl App {
         self.window = Some(window);
         self.opened = Instant::now();
         let board = self.board.clone();
-        board.waiting("Connecting", &format!("Looking for {address}"), now());
+        if self.toolbar.as_ref().is_some_and(Toolbar::is_hidden) {
+            self.explain_toolbar();
+        }
+        self.refresh_toolbar();
 
         let (frames, waiting) = sync_channel(MOST);
         self.frames = Some(frames.clone());
@@ -236,12 +268,16 @@ impl App {
             }
         })?);
 
+        let Some((address, key, own)) = self.host.take() else {
+            return Ok(());
+        };
+        board.waiting("Connecting", &format!("Looking for {address}"), now());
         let (screen, wanted) = oneshot::channel();
         self.screen = Some(screen);
         let (quit, link) = (self.quit.clone(), self.link.clone());
         let (explain, measures) = (self.fullscreen, self.key_test.is_some());
         let (meter, sound) = (self.meter.clone(), self.sound.clone());
-        self.runtime.spawn(async move {
+        let task = self.runtime.spawn(async move {
             // Frames that come before the decoder is open would only be thrown away.
             let (Ok(()), Ok(wanted)) = (started.await, wanted.await) else {
                 return;
@@ -289,6 +325,9 @@ impl App {
             let sound = sound.filter(|_| sends_sound);
             let started = sound.and_then(|sound| start_sound(&sound).inspect_err(no_sound).ok());
             let (player, speaker) = started.unzip();
+            if player.is_some() {
+                let _ = quit.send_event(News::Sound);
+            }
             let mut receiver = Receiver {
                 frames,
                 pace,
@@ -332,7 +371,36 @@ impl App {
             }
             let _ = quit.send_event(News::Lost(reason(end)));
         });
+        self.task = Some(task.abort_handle());
         Ok(())
+    }
+
+    /// The user does not want this connection any more. The window stays, without video.
+    fn disconnect(&mut self) {
+        match (self.link.get(), &self.task) {
+            // The host puts its screens back at once if we say goodbye.
+            (Some(datagrams), _) => datagrams.close(),
+            (None, Some(task)) => task.abort(),
+            (None, None) => {}
+        }
+        say("disconnected");
+        self.board.over(None);
+        self.has_ended();
+    }
+
+    /// There is no connection any more.
+    fn has_ended(&mut self) {
+        self.connected = false;
+        self.screen = None;
+        if let Some(control) = &mut self.control {
+            control.end();
+        }
+        if let Some(toolbar) = &mut self.toolbar {
+            toolbar.call();
+        }
+        if let Some(window) = &self.window {
+            window.set_title(NAME);
+        }
     }
 
     /// Tells the connection which size to ask for, as soon as that is known.
@@ -362,6 +430,115 @@ impl App {
         }
     }
 
+    /// The size of the window, for the toolbar.
+    fn room(&self) -> ((u32, u32), f32) {
+        (self.size.get(), self.size.scale())
+    }
+
+    /// The player, if the host sends sound and it is played here.
+    fn sound(&self) -> Option<&Arc<Player>> {
+        self.sound.as_ref().filter(|_| self.connected)?.get()
+    }
+
+    /// Tells the toolbar what has changed.
+    fn refresh_toolbar(&mut self) {
+        let mut status = Status {
+            free: true,
+            ..Status::default()
+        };
+        let mut add = |tool, on| status.tools.push((tool, on));
+        let mut free = true;
+        let mut locked = false;
+        if let Some(control) = &self.control {
+            (free, locked) = (control.is_free(), control.is_locked());
+            if control.has_host() {
+                add(Tool::Release, free);
+                add(Tool::GameMouse, control.is_game_mouse());
+            }
+        }
+        if let Some(player) = self.sound() {
+            add(Tool::Mute, player.is_muted());
+        }
+        let full = self.window.as_ref().and_then(|window| window.fullscreen());
+        if self.connected {
+            add(Tool::Stats, self.meter.size() > 0);
+        }
+        add(Tool::FullScreen, full.is_some());
+        let last = if self.connected {
+            Tool::Disconnect
+        } else {
+            Tool::Quit
+        };
+        for tool in [Tool::Shrink, Tool::Hide, last] {
+            add(tool, false);
+        }
+        (status.free, status.locked) = (free, locked);
+        let room = self.room();
+        if let Some(toolbar) = &mut self.toolbar {
+            toolbar.update(status, room);
+        }
+        self.show_toolbar();
+    }
+
+    /// Gives the toolbar to the thread that draws, and the right pointer to the window.
+    fn show_toolbar(&mut self) {
+        let Some(toolbar) = &self.toolbar else { return };
+        let bar = toolbar.bar();
+        if let Some(control) = &mut self.control {
+            control.on_toolbar(toolbar.cursor());
+        }
+        if bar != self.drawn {
+            self.board.put_bar(bar.clone());
+            self.drawn = bar;
+        }
+    }
+
+    fn on_toolbar(&self) -> bool {
+        self.toolbar.as_ref().is_some_and(Toolbar::has_mouse)
+    }
+
+    fn explain_toolbar(&self) {
+        let text = "shows the toolbar, or hold the mouse at the top edge";
+        self.board.say_keys(Tone::Info, TOOLBAR_KEYS, text, now());
+    }
+
+    fn hide_toolbar(&mut self, hidden: bool) {
+        if let Some(toolbar) = &mut self.toolbar {
+            toolbar.hide(hidden);
+            if hidden {
+                self.explain_toolbar();
+            }
+        }
+    }
+
+    /// Does what a button of the toolbar says.
+    fn use_tool(&mut self, tool: Tool, events: &ActiveEventLoop) {
+        match tool {
+            Tool::Release => match &mut self.control {
+                Some(control) if control.is_free() => control.take(),
+                _ => self.own_key(KeyCode::KeyZ),
+            },
+            Tool::GameMouse => {
+                if let Some(control) = &mut self.control {
+                    control.take();
+                }
+                self.own_key(KeyCode::KeyM);
+            }
+            Tool::Mute => {
+                if let Some(player) = self.sound() {
+                    player.mute(!player.is_muted());
+                }
+            }
+            Tool::Stats => self.meter.switch(),
+            Tool::FullScreen => self.switch_fullscreen(),
+            Tool::Hide => self.hide_toolbar(true),
+            Tool::Disconnect => self.disconnect(),
+            Tool::Quit => events.exit(),
+            // The toolbar does this one itself.
+            Tool::Shrink => {}
+        }
+    }
+
     /// Does what one of our shortcuts says.
     fn own_key(&mut self, key: KeyCode) {
         // The host has seen the other three go down.
@@ -382,7 +559,15 @@ impl App {
                 }
             }
             KeyCode::KeyS => self.meter.switch(),
+            // In a game, the mouse cannot get to the toolbar before it is given back.
+            KeyCode::KeyT if !self.control.as_ref().is_some_and(Control::is_locked) => {
+                let hidden = self.toolbar.as_ref().is_some_and(Toolbar::is_hidden);
+                self.hide_toolbar(!hidden);
+            }
             _ => {
+                if let Some(toolbar) = &mut self.toolbar {
+                    toolbar.call();
+                }
                 if self.control.as_mut().is_some_and(Control::give_back) {
                     let text = "Click in the window to use the host's mouse and keyboard again";
                     self.board.say(Tone::Info, text, now());
@@ -534,6 +719,7 @@ impl Receiver {
                 }
                 if !self.pictures {
                     self.pictures = true;
+                    board.has_video();
                     board.clear();
                     if self.explain {
                         board.explain();
@@ -578,19 +764,30 @@ impl ApplicationHandler<News> for App {
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         self.find_screen(events);
+        let Some(due) = self.toolbar.as_ref().and_then(Toolbar::due) else {
+            return;
+        };
+        let left = due.saturating_sub(now());
+        if left.is_zero() {
+            self.hide_toolbar(false);
+            self.refresh_toolbar();
+        } else if events.control_flow() == ControlFlow::Wait {
+            events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + left));
+        }
     }
 
     fn user_event(&mut self, events: &ActiveEventLoop, news: News) {
         match news {
+            // This was on its way when the user disconnected.
+            News::Lost(_) | News::Hands(..) | News::Held(_) | News::Pointer(_) | News::Sound
+                if !self.connected => {}
             News::Wanted => events.exit(),
             News::Lost(why) => {
                 say(&format!("the connection ended: {why}"));
                 let text = format!("{why}\n\nYou can close this window.");
-                self.board.over("The connection ended", &text);
+                self.board.over(Some(("The connection ended", &text)));
                 self.end = Some(why);
-                if let Some(control) = &mut self.control {
-                    control.end();
-                }
+                self.has_ended();
             }
             News::Hands(hands, picture) => {
                 let hands = Arc::new(hands);
@@ -612,6 +809,8 @@ impl ApplicationHandler<News> for App {
                     control.held(held);
                 }
             }
+            // Only the toolbar has to know.
+            News::Sound => {}
             News::Pointer(pointer) => {
                 if let Some(control) = &mut self.control {
                     control.pointer(events, pointer);
@@ -622,6 +821,7 @@ impl ApplicationHandler<News> for App {
                 events.exit();
             }
         }
+        self.refresh_toolbar();
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -636,6 +836,10 @@ impl ApplicationHandler<News> for App {
                 if let Some(control) = &mut self.control {
                     control.focus(focused);
                 }
+                let room = self.room();
+                if let Some(toolbar) = self.toolbar.as_mut().filter(|_| !focused) {
+                    toolbar.lost_focus(room);
+                }
             }
             WindowEvent::KeyboardInput {
                 event:
@@ -649,7 +853,8 @@ impl ApplicationHandler<News> for App {
                 ..
             } => {
                 if let Some(key) = shortcut(physical_key, state, self.keys) {
-                    return self.own_key(key);
+                    self.own_key(key);
+                    return self.refresh_toolbar();
                 }
                 // Keys that were pressed before the window had the keyboard are not ours.
                 let old = is_synthetic && state.is_pressed();
@@ -658,22 +863,47 @@ impl ApplicationHandler<News> for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some(control) = &self.control {
+                let room = self.room();
+                if let Some(toolbar) = &mut self.toolbar {
+                    toolbar.moved(position.into(), room, now());
+                    self.show_toolbar();
+                }
+                if let Some(control) = self.control.as_ref().filter(|_| !self.on_toolbar()) {
                     control.place(position.x, position.y);
+                }
+                // This comes very often, and nothing else has changed.
+                return;
+            }
+            WindowEvent::CursorLeft { .. } => {
+                let room = self.room();
+                if let Some(toolbar) = &mut self.toolbar {
+                    toolbar.left(room);
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                if let Some(control) = &mut self.control {
-                    control.button(button, state);
+                let room = self.room();
+                let press = self.toolbar.as_mut().map_or(Press::Other, |toolbar| {
+                    toolbar.button(button, state.is_pressed(), room, now())
+                });
+                match press {
+                    Press::Use(tool) => self.use_tool(tool, events),
+                    Press::Done => {}
+                    Press::Other => {
+                        if let Some(control) = &mut self.control {
+                            control.button(button, state);
+                        }
+                    }
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                if let Some(control) = &mut self.control {
+                let on_toolbar = self.on_toolbar();
+                if let Some(control) = self.control.as_mut().filter(|_| !on_toolbar) {
                     control.wheel(delta);
                 }
             }
-            _ => {}
+            _ => return,
         }
+        self.refresh_toolbar();
     }
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
@@ -690,7 +920,7 @@ fn shortcut(key: PhysicalKey, state: ElementState, held: ModifiersState) -> Opti
     let all = held.control_key() && held.alt_key() && held.shift_key();
     match key {
         PhysicalKey::Code(
-            key @ (KeyCode::KeyF | KeyCode::KeyM | KeyCode::KeyS | KeyCode::KeyZ),
+            key @ (KeyCode::KeyF | KeyCode::KeyM | KeyCode::KeyS | KeyCode::KeyT | KeyCode::KeyZ),
         ) if all && state.is_pressed() => Some(key),
         _ => None,
     }
@@ -739,7 +969,8 @@ mod tests {
     fn letting_go_of_a_letter_always_reaches_the_host() {
         use ElementState::{Pressed, Released};
         let all = ModifiersState::CONTROL | ModifiersState::ALT | ModifiersState::SHIFT;
-        for key in [KeyCode::KeyF, KeyCode::KeyM, KeyCode::KeyS, KeyCode::KeyZ] {
+        use KeyCode::{KeyF, KeyM, KeyS, KeyT, KeyZ};
+        for key in [KeyF, KeyM, KeyS, KeyT, KeyZ] {
             let code = PhysicalKey::Code(key);
             assert_eq!(shortcut(code, Pressed, all), Some(key));
             assert_eq!(shortcut(code, Released, all), None);
