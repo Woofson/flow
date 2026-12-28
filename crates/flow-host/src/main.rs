@@ -12,6 +12,7 @@ mod icon;
 mod keys;
 #[cfg(target_os = "linux")]
 mod linux;
+mod network;
 mod record;
 mod recording;
 mod serve;
@@ -52,6 +53,10 @@ enum Command {
     /// Started by the host itself: shows its icon.
     #[command(hide = true)]
     Tray,
+    /// Started by the host itself, with the same options: the part that talks to the
+    /// network.
+    #[command(hide = true)]
+    Network(ServeArgs),
 }
 
 #[derive(Args)]
@@ -114,6 +119,15 @@ struct ServeArgs {
 impl ServeArgs {
     fn options(&self) -> serve::Options {
         serve::Options {
+            test_picture: self.test_picture,
+            key_test: self.key_test,
+            icon: !self.no_icon,
+            view_only: self.view_only,
+        }
+    }
+
+    fn network(&self) -> network::Options {
+        network::Options {
             listen: self.listen,
             max_bits: self.bitrate * 1_000_000,
             capabilities: if self.view_only {
@@ -122,9 +136,6 @@ impl ServeArgs {
                 [system::CAPABILITIES, &[Capability::INPUT]].concat()
             },
             name: system::host_name(),
-            test_picture: self.test_picture,
-            key_test: self.key_test,
-            icon: !self.no_icon,
         }
     }
 }
@@ -176,6 +187,7 @@ fn main() -> ExitCode {
         Command::AddToMenu(args) => add_to_menu(&args),
         Command::RemoveFromMenu => remove_from_menu(),
         Command::Tray => icon::run(),
+        Command::Network(args) => run_network(args),
         Command::Serve(args) if args.from_menu => run(Command::Serve(args)).inspect_err(|e| {
             let text = format!("The host stopped: {e}");
             if let Err(e) = system::tray::tell(&text) {
@@ -191,6 +203,11 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn run_network(args: ServeArgs) -> Result<(), Box<dyn Error>> {
+    let options = args.network();
+    network::run(&options, &Keys::new(args.keys.settings)?, system::now)
 }
 
 fn show_key(args: KeyArgs) -> Result<(), Box<dyn Error>> {

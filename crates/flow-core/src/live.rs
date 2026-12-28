@@ -1,17 +1,20 @@
-//! The host's side of a video stream, from the client's request to its end.
+//! The network side of a video stream, from the client's request to its end. The pictures
+//! come from the part of the host that has the screen, through [`crate::link`].
 
 use std::{
-    error::Error as StdError,
+    io,
     sync::{
         Arc,
         atomic::{AtomicU16, AtomicU64, Ordering},
-        mpsc::sync_channel,
+        mpsc::{RecvTimeoutError, sync_channel},
     },
+    thread,
     time::Duration,
 };
 
 use flow_proto::{
     control::{Capability, HostTimes, MAX_TEXT, MAX_TIMES, Message, Mode, Numbers, Pointer},
+    link::{Frame, Start, State, ToNetwork, ToScreen},
     video::{DEFAULT_PIECE, FrameInfo, HEADER_LEN, Packetizer, Profile},
 };
 use tokio::{
@@ -23,13 +26,11 @@ use tokio::{
 
 use crate::{
     bitrate::Bitrate,
-    capture::{self, Capture, CapturedFrame},
     connection::{Datagrams, Error, Peer, Receiver, Sender, Session},
     display::DisplayMode,
-    encode::{Encoded, Encoder},
-    input::{self, Heard, Inputs},
+    input::{self, Arrived, Heard, Inputs},
+    link::{Event, NetworkEnd, Nudge, Writer},
     picture::is_after,
-    sound::{self, SoundSender},
     stats::Times,
 };
 
@@ -49,6 +50,11 @@ const TELL: Duration = Duration::from_millis(500);
 /// A client can ask for one of this many pictures, and not for fewer.
 const MOST_LEFT_OUT: u16 = 8;
 const NOTHING: u64 = u64::MAX;
+/// How often to look whether there is room again, and otherwise whether all is well.
+const BUSY: Duration = Duration::from_millis(1);
+const CALM: Duration = Duration::from_millis(10);
+/// How often the part with the screen hears that the client is still there.
+const ALIVE: Duration = Duration::from_millis(100);
 
 /// Reads the clock that the capture uses for its times.
 pub type Now = fn() -> Duration;
@@ -71,8 +77,6 @@ pub struct Live {
     asked: Arc<AtomicU64>,
     /// The client wants one of this many pictures.
     every: Arc<AtomicU16>,
-    /// When the last picture that was sent was shown.
-    last_shown: Duration,
     packetizer: Packetizer,
     next: u32,
     last_key: Option<u32>,
@@ -86,14 +90,15 @@ pub struct Live {
     last_told: Duration,
     inputs: Option<Inputs>,
     mouse: MouseNews,
+    /// How many frames the part with the screen knows to be taken.
+    told: u32,
 }
 
 /// The newest news of one kind. `None` until there is any.
 type News<T> = Arc<watch::Sender<Option<T>>>;
 
-/// Tells the client about the mouse on this computer. Only the newest news count.
-#[derive(Clone)]
-pub struct MouseNews {
+/// For the client about the mouse on this computer. Only the newest news count.
+struct MouseNews {
     look: News<Option<Pointer>>,
     held: News<bool>,
 }
@@ -108,22 +113,17 @@ fn put<T: PartialEq>(news: &News<T>, value: T) {
     });
 }
 
-impl MouseNews {
-    /// What the pointer looks like, or `None` if that is not known.
-    pub fn look(&self, pointer: Option<Pointer>) {
-        put(&self.look, pointer);
-    }
-
-    /// Whether a program holds the mouse.
-    pub fn held(&self, held: bool) {
-        put(&self.held, held);
-    }
-}
-
 impl Live {
     /// Waits until the client says what it wants. `max` is the highest bitrate in bits
     /// per second. A client that asks for something impossible is told so.
-    pub async fn begin(mut session: Session, max: u32, now: Now) -> Result<Self, Error> {
+    ///
+    /// `nudge` wakes up whoever gets the pictures, when the client asks for something.
+    pub async fn begin(
+        mut session: Session,
+        max: u32,
+        now: Now,
+        nudge: Nudge,
+    ) -> Result<Self, Error> {
         if !session.peer.capabilities.contains(&Capability::HEVC) {
             session
                 .refuse("this host sends HEVC, which the client cannot show")
@@ -192,6 +192,7 @@ impl Live {
                 asked: asked.clone(),
                 every: every.clone(),
                 heard,
+                nudge,
             },
             now,
         );
@@ -205,7 +206,6 @@ impl Live {
             now,
             asked,
             every,
-            last_shown: Duration::ZERO,
             packetizer: Packetizer::default(),
             next: 0,
             last_key: None,
@@ -218,30 +218,8 @@ impl Live {
             last_told: now(),
             inputs,
             mouse,
+            told: 0,
         })
-    }
-
-    /// The bitrate to start the encoder with, in bits per second.
-    pub fn bits_per_second(&self) -> u32 {
-        self.bitrate.current()
-    }
-
-    /// What the client does with its mouse and keyboard, for a thread of its own. `None`
-    /// the second time, and for clients that only watch.
-    pub fn take_inputs(&mut self) -> Option<Inputs> {
-        self.inputs.take()
-    }
-
-    pub fn mouse(&self) -> MouseNews {
-        self.mouse.clone()
-    }
-
-    /// Sends the sound of this computer to the client. `None` if the client plays none.
-    pub fn sound(&self) -> Option<Result<SoundSender, sound::Error>> {
-        let datagrams = self.datagrams.clone();
-        let plays = self.peer.capabilities.contains(&Capability::SOUND);
-        // This fails only if the client is gone.
-        plays.then(|| SoundSender::new(move |packet| drop(datagrams.send(packet))))
     }
 
     /// Why the client is gone, if it is.
@@ -277,7 +255,7 @@ impl Live {
 
     /// Tells the client why this ends, and waits a moment until it has read that. Not
     /// for use in async code.
-    pub fn end(mut self, reason: &str) {
+    fn end(mut self, reason: &str) {
         if self.orders.try_send(Order::End(reason.to_owned())).is_ok() {
             let limit = Duration::from_secs(2);
             let _ = self
@@ -307,15 +285,6 @@ impl Live {
         self.bitrate.step(now, self.datagrams.path(), stuck)
     }
 
-    fn every(&self) -> u32 {
-        self.every.load(Ordering::Relaxed).into()
-    }
-
-    fn is_too_early(&self, shown: Duration, now: Duration) -> bool {
-        let one = Duration::from_secs(1) / self.mode.refresh_hz();
-        too_early(self.every(), one, shown, self.last_shown, now)
-    }
-
     /// Whether the client needs a keyframe that is not on its way yet.
     fn needs_key(&mut self) -> bool {
         let asked = self.asked.swap(NOTHING, Ordering::Relaxed);
@@ -325,24 +294,24 @@ impl Live {
         self.wants_key
     }
 
-    fn send(&mut self, frame: &Encoded<'_>, captured: Duration) -> Result<(), Error> {
+    fn send(&mut self, frame: &Frame, data: &[u8]) -> Result<(), Error> {
         let info = FrameInfo {
             stream: STREAM,
             number: self.next,
             keyframe: frame.key,
             profile: Profile::Game,
-            captured: micros(captured),
+            captured: micros(frame.shown),
         };
         // An even number, as the error correction needs.
         let piece = self.datagrams.max_len().saturating_sub(HEADER_LEN) & !1;
         let packets = self
             .packetizer
-            .split(&info, frame.data, piece.min(DEFAULT_PIECE), EXTRA_PERCENT)
+            .split(&info, data, piece.min(DEFAULT_PIECE), EXTRA_PERCENT)
             .map_err(|_| Error::Protocol("own frame"))?;
         for packet in packets {
             self.datagrams.send(packet)?;
         }
-        self.bitrate.sent(frame.data.len());
+        self.bitrate.sent(data.len());
         if frame.key {
             self.last_key = Some(self.next);
             self.wants_key = false;
@@ -351,6 +320,139 @@ impl Live {
         self.last_sent = (self.now)();
         self.told_still = false;
         Ok(())
+    }
+
+    /// Sends a frame that has just arrived from the part with the screen.
+    fn frame(&mut self, frame: &Frame, data: &[u8], report: &mut Report) -> Result<(), Error> {
+        let arrived = (self.now)();
+        let between = |from: Duration, to: Duration| to.saturating_sub(from);
+        if self.times.len() < MAX_TIMES {
+            let part = |from, to| u32::try_from(between(from, to).as_micros()).unwrap_or(u32::MAX);
+            self.times.push(HostTimes {
+                number: self.next,
+                capture: part(frame.shown, frame.ready),
+                encode: part(frame.ready, arrived),
+            });
+        }
+        self.send(frame, data)?;
+        let sent = (self.now)();
+        report.frames += 1;
+        report.keyframes += u64::from(frame.key);
+        report.skipped = frame.skipped;
+        report.left_out = frame.left_out;
+        report.bytes += data.len() as u64;
+        if !frame.again {
+            if let Some(time) = frame.capture {
+                report.capture.add(time);
+            }
+            report.wait.add(between(frame.ready, frame.start));
+        }
+        report.copy.add(frame.copy);
+        report.encode.add(frame.encode);
+        report.hand_over.add(between(frame.done, arrived));
+        report.send.add(between(arrived, sent));
+        report.total.add(between(frame.shown, sent));
+        Ok(())
+    }
+
+    /// Gets a picture from the part with the screen, and passes everything on in both
+    /// directions until that part ends the session. It calls the client `name`.
+    ///
+    /// Returns why the session has ended. An error means that the other part is gone.
+    pub fn relay(mut self, end: &NetworkEnd, name: &str) -> io::Result<(Ended, Report)> {
+        let (writer, now) = (&end.writer, self.now);
+        let mode = |v: u32| v as u16;
+        let mode = Mode {
+            width: mode(self.mode.width()),
+            height: mode(self.mode.height()),
+            refresh_hz: mode(self.mode.refresh_hz()),
+        };
+        let mut report = Report::default();
+        let mut state = State {
+            taken: 0,
+            bits: self.bitrate.current(),
+            every: 1,
+            key: false,
+            busy: false,
+        };
+        report.lowest = state.bits;
+        writer.to_screen(&ToScreen::Start(Start {
+            mode,
+            bits: state.bits,
+            input: self.inputs.is_some(),
+            sound: self.peer.capabilities.contains(&Capability::SOUND),
+            name: name.to_owned(),
+        }))?;
+        self.say(Message::Started {
+            stream: STREAM,
+            codec: Capability::HEVC,
+            mode,
+        });
+        let hands = self.inputs.take().map(|inputs| {
+            let writer = writer.clone();
+            let run = move || forward(&inputs, &writer);
+            thread::Builder::new().name("input".into()).spawn(run)
+        });
+        let hands = hands.transpose()?;
+        let mut gone = None;
+        let reason = loop {
+            let wait = if state.busy { BUSY } else { CALM };
+            match end.inbox.recv_timeout(wait) {
+                // After an error, `end_reason` knows more.
+                Ok(Event::Message(ToNetwork::Frame(frame, data))) => {
+                    state.taken = state.taken.wrapping_add(1);
+                    if gone.is_none()
+                        && self.frame(&frame, &data, &mut report).is_err()
+                        && self.end_reason().is_none()
+                    {
+                        self.datagrams.close();
+                    }
+                }
+                Ok(Event::Message(ToNetwork::Sound(packet))) => drop(self.datagrams.send(packet)),
+                Ok(Event::Message(ToNetwork::Look(look))) => put(&self.mouse.look, look),
+                Ok(Event::Message(ToNetwork::Held(held))) => put(&self.mouse.held, held),
+                Ok(Event::Message(ToNetwork::End(reason))) => break reason,
+                Ok(Event::Nudge) | Err(RecvTimeoutError::Timeout) => {}
+                Ok(Event::Closed) | Err(RecvTimeoutError::Disconnected) => {
+                    self.end("the host has stopped");
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+            }
+            if gone.is_some() {
+                continue;
+            }
+            if let Some(reason) = self.end_reason() {
+                writer.to_screen(&ToScreen::Gone(reason.to_string()))?;
+                gone = Some(reason);
+                continue;
+            }
+            let time = now();
+            let new = State {
+                taken: state.taken,
+                busy: self.is_busy(time),
+                bits: self.new_bitrate(time).unwrap_or(state.bits),
+                every: self.every.load(Ordering::Relaxed),
+                key: self.needs_key(),
+            };
+            report.lowest = report.lowest.min(new.bits);
+            report.last = new.bits;
+            // Also when only `taken` is new, which allows the next frame.
+            if new != state || self.told != new.taken {
+                writer.to_screen(&ToScreen::State(new))?;
+                self.told = new.taken;
+                state = new;
+            }
+            self.tell(time);
+            if !state.busy {
+                self.is_still(time);
+            }
+        };
+        self.end(&reason);
+        if let Some(hands) = hands {
+            // Nothing of this client may arrive after the start of the next one.
+            let _ = hands.join();
+        }
+        Ok((gone.map_or(Ended::Here(reason), Ended::Gone), report))
     }
 
     /// Tells the client once when the picture has stopped changing.
@@ -395,6 +497,7 @@ struct Told {
     asked: Arc<AtomicU64>,
     every: Arc<AtomicU16>,
     heard: Heard,
+    nudge: Nudge,
 }
 
 /// Reads and writes the control messages while the video runs.
@@ -416,11 +519,13 @@ async fn control(
                 }
                 Ok(Message::Recover { stream: STREAM, number }) => {
                     told.asked.store(number.into(), Ordering::Relaxed);
+                    told.nudge.wake();
                     Ok(())
                 }
                 Ok(Message::Rate { stream: STREAM, every: wanted }) => {
                     let wanted = wanted.clamp(1, MOST_LEFT_OUT);
                     told.every.store(wanted, Ordering::Relaxed);
+                    told.nudge.wake();
                     sender.send(&Message::Rate { stream: STREAM, every: wanted }).await
                 }
                 Ok(_) => Ok(()),
@@ -456,13 +561,36 @@ async fn control(
     }
 }
 
-/// Why a stream ended without an error on this side.
+/// Passes on what the client does with its mouse and keyboard, until the session ends.
+fn forward(inputs: &Inputs, writer: &Writer) {
+    let mut last = Duration::ZERO;
+    loop {
+        let message = match inputs.arrived.recv_timeout(ALIVE) {
+            Ok(Arrived::Input(input)) => Some(ToScreen::Input(input)),
+            Ok(Arrived::Motion(motion)) => Some(ToScreen::Motion(motion)),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        let heard = inputs.heard.get();
+        if heard.saturating_sub(last) >= ALIVE {
+            last = heard;
+            if writer.to_screen(&ToScreen::Heard(heard)).is_err() {
+                return;
+            }
+        }
+        if message.is_some_and(|message| writer.to_screen(&message).is_err()) {
+            return;
+        }
+    }
+}
+
+/// Why a session is over.
 #[derive(Debug)]
-pub enum End {
+pub enum Ended {
     /// The client left, or its connection broke.
     Gone(Error),
-    /// `stop` said so.
-    Stopped,
+    /// The part with the screen ended it, and says why.
+    Here(String),
 }
 
 /// What happened during a stream.
@@ -484,169 +612,11 @@ pub struct Report {
     pub wait: Times,
     pub copy: Times,
     pub encode: Times,
+    /// From the part with the screen to the network part.
+    pub hand_over: Times,
     /// Cutting it into packets and handing them to the network.
     pub send: Times,
     /// From being shown or captured, whichever was first, until it was handed to the
     /// network.
     pub total: Times,
-}
-
-/// Whether a client that wants one of `every` pictures does not want this one, unless it
-/// turns out to be the last one for now. This goes by time and not by counting, because
-/// the pictures may come more slowly than the screen, which has one in `one`, could show.
-fn too_early(every: u32, one: Duration, shown: Duration, last: Duration, now: Duration) -> bool {
-    let next = last + one * every;
-    every > 1 && shown + one / 2 < next && now < next + one / 2
-}
-
-fn shown_at(info: &capture::FrameInfo) -> Duration {
-    info.presented.map_or(info.ready, |p| p.min(info.ready))
-}
-
-/// Sends what `capture` sees until the client leaves or `stop` returns true. The encoder
-/// must have been made with the bitrate from `Live::bits_per_second`.
-///
-/// Late frames are never queued. While the last ones are still waiting to leave, only
-/// the newest picture is kept, and it is not encoded before there is room. The same
-/// happens to pictures that come too soon for a client that wants fewer.
-pub fn stream<C, E>(
-    live: &mut Live,
-    capture: &mut C,
-    encoder: &mut E,
-    mut stop: impl FnMut() -> bool,
-    report: &mut Report,
-) -> Result<End, Box<dyn StdError>>
-where
-    C: Capture<Error: 'static>,
-    E: Encoder<Image = <C::Frame as CapturedFrame>::Image, Error: 'static>,
-{
-    let now = live.now;
-    let mode = |v: u32| v as u16;
-    live.say(Message::Started {
-        stream: STREAM,
-        codec: Capability::HEVC,
-        mode: Mode {
-            width: mode(live.mode.width()),
-            height: mode(live.mode.height()),
-            refresh_hz: mode(live.mode.refresh_hz()),
-        },
-    });
-    report.lowest = live.bits_per_second();
-    report.last = report.lowest;
-    let mut newest: Option<C::Frame> = None;
-    loop {
-        if stop() {
-            return Ok(End::Stopped);
-        }
-        if let Some(reason) = live.end_reason() {
-            return Ok(End::Gone(reason));
-        }
-        let wait = if newest.is_some() { 1 } else { 10 };
-        if let Some(frame) = capture.next_frame(Duration::from_millis(wait))?
-            && newest.replace(frame).is_some()
-        {
-            if live.every() > 1 {
-                report.left_out += 1;
-            } else {
-                report.skipped += 1;
-            }
-        }
-        let start = now();
-        let busy = live.is_busy(start);
-        if let Some(bits) = live.new_bitrate(start) {
-            encoder.set_bitrate(bits)?;
-            report.lowest = report.lowest.min(bits);
-            report.last = bits;
-        }
-        live.tell(start);
-        if busy {
-            continue;
-        }
-        let key = live.needs_key();
-        // A slow client often needs a keyframe. Sending it at once would only make things
-        // worse, so it waits for its turn too.
-        let shown = newest.as_ref().map(|frame| shown_at(&frame.info()));
-        if (shown.is_some() || key) && live.is_too_early(shown.unwrap_or(start), start) {
-            continue;
-        }
-        let frame = newest.take();
-        let (encoded, shown, ready) = match &frame {
-            Some(frame) => {
-                let info = frame.info();
-                if let Some(time) = info.presented.and_then(|p| info.ready.checked_sub(p)) {
-                    report.capture.add(time);
-                }
-                report.wait.add(start.saturating_sub(info.ready));
-                let shown = shown_at(&info);
-                (encoder.encode(frame.image(), key)?, shown, info.ready)
-            }
-            // The picture is still, but the client has lost it.
-            None if key && live.last_key.is_some() => (encoder.repeat(true)?, start, start),
-            None => {
-                live.is_still(start);
-                continue;
-            }
-        };
-        live.last_shown = shown;
-        let done = now();
-        if live.times.len() < MAX_TIMES {
-            let part = |from: Duration, to: Duration| {
-                u32::try_from(to.saturating_sub(from).as_micros()).unwrap_or(u32::MAX)
-            };
-            live.times.push(HostTimes {
-                number: live.next,
-                capture: part(shown, ready),
-                encode: part(ready, done),
-            });
-        }
-        if let Err(error) = live.send(&encoded, shown) {
-            return live
-                .end_reason()
-                .map(|reason| Ok(End::Gone(reason)))
-                .unwrap_or(Err(error.into()));
-        }
-        let sent = now();
-        report.frames += 1;
-        report.keyframes += u64::from(encoded.key);
-        report.bytes += encoded.data.len() as u64;
-        report.copy.add(encoded.import_time);
-        report.encode.add(encoded.encode_time);
-        report.send.add(sent.saturating_sub(done));
-        report.total.add(sent.saturating_sub(shown));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Pictures that come `apart`, on a screen with 8 ms for each, looked at every ms.
-    fn sent(every: u32, apart: u64, count: u64) -> Vec<u64> {
-        let ms = Duration::from_millis;
-        let (mut sent, mut last, mut held) = (Vec::new(), ms(0), None);
-        for now in 1000..1000 + apart * count + 100 {
-            let picture = (now - 1000) / apart;
-            if (now - 1000) % apart == 0 && picture < count {
-                held = Some((picture, ms(now)));
-            }
-            if let Some((picture, shown)) = held
-                && !too_early(every, ms(8), shown, last, ms(now))
-            {
-                (held, last) = (None, shown);
-                sent.push(picture);
-            }
-        }
-        sent
-    }
-
-    #[test]
-    fn a_slow_client_gets_even_steps_and_the_last_picture() {
-        assert_eq!(sent(1, 8, 5), [0, 1, 2, 3, 4]);
-        assert_eq!(sent(2, 8, 7), [0, 2, 4, 6]);
-        assert_eq!(sent(2, 8, 8), [0, 2, 4, 6, 7]);
-        assert_eq!(sent(4, 8, 8), [0, 4, 7]);
-        // A game that is this slow anyway loses nothing.
-        assert_eq!(sent(2, 16, 5), [0, 1, 2, 3, 4]);
-        assert_eq!(sent(2, 17, 5), [0, 1, 2, 3, 4]);
-    }
 }

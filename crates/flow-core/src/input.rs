@@ -189,9 +189,12 @@ impl Heard {
         self.0.store(now.as_micros() as u64, Ordering::Relaxed);
     }
 
+    pub fn get(&self) -> Duration {
+        Duration::from_micros(self.0.load(Ordering::Relaxed))
+    }
+
     fn is_long_ago(&self, now: Duration) -> bool {
-        let heard = Duration::from_micros(self.0.load(Ordering::Relaxed));
-        now.saturating_sub(heard) >= SILENT
+        now.saturating_sub(self.get()) >= SILENT
     }
 }
 

@@ -1,13 +1,21 @@
 //! The commands on Linux.
 
-use std::{error::Error, fs, process::Command, sync::mpsc::Receiver};
+use std::{
+    error::Error,
+    fs::{self, File},
+    io,
+    os::fd::AsFd,
+    process::Command,
+    sync::mpsc::Receiver,
+};
 
 use flow_core::{
     capture::Capture,
     display::VirtualDisplay,
     encode::EncoderConfig,
     input::InputThread,
-    live::{End, Live, Report, stream},
+    link::Show,
+    show::{End, stream},
 };
 use flow_encode::nvidia::NvencEncoder;
 use flow_platform_linux::{
@@ -18,19 +26,16 @@ use flow_platform_linux::{
     headless::HeadlessBackend,
     hyprland::Hyprland,
     main_screen::MainScreen,
-    now,
     pointer::PointerWatch,
     sound::{HostSound, restore_leftovers},
     test_picture::TestPicture,
 };
-pub use flow_platform_linux::{host_name, menu, private_files::*, tray};
+pub use flow_platform_linux::{host_name, menu, now, private_files::*, tray};
 
 use flow_proto::control::Capability;
 
 use crate::{
-    Command as HostCommand, display, input_failed,
-    keys::Keys,
-    may_fall_asleep, no_sound,
+    Command as HostCommand, display, input_failed, may_fall_asleep, no_sound,
     record::{Memory, Options, System, record},
     recording::Recording,
     say,
@@ -54,15 +59,14 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
     match command {
         HostCommand::Serve(args) => {
             let options = args.options();
-            let keys = Keys::new(args.keys.settings)?;
-            serve(&options, keys, &stopped, now, |live, stop, report| {
+            serve(&options, &stopped, now, |client, stop| {
                 let _awake = Hyprland::from_env()
                     .map_err(Into::into)
                     .and_then(|hyprland| Awake::start(&hyprland))
                     .inspect_err(may_fall_asleep);
-                let mut display = display::create(&backend, live.mode)?;
-                let sound = sound(args.speakers, live);
-                let result = show(display.name(), &options, live, stop, report);
+                let mut display = display::create(&backend, client.mode)?;
+                let sound = sound(args.speakers, client);
+                let result = show(display.name(), &options, client, stop);
                 if let Some(sound) = sound {
                     say(&format!("sound: {} samples missed", sound.missed()));
                 }
@@ -85,14 +89,13 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
 fn show(
     display: &str,
     options: &serve::Options,
-    live: &mut Live,
+    client: &mut Show,
     stop: &mut dyn FnMut() -> bool,
-    report: &mut Report,
 ) -> Result<End, Box<dyn Error>> {
     let hyprland = Hyprland::from_env()?;
     let mut encoder = NvencEncoder::new(EncoderConfig {
-        mode: live.mode,
-        bits_per_second: live.bits_per_second(),
+        mode: client.mode,
+        bits_per_second: client.bits_per_second(),
     })?;
     let picture = if options.test_picture {
         Some(TestPicture::show(&hyprland, display, options.key_test)?)
@@ -106,8 +109,8 @@ fn show(
         ));
     };
     let _main = MainScreen::mark(display, failed)?;
-    let _control = control(&hyprland, display, options, live)?;
-    let end = stream(live, &mut capture, &mut encoder, stop, report)?;
+    let _control = control(&hyprland, display, options, client)?;
+    let end = stream(client, &mut capture, &mut encoder, stop)?;
     say(&format!("captured too late: {}", capture.dropped()));
     if let Some(picture) = picture {
         picture.finish()?;
@@ -116,8 +119,8 @@ fn show(
 }
 
 /// Sends the sound to the client, if it plays any, until the result is dropped.
-fn sound(speakers: bool, live: &Live) -> Option<HostSound> {
-    let sender = live.sound()?.inspect_err(|e| no_sound(e)).ok()?;
+fn sound(speakers: bool, client: &Show) -> Option<HostSound> {
+    let sender = client.sound()?.inspect_err(|e| no_sound(e)).ok()?;
     HostSound::start(sender, speakers, no_sound)
         .inspect_err(|e| no_sound(e))
         .ok()
@@ -129,15 +132,15 @@ fn control(
     hyprland: &Hyprland,
     display: &str,
     options: &serve::Options,
-    live: &mut Live,
+    client: &mut Show,
 ) -> Result<Option<(InputThread, PointerWatch)>, Box<dyn Error>> {
-    if !options.capabilities.contains(&Capability::INPUT) {
+    if options.view_only {
         return Ok(None);
     }
-    let Some(inputs) = live.take_inputs() else {
+    let Some(inputs) = client.take_inputs() else {
         return Ok(None);
     };
-    let mouse = live.mouse();
+    let mouse = client.mouse();
     let news = mouse.clone();
     let controls = DesktopControls::new(hyprland, display, move |held| news.held(held))?;
     let input = InputThread::start(inputs, controls, input_failed)?;
@@ -177,6 +180,13 @@ fn capture(display: &str, options: &Options, stopped: &Receiver<()>) -> Result<(
         picture.finish()?;
     }
     Ok(())
+}
+
+/// The two pipes to the program that started this one.
+pub fn pipes() -> io::Result<(File, File)> {
+    let input = io::stdin().as_fd().try_clone_to_owned()?;
+    let output = io::stdout().as_fd().try_clone_to_owned()?;
+    Ok((input.into(), output.into()))
 }
 
 fn normal_memory_kb() -> Option<u64> {

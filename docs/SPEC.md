@@ -112,6 +112,7 @@ The host works without administrator or root rights, and does more if it is inst
 | Gamepad and USB devices | No | Yes |
 
 - The part that talks to the network never has administrator or root rights, at either level.
+- That part is a program of its own. It has the key of the host and the list of clients, and sees only encoded pictures. The part with the screen checks everything that it says, as if it came from the network.
 - A small helper does only what needs the rights: switch the virtual display, create input devices, attach USB devices, and reach the lock screen and UAC prompt. It takes a short list of fixed commands from the local host only, and checks each one.
 - The host says which level it runs at, and what is missing because of it.
 - Streaming a normal screen can be slower than a virtual display, for example if that screen does not run on the graphics card that encodes. The host says so.

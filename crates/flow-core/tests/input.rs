@@ -22,11 +22,13 @@ use flow_proto::{
     control::{Capability, Mode, Pointer},
     input::Button,
 };
-use tokio::time::sleep;
+use tokio::{task, time::sleep};
 
 mod network;
+mod parts;
 
 use network::bad_network;
+use parts::linked;
 
 const LOCAL: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 const MODE: Mode = Mode {
@@ -126,9 +128,14 @@ async fn run<F: Future<Output = ()>>(
             .await
         }
     });
-    let mut live = Live::begin(at_host.unwrap(), 1_000_000, now).await.unwrap();
+    let (network_end, screen_end) = linked(now);
+    let live = Live::begin(at_host.unwrap(), 1_000_000, now, network_end.nudge())
+        .await
+        .unwrap();
+    let relay = task::spawn_blocking(move || live.relay(&network_end, "").unwrap());
+    let mut show = screen_end.next(Duration::from_secs(5)).unwrap().unwrap();
     let desktop = Pretended::default();
-    let inputs = live.take_inputs().unwrap();
+    let inputs = show.take_inputs().unwrap();
     let desk = thread::spawn({
         let mut desktop = desktop.clone();
         move || inputs.run(&mut desktop, &AtomicBool::new(false)).unwrap()
@@ -140,14 +147,15 @@ async fn run<F: Future<Output = ()>>(
         pixels: vec![255; 4],
     };
     // The first news are the same as what a client believes without any.
-    live.mouse().look(None);
-    live.mouse().held(false);
+    show.mouse().look(None);
+    show.mouse().held(false);
     sleep(Duration::from_millis(100)).await;
-    live.mouse().look(Some(arrow));
+    show.mouse().look(Some(arrow));
     during(hands, desktop.clone(), network.down).await;
-    live.mouse().held(true);
+    show.mouse().held(true);
     sleep(Duration::from_millis(300)).await;
-    drop(live);
+    show.end("that was all");
+    relay.await.unwrap();
     desk.join().unwrap();
     viewing.await.unwrap();
     let _ = sending.await.unwrap();

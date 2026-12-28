@@ -13,6 +13,7 @@ use flow_proto::{
         Numbers, Pointer, VERSION,
     },
     input::{self, At, Button, Input, Motion},
+    link::{self, Frame, MAX_TO_NETWORK, MAX_TO_SCREEN, Start, State, ToNetwork, ToScreen},
     sound::{self, MAX_PIECES},
     video::{FrameInfo, MAX_FRAME, MAX_PACKETS, MAX_PIECE, Packet, Packetizer, Profile},
 };
@@ -244,6 +245,108 @@ fn input_messages() {
     assert!(
         parsed > rounds / 10 && moved > rounds / 10,
         "{parsed} parsed, {moved} moved"
+    );
+}
+
+/// Reads one message like the other part of the host does.
+fn read<T>(
+    data: &[u8],
+    max: usize,
+    parse: impl Fn(u8, &[u8]) -> Result<T, flow_proto::Error>,
+) -> Option<T> {
+    let (head, rest) = data.split_first_chunk()?;
+    let (kind, len) = link::header(*head, max).ok()?;
+    assert!(len <= max);
+    parse(kind, rest.get(..len)?).ok()
+}
+
+#[test]
+fn messages_between_the_parts_of_the_host() {
+    let (mut random, rounds) = start();
+    let (mut to_screen, mut to_network) = (0_u64, 0_u64);
+    let from_network = |data: &[u8]| read(data, MAX_TO_SCREEN, ToScreen::parse);
+    let from_screen =
+        |data: &[u8]| read(data, MAX_TO_NETWORK, |k, b| ToNetwork::parse(k, b.to_vec()));
+    for _ in 0..rounds {
+        let number = random.next();
+        let odd = random.below(2) == 0;
+        let text = "ø".repeat(random.below(99));
+        let motion = Motion {
+            number: number as u32,
+            at: At::Moved { x: -1, y: 1 },
+        };
+        let message = match random.below(8) {
+            0 => ToScreen::Ready,
+            1 => ToScreen::Failed(text.clone()),
+            2 => ToScreen::Start(Start {
+                mode: Mode {
+                    width: number as u16,
+                    height: 1,
+                    refresh_hz: 2,
+                },
+                bits: number as u32,
+                input: odd,
+                sound: !odd,
+                name: text.clone(),
+            }),
+            3 => ToScreen::State(State {
+                taken: number as u32,
+                bits: 1,
+                every: number as u16,
+                key: odd,
+                busy: !odd,
+            }),
+            4 => ToScreen::Input(Input::Button {
+                button: Button::Left,
+                down: odd,
+                motion,
+            }),
+            5 => ToScreen::Motion(motion),
+            6 => ToScreen::Heard(Duration::from_micros(number)),
+            _ => ToScreen::Gone(text.clone()),
+        };
+        let mut data = message.to_bytes().unwrap();
+        assert_eq!(from_network(&data), Some(message));
+        random.damage(&mut data, 60);
+        if let Some(message) = from_network(&data) {
+            to_screen += 1;
+            assert_eq!(from_network(&message.to_bytes().unwrap()), Some(message));
+        }
+
+        let len = 1 + random.below(300);
+        let message = match random.below(5) {
+            0 => {
+                let time = Duration::from_micros(number);
+                let frame = Frame {
+                    shown: time,
+                    capture: odd.then_some(time),
+                    skipped: number,
+                    key: odd,
+                    ..Default::default()
+                };
+                ToNetwork::Frame(frame, random.bytes(len))
+            }
+            1 => ToNetwork::Sound(random.bytes(len)),
+            2 => ToNetwork::Look(odd.then(|| Pointer {
+                width: 3,
+                height: 5,
+                hot: (2, 4),
+                pixels: random.bytes(60),
+            })),
+            3 => ToNetwork::Held(odd),
+            _ => ToNetwork::End(text),
+        };
+        let mut data = message.to_bytes().unwrap();
+        assert_eq!(from_screen(&data), Some(message));
+        random.damage(&mut data, 100);
+        if let Some(message) = from_screen(&data) {
+            to_network += 1;
+            assert_eq!(from_screen(&message.to_bytes().unwrap()), Some(message));
+        }
+    }
+    assert!(
+        to_screen > rounds / 10 && to_network > rounds / 10,
+        "{to_screen} and {to_network} parsed"
     );
 }
 

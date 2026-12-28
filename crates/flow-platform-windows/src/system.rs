@@ -6,12 +6,19 @@ use windows::Win32::{
     Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, IDXGIAdapter3, IDXGIFactory1,
     },
+    Media::timeBeginPeriod,
     System::{
         Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
         ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
         Threading::GetCurrentProcess,
     },
 };
+
+/// Lets this program wait for one millisecond instead of up to 16, until it ends.
+pub fn wait_precisely() {
+    // SAFETY: takes no pointers. If Windows refuses it, waits only end later.
+    unsafe { timeBeginPeriod(1) };
+}
 
 /// The current time on the clock that all frame timestamps use. Windows Graphics
 /// Capture uses the same one.

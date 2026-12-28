@@ -18,11 +18,13 @@ use flow_proto::{
     control::{Capability, Mode},
     sound::Packet,
 };
-use tokio::time::sleep;
+use tokio::{task, time::sleep};
 
 mod network;
+mod parts;
 
 use network::bad_network;
+use parts::linked;
 
 fn now() -> Duration {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -363,25 +365,39 @@ async fn over_the_network(client: Vec<Capability>) -> Option<usize> {
             .await
         }
     });
-    let live = Live::begin(at_host.unwrap(), 1_000_000, now).await.unwrap();
-    let mut sender = live.sound()?.unwrap();
-    for _ in 0..200 {
-        sender.add(&[0.25; 480], now()).unwrap();
-        sleep(Duration::from_millis(5)).await;
+    let (network_end, screen_end) = linked(now);
+    let live = Live::begin(at_host.unwrap(), 1_000_000, now, network_end.nudge())
+        .await
+        .unwrap();
+    let relay = task::spawn_blocking(move || live.relay(&network_end, "").unwrap());
+    let show = screen_end.next(Duration::from_secs(5)).unwrap().unwrap();
+    let sender = show.sound();
+    let plays = sender.is_some();
+    if let Some(sender) = sender {
+        let mut sender = sender.unwrap();
+        for _ in 0..200 {
+            sender.add(&[0.25; 480], now()).unwrap();
+            sleep(Duration::from_millis(5)).await;
+        }
+        sleep(Duration::from_millis(300)).await;
     }
-    sleep(Duration::from_millis(300)).await;
-    viewing.abort();
+    show.end("that was all");
+    relay.await.unwrap();
+    viewing.await.unwrap();
+    if !plays {
+        return None;
+    }
     let count = pieces.lock().unwrap().len();
     Some(count)
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn sound_gets_through_a_bad_network() {
     let count = over_the_network(vec![Capability::HEVC, Capability::SOUND]).await;
     assert!(count.is_some_and(|count| count >= 190), "{count:?}");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn an_old_client_is_sent_no_sound() {
     assert_eq!(over_the_network(vec![Capability::HEVC]).await, None);
 }

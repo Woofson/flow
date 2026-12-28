@@ -104,6 +104,10 @@ small arrow next to the clock, and can be dragged out of there.
 
 The icon is a program of its own: if it fails, the host goes on. `--no-icon` leaves it out.
 
+The host shows up several times in a list of running programs, and that is normal. One has the
+screen, the sound, the mouse and the keyboard. One talks to the network. One shows the icon, and
+one puts the screens back if the host fails.
+
 To start the host without a terminal, add it to the Start menu, or to the menu of programs on
 Linux. The options are those of `serve`:
 

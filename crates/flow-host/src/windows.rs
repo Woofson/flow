@@ -1,13 +1,16 @@
 //! The commands on Windows.
 
-use std::{error::Error, io, process::Command, sync::mpsc::Receiver};
+use std::{
+    error::Error, fs::File, io, os::windows::io::AsHandle, process::Command, sync::mpsc::Receiver,
+};
 
 use flow_core::{
     capture::Capture,
     display::VirtualDisplay,
     encode::EncoderConfig,
     input::InputThread,
-    live::{End, Live, Report, stream},
+    link::Show,
+    show::{End, stream},
 };
 use flow_encode::nvidia::{NvencEncoder, Wish, ask_driver};
 use flow_platform_windows::{
@@ -17,17 +20,20 @@ use flow_platform_windows::{
     gpu::Gpu,
     pointer::PointerWatch,
     sound::HostSound,
-    system::{graphics_memory_mib, normal_memory_kb, now},
+    system::{graphics_memory_mib, normal_memory_kb, wait_precisely},
     test_picture::TestPicture,
     virtual_screen::VirtualScreenBackend,
 };
-pub use flow_platform_windows::{menu, private_files::*, system::host_name, tray};
+pub use flow_platform_windows::{
+    menu,
+    private_files::*,
+    system::{host_name, now},
+    tray,
+};
 use flow_proto::control::Capability;
 
 use crate::{
-    Command as HostCommand, display, input_failed,
-    keys::Keys,
-    may_fall_asleep, no_sound,
+    Command as HostCommand, display, input_failed, may_fall_asleep, no_sound,
     record::{Memory, Options, System, record},
     recording::Recording,
     say,
@@ -60,12 +66,11 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
             avoid_power_saving();
             let stopped = display::stop_signal()?;
             let options = args.options();
-            let keys = Keys::new(args.keys.settings)?;
-            serve(&options, keys, &stopped, now, |live, stop, report| {
+            serve(&options, &stopped, now, |client, stop| {
                 let _awake = Awake::start().inspect_err(may_fall_asleep);
-                let mut display = display::create(&backend, live.mode)?;
-                let sound = sound(args.speakers, live);
-                let result = show(display.name(), &options, live, stop, report);
+                let mut display = display::create(&backend, client.mode)?;
+                let sound = sound(args.speakers, client);
+                let result = show(display.name(), &options, client, stop);
                 if let Some(sound) = sound {
                     say(&format!("sound: {} samples missed", sound.missed()));
                 }
@@ -90,14 +95,13 @@ fn avoid_power_saving() {
 fn show(
     screen: &str,
     options: &serve::Options,
-    live: &mut Live,
+    client: &mut Show,
     stop: &mut dyn FnMut() -> bool,
-    report: &mut Report,
 ) -> Result<End, Box<dyn Error>> {
     let gpu = Gpu::of_screen(screen)?;
     let config = EncoderConfig {
-        mode: live.mode,
-        bits_per_second: live.bits_per_second(),
+        mode: client.mode,
+        bits_per_second: client.bits_per_second(),
     };
     let mut encoder = NvencEncoder::new(&gpu, config)?;
     let picture = if options.test_picture {
@@ -106,8 +110,8 @@ fn show(
         None
     };
     let mut capture = ScreenCapture::start(&gpu)?;
-    let _control = control(&gpu, options, live)?;
-    let end = stream(live, &mut capture, &mut encoder, stop, report)?;
+    let _control = control(&gpu, options, client)?;
+    let end = stream(client, &mut capture, &mut encoder, stop)?;
     say(&format!("captured too late: {}", capture.dropped()));
     if let Some(picture) = picture {
         picture.finish()?;
@@ -116,8 +120,8 @@ fn show(
 }
 
 /// Sends the sound to the client, if it plays any, until the result is dropped.
-fn sound(speakers: bool, live: &Live) -> Option<HostSound> {
-    let sender = live.sound()?.inspect_err(|e| no_sound(e)).ok()?;
+fn sound(speakers: bool, client: &Show) -> Option<HostSound> {
+    let sender = client.sound()?.inspect_err(|e| no_sound(e)).ok()?;
     HostSound::start(sender, speakers, no_sound)
         .inspect_err(|e| no_sound(e))
         .ok()
@@ -128,16 +132,16 @@ fn sound(speakers: bool, live: &Live) -> Option<HostSound> {
 fn control(
     gpu: &Gpu,
     options: &serve::Options,
-    live: &mut Live,
+    client: &mut Show,
 ) -> Result<Option<(InputThread, PointerWatch)>, Box<dyn Error>> {
-    if !options.capabilities.contains(&Capability::INPUT) {
+    if options.view_only {
         return Ok(None);
     }
-    let Some(inputs) = live.take_inputs() else {
+    let Some(inputs) = client.take_inputs() else {
         return Ok(None);
     };
     let controls = DesktopControls::new(gpu);
-    let mouse = live.mouse();
+    let mouse = client.mouse();
     let news = mouse.clone();
     let watch = PointerWatch::start(
         gpu,
@@ -147,6 +151,15 @@ fn control(
     )?;
     let input = InputThread::start(inputs, controls, input_failed)?;
     Ok(Some((input, watch)))
+}
+
+/// The two pipes to the program that started this one, which is the network part.
+pub fn pipes() -> io::Result<(File, File)> {
+    // It looks every millisecond whether there is room again.
+    wait_precisely();
+    let input = io::stdin().as_handle().try_clone_to_owned()?;
+    let output = io::stdout().as_handle().try_clone_to_owned()?;
+    Ok((input.into(), output.into()))
 }
 
 fn guard_command() -> io::Result<Command> {

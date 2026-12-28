@@ -8,6 +8,7 @@ pub mod assemble;
 pub mod control;
 mod error;
 pub mod input;
+pub mod link;
 mod read;
 pub mod sound;
 pub mod video;

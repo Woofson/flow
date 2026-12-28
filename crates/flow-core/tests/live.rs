@@ -16,15 +16,18 @@ use flow_core::{
     connection::{Error, Host, Offer, connect},
     encode::{Encoded, Encoder},
     identity::Identity,
-    live::{End, Live, Report, stream},
+    live::{Live, Report},
+    show::{End, stream},
     view::{Event, Trouble, Wishes, view},
 };
 use flow_proto::control::{Capability, HostTimes, Mode};
 use tokio::{task, time};
 
 mod network;
+mod parts;
 
 use network::bad_network;
+use parts::linked;
 
 const LOCAL: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 const HZ: u16 = 120;
@@ -213,15 +216,21 @@ async fn run_with<F: Future<Output = ()>>(
             .await
         }
     });
-    let mut live = Live::begin(at_host.unwrap(), max, now).await.unwrap();
+    let (network_end, screen_end) = linked(now);
+    let live = Live::begin(at_host.unwrap(), max, now, network_end.nudge())
+        .await
+        .unwrap();
     live.introduce("a host");
     let (stop, shown) = (
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicU32::new(0)),
     );
+    let relay = task::spawn_blocking(move || live.relay(&network_end, "a client").unwrap());
     let video = task::spawn_blocking({
         let (stop, shown) = (stop.clone(), shown.clone());
         move || {
+            let show = screen_end.next(Duration::from_secs(5)).unwrap().unwrap();
+            assert_eq!(show.name, "a client");
             let mut screen = Screen {
                 next: now(),
                 last,
@@ -231,19 +240,19 @@ async fn run_with<F: Future<Output = ()>>(
             let mut encoder = Pretender {
                 count: 0,
                 picture: 0,
-                bits: live.bits_per_second(),
+                bits: show.bits_per_second(),
                 data: Vec::new(),
             };
-            let mut report = Report::default();
             let stopped = || stop.load(Ordering::Relaxed);
-            let end = stream(&mut live, &mut screen, &mut encoder, stopped, &mut report).unwrap();
-            live.end("that was all");
-            (end, report)
+            let end = stream(&show, &mut screen, &mut encoder, stopped).unwrap();
+            show.end("that was all");
+            end
         }
     });
     during(network.down, shown).await;
     stop.store(true, Ordering::Relaxed);
-    let (end, report) = video.await.unwrap();
+    let end = video.await.unwrap();
+    let (_, report) = relay.await.unwrap();
     let reason = client.await.unwrap();
     let seen = std::mem::take(&mut *seen.lock().unwrap());
     let mut delays: Vec<_> = seen.pictures.iter().map(|p| p.2).collect();
