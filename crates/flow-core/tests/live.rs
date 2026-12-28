@@ -147,7 +147,7 @@ struct Seen {
 impl Seen {
     fn event(&mut self, event: Event) {
         let (frame, delay) = match event {
-            Event::Started { .. } | Event::Pointer(_) | Event::Held(_) => return,
+            Event::Started { .. } | Event::Pointer(_) | Event::Held(_) | Event::Sound(..) => return,
             Event::Trouble(trouble) => return self.troubles.push(trouble),
             Event::Name(name) => return self.name = name,
             Event::Rate(every) => return self.rates.push(every),

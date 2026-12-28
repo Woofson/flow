@@ -58,7 +58,7 @@ One protocol serves every client. Native clients use raw QUIC and the web client
 | --- | --- | --- |
 | Control | Reliable stream | Handshake, capabilities, display mode, bitrate, clipboard, errors |
 | Video | Datagrams | Encoded frames, split into packets with error correction |
-| Audio | Datagrams | Opus frames with light redundancy |
+| Audio | Datagrams | Opus frames of 5 ms; each packet repeats the one before |
 | Input, critical | Reliable stream | Keys, mouse buttons, gamepad buttons |
 | Input, motion | Datagrams | Mouse movement and stick positions; newest wins |
 | USB | One reliable stream per device | USB/IP traffic |

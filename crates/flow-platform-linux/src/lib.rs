@@ -15,6 +15,7 @@ pub mod private_files;
 #[cfg(feature = "window")]
 #[allow(unsafe_code, reason = "windows are handed over as pointers")]
 pub mod shortcuts;
+pub mod sound;
 pub mod test_picture;
 mod wayland;
 

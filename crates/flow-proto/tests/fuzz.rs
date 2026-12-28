@@ -13,6 +13,7 @@ use flow_proto::{
         Numbers, Pointer, VERSION,
     },
     input::{self, At, Button, Input, Motion},
+    sound::{self, MAX_PIECES},
     video::{FrameInfo, MAX_FRAME, MAX_PACKETS, MAX_PIECE, Packet, Packetizer, Profile},
 };
 
@@ -286,6 +287,36 @@ fn damaged_video_packets() {
         parsed > rounds / 2 && returned > 0,
         "{parsed} parsed, {returned} returned"
     );
+}
+
+#[test]
+fn damaged_sound_packets() {
+    let (mut random, rounds) = start();
+    let mut parsed = 0_u64;
+    for _ in 0..rounds {
+        let pieces: Vec<_> = (0..1 + random.below(MAX_PIECES))
+            .map(|_| {
+                let len = 1 + random.below(300);
+                random.bytes(len)
+            })
+            .collect();
+        let packet = sound::Packet {
+            number: random.next() as u32,
+            captured: random.next(),
+            last: random.below(2) == 0,
+            pieces: pieces.iter().map(Vec::as_slice).collect(),
+        };
+        let mut data = packet.to_datagram().unwrap();
+        assert_eq!(sound::Packet::parse(&data), Ok(packet));
+        random.damage(&mut data, 30);
+        if let Ok(packet) = sound::Packet::parse(&data) {
+            parsed += 1;
+            assert!((1..=MAX_PIECES).contains(&packet.pieces.len()));
+            let written = packet.to_datagram().unwrap();
+            assert_eq!(sound::Packet::parse(&written), Ok(packet));
+        }
+    }
+    assert!(parsed > rounds / 10, "{parsed} parsed");
 }
 
 /// Losing, doubling and mixing packets is normal, and must never change a frame.

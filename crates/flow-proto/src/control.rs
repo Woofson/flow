@@ -6,7 +6,7 @@
 
 use crate::{Error, read::Reader};
 
-pub const VERSION: Version = Version { major: 0, minor: 4 };
+pub const VERSION: Version = Version { major: 0, minor: 5 };
 pub const MAX_BODY: usize = 64 * 1024;
 pub const MAX_CAPABILITIES: usize = 256;
 pub const MAX_TEXT: usize = 1024;
@@ -57,6 +57,8 @@ impl Capability {
     pub const AV1: Self = Self(4);
     /// The host takes input, and the client shows the pointer itself.
     pub const INPUT: Self = Self(5);
+    /// The host sends its sound, and the client plays it.
+    pub const SOUND: Self = Self(6);
 }
 
 /// Size and refresh rate of a picture. Any numbers can come from the network, so check

@@ -29,6 +29,7 @@ use crate::{
     encode::{Encoded, Encoder},
     input::{self, Heard, Inputs},
     picture::is_after,
+    sound::{self, SoundSender},
     stats::Times,
 };
 
@@ -233,6 +234,14 @@ impl Live {
 
     pub fn mouse(&self) -> MouseNews {
         self.mouse.clone()
+    }
+
+    /// Sends the sound of this computer to the client. `None` if the client plays none.
+    pub fn sound(&self) -> Option<Result<SoundSender, sound::Error>> {
+        let datagrams = self.datagrams.clone();
+        let plays = self.peer.capabilities.contains(&Capability::SOUND);
+        // This fails only if the client is gone.
+        plays.then(|| SoundSender::new(move |packet| drop(datagrams.send(packet))))
     }
 
     /// Why the client is gone, if it is.

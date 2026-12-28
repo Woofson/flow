@@ -16,6 +16,7 @@ use flow_core::{
     display::DisplayMode,
     identity::Identity,
     input::{self, Hands},
+    sound::Player,
     view::{Event, Trouble, Wishes, view},
 };
 use flow_decode::{Method, Pane, Tone};
@@ -41,7 +42,7 @@ use crate::{
     meter::Meter,
     say,
     show::{Arrived, MOST, Pace, Shared, Size, show},
-    system::{self, now},
+    system::{self, Speaker, now},
 };
 
 /// The desktop says which screen a window is on once it is visible. It may never be, so
@@ -98,6 +99,7 @@ pub fn connect(args: ConnectArgs) -> Result<(), Box<dyn Error>> {
         meter: Arc::new(Meter::new(args.host.ip().to_string())),
         link: Arc::default(),
         key_test: args.key_test.map(|presses| Arc::new(KeyTest::new(presses))),
+        sound: (system::SOUND && !args.no_sound).then(Arc::default),
         control: None,
         window: None,
         opened: Instant::now(),
@@ -108,7 +110,7 @@ pub fn connect(args: ConnectArgs) -> Result<(), Box<dyn Error>> {
         end: None,
     };
     if let Some(seconds) = args.log {
-        let meter = app.meter.clone();
+        let (meter, sound) = (app.meter.clone(), app.sound.clone());
         meter.start_log();
         app.runtime.spawn(async move {
             let mut turns = time::interval(Duration::from_secs(seconds));
@@ -120,6 +122,9 @@ pub fn connect(args: ConnectArgs) -> Result<(), Box<dyn Error>> {
                 let passed = start.elapsed().as_secs();
                 if let Some(line) = meter.log() {
                     say(&format!("after {passed} s: {line}"));
+                }
+                if let Some(player) = sound.as_ref().and_then(|sound| sound.get()) {
+                    say(&format!("after {passed} s: {}", player.report()));
                 }
             }
         });
@@ -163,6 +168,8 @@ struct App {
     /// The connection, to say goodbye.
     link: Arc<OnceLock<Datagrams>>,
     key_test: Option<Arc<KeyTest>>,
+    /// `None` if this client plays no sound.
+    sound: Option<Sound>,
     /// Uses the window, so it goes first.
     control: Option<Control>,
     window: Option<Arc<Window>>,
@@ -233,13 +240,15 @@ impl App {
         self.screen = Some(screen);
         let (quit, link) = (self.quit.clone(), self.link.clone());
         let (explain, measures) = (self.fullscreen, self.key_test.is_some());
-        let meter = self.meter.clone();
+        let (meter, sound) = (self.meter.clone(), self.sound.clone());
         self.runtime.spawn(async move {
             // Frames that come before the decoder is open would only be thrown away.
             let (Ok(()), Ok(wanted)) = (started.await, wanted.await) else {
                 return;
             };
-            let offer = Offer::new(vec![Capability::HEVC, Capability::INPUT]);
+            let mut offer = vec![Capability::HEVC, Capability::INPUT];
+            offer.extend(sound.is_some().then_some(Capability::SOUND));
+            let offer = Offer::new(offer);
             let session = match connection::connect(address, key, &own, &offer).await {
                 Ok(session) => session,
                 Err(e) => {
@@ -276,6 +285,10 @@ impl App {
                 let _ = quit.send_event(News::Blind(why.into()));
                 return;
             }
+            let sends_sound = session.peer.capabilities.contains(&Capability::SOUND);
+            let sound = sound.filter(|_| sends_sound);
+            let started = sound.and_then(|sound| start_sound(&sound).inspect_err(no_sound).ok());
+            let (player, speaker) = started.unzip();
             let mut receiver = Receiver {
                 frames,
                 pace,
@@ -300,9 +313,24 @@ impl App {
                     });
                     let _ = quit.send_event(News::Held(held));
                 }
+                Event::Sound(packet, began) => {
+                    if let Some(player) = &player {
+                        player.add(&packet, began);
+                    }
+                }
                 event => receiver.receive(event, &wishes, &board),
             });
-            let _ = quit.send_event(News::Lost(reason(end.await)));
+            let end = end.await;
+            if let Some(player) = &player {
+                say(&format!("sound: {}", player.report()));
+            }
+            if let Some(speaker) = &speaker {
+                let missed = speaker.missed();
+                say(&format!(
+                    "sound: {missed} samples not ready for the speakers"
+                ));
+            }
+            let _ = quit.send_event(News::Lost(reason(end)));
         });
         Ok(())
     }
@@ -406,6 +434,22 @@ fn reason(error: connection::Error) -> String {
     })
 }
 
+/// Set when the host sends sound.
+type Sound = Arc<OnceLock<Arc<Player>>>;
+
+/// Plays what the player gets, until the speaker is dropped.
+fn start_sound(sound: &Sound) -> Result<(Arc<Player>, Speaker), Box<dyn Error + Send + Sync>> {
+    let player = Arc::new(Player::new()?);
+    let speaker = Speaker::start(player.clone(), |e| no_sound(&e))?;
+    let _ = sound.set(player.clone());
+    Ok((player, speaker))
+}
+
+/// Everything else works without it.
+fn no_sound(error: &impl std::fmt::Display) {
+    say(&format!("the sound of the host cannot be played: {error}"));
+}
+
 /// Passes on what comes from the host, without ever waiting.
 struct Receiver {
     frames: SyncSender<Arrived>,
@@ -437,8 +481,8 @@ impl Receiver {
                 self.next = ("Waiting for the first picture", text);
                 board.waiting(self.next.0, &self.next.1, now());
             }
-            // Goes to the window.
-            Event::Pointer(_) | Event::Held(_) => {}
+            // Goes to the window or the speakers.
+            Event::Pointer(_) | Event::Held(_) | Event::Sound(..) => {}
             Event::Name(name) => self.meter.host_is(&name),
             Event::Numbers(numbers) => self.meter.host_says(&numbers, now()),
             Event::Rate(every) => {

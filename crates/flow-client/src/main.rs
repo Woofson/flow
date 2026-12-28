@@ -81,6 +81,9 @@ struct ConnectArgs {
     /// and stop. The host has to run with `--test-picture --key-test`.
     #[arg(long, value_name = "PRESSES", value_parser = clap::value_parser!(u32).range(1..=10_000))]
     key_test: Option<u32>,
+    /// Do not play the sound of the host. Its own speakers play it then.
+    #[arg(long)]
+    no_sound: bool,
     #[command(flatten)]
     keys: KeyArgs,
 }

@@ -8,6 +8,7 @@ use std::{
 use flow_proto::{
     assemble::Frame,
     control::{Capability, Message, Mode, Numbers, Pointer},
+    sound,
 };
 use tokio::{sync::Notify, time};
 
@@ -56,7 +57,7 @@ impl Wishes {
     }
 }
 
-pub enum Event {
+pub enum Event<'a> {
     /// Video in this format follows.
     Started { codec: Capability, mode: Mode },
     /// A frame that can be decoded.
@@ -65,6 +66,9 @@ pub enum Event {
         /// From being shown on the host until now, once the clocks are compared.
         delay: Option<Duration>,
     },
+    /// A packet with sound, and when its sound was played on the host, on our clock. That
+    /// is only known once the clocks are compared.
+    Sound(sound::Packet<'a>, Option<Duration>),
     /// What people call the host.
     Name(String),
     /// How the host is doing. Comes regularly from hosts since version 0.2.
@@ -109,10 +113,21 @@ pub async fn view(
         let result = tokio::select! {
             datagram = datagrams.receive() => datagram.map(|datagram| {
                 heard = now();
+                let datagram = datagram.as_ref();
+                if datagram.first() == Some(&sound::KIND) {
+                    if let Ok(packet) = sound::Packet::parse(datagram) {
+                        let began = clock.offset().map(|offset| {
+                            let micros = i128::from(packet.captured) - i128::from(offset.micros);
+                            Duration::from_micros(micros.clamp(0, u64::MAX.into()) as u64)
+                        });
+                        event(Event::Sound(packet, began));
+                    }
+                    return;
+                }
                 // Before `Started`, it is not known what this belongs to. If something
                 // is missing then, the host is asked for it later. A bad packet is lost.
                 if let Some((_, picture)) = &mut picture {
-                    let _ = picture.packet(datagram.as_ref(), now());
+                    let _ = picture.packet(datagram, now());
                 }
             }),
             message = receiver.next() => {

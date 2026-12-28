@@ -1,7 +1,7 @@
 # The technology in Flow, explained
 
 What the names mean, and where Flow uses them. No programming knowledge needed.
-State: 2026-12-25, during milestone 3.
+State: 2026-12-28, during milestone 4.
 
 - **In use** means that it is built and has run on a real machine.
 - **Planned** means that it is in the [spec](SPEC.md), but not built yet.
@@ -219,16 +219,19 @@ In Flow: **planned** (milestone 5). Until then, a client's key is approved by ha
 
 ## Sound, input and USB
 
-All of this is **planned**.
+| Name | What it is | What it is for in Flow | State |
+| --- | --- | --- | --- |
+| **Opus** | A sound codec with very little delay | Sending the sound, in pieces of 5 ms | In use |
+| **PipeWire** | The sound system in modern Linux | A virtual speaker on Linux hosts, and playing on Linux clients | In use |
+| **WASAPI** | The sound system in Windows | The same on Windows | Planned |
+| **uinput** | Lets a program act as a keyboard, mouse or gamepad on Linux | The keyboard on Linux hosts | In use |
+| **SendInput** | The same in Windows, for mouse and keyboard | Input on Windows hosts | In use |
+| **USB/IP** | Carries a USB device over the network | The SpaceMouse on the CAD computer | Planned |
 
-| Name | What it is | What it is for in Flow |
-| --- | --- | --- |
-| **Opus** | A sound codec with very little delay | Sending the sound |
-| **PipeWire** | The sound system in modern Linux | Getting the sound on Linux hosts |
-| **WASAPI** | The sound system in Windows | Getting the sound on Windows hosts |
-| **uinput** | Lets a program act as a keyboard, mouse or gamepad on Linux | Input on Linux hosts |
-| **SendInput** | The same in Windows, for mouse and keyboard | Input on Windows hosts |
-| **USB/IP** | Carries a USB device over the network | The SpaceMouse on the CAD computer |
+Every packet of sound also repeats the piece before it, so a single lost packet is not heard.
+The client keeps a few milliseconds of sound ready, and more if the network is uneven. The
+clocks of two computers never run equally fast, so it also plays a tiny bit faster or slower,
+by at most 0.3 %, which nobody hears.
 
 ## The web client
 

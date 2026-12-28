@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use flow_core::input::Hands;
+use flow_core::{input::Hands, sound::Player};
 use flow_encode::nvidia::{Error, Wish, ask_driver};
 pub use flow_platform_windows::{private_files::*, system::now};
 use flow_platform_windows::{refresh::Refreshes, shortcuts};
@@ -12,6 +12,22 @@ use crate::{
     hold::{Clock, Refresh},
     say,
 };
+
+/// Whether this client can play sound.
+pub const SOUND: bool = false;
+
+/// Not made yet.
+pub struct Speaker;
+
+impl Speaker {
+    pub fn start(_: Arc<Player>, _: impl FnOnce(std::io::Error)) -> std::io::Result<Self> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    pub fn missed(&self) -> u64 {
+        0
+    }
+}
 
 /// Has to be called before the first use of the graphics chip. Without this, video still
 /// works, but with NVIDIA cards, every picture may be visible later.

@@ -8,6 +8,7 @@ use flow_proto::{
     assemble::Assembler,
     control::{Capability, HostTimes, Message, Mode, Numbers, Pointer, Version},
     input::{At, Button, Input, Motion},
+    sound,
     video::{FrameInfo, Packet, Packetizer, Profile},
 };
 
@@ -264,4 +265,17 @@ fn input_messages() {
         assert_eq!(motion.to_datagram(), sample);
         assert_eq!(Motion::from_datagram(&sample), Ok(motion));
     }
+}
+
+#[test]
+fn sound_packets_stay_the_same() {
+    let sample = bytes(include_str!("samples/sound.hex"));
+    let packet = sound::Packet {
+        number: 0x0102_0304,
+        captured: 0x11_2233_4455,
+        last: true,
+        pieces: vec![&[1, 2, 3], &[4, 5]],
+    };
+    assert_eq!(packet.to_datagram().unwrap(), sample);
+    assert_eq!(sound::Packet::parse(&sample), Ok(packet));
 }

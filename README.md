@@ -9,7 +9,8 @@ with its own protocol.
 
 > **Early development.** Today a Linux or Windows host can stream a virtual display to a
 > client on Linux or Windows. You can use your mouse and keyboard there, and play games.
-> There is no sound yet. It has been tried on the same computer and over a wired network.
+> Sound works from a Linux host to a Linux client, and not on Windows yet. Flow has been
+> tried on the same computer and over a wired network.
 
 ## What it is going to do
 
@@ -40,7 +41,8 @@ goes directly between your two computers.
 | Sending live video from the host | Done |
 | Clients for Linux and Windows | Done |
 | Mouse and keyboard on Linux and Windows hosts | Done |
-| Sound | Next |
+| Sound from Linux hosts to Linux clients | Done |
+| Sound on Windows | Next |
 | Gamepad, SpaceMouse, web client | Planned |
 | AMD and Intel graphics on the host | Planned |
 
@@ -59,6 +61,7 @@ full plan, and the [decision documents](docs/adr/) have the details of the tests
 
 This is only interesting for developers so far. You need Rust and an NVIDIA graphics
 card, and either Hyprland on Linux or Windows 11.
+Building also needs CMake and, on Linux, clang and the development files of PipeWire.
 
 ```sh
 cargo build --release -p flow-host
@@ -115,6 +118,20 @@ because nobody touches it. Locking it by hand still works, and afterwards your o
 count again. On Linux, this works with programs that listen to Hyprland, such as hypridle.
 
 A Windows host cannot be controlled yet while it is locked or asks for permission.
+
+### Sound
+
+What plays on the host is heard on the client, and the host's own speakers are silent
+meanwhile. This works between Linux computers with PipeWire so far.
+
+- Start the host with `--speakers` if its own speakers should play too.
+- Start the client with `--no-sound` if it should be silent. The host's speakers play then.
+- The volume keys change the volume of the host while the window has the keyboard. Every
+  connection starts with full volume, and the host's own speakers keep theirs.
+
+During a connection, the host has a virtual speaker called Remote Flow, which is the default
+one. Afterwards, your own choice is back, even if Flow crashes. A program that you have
+given a speaker of its own keeps playing there, and the client does not hear it.
 
 ### Windows
 

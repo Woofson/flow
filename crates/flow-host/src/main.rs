@@ -4,6 +4,7 @@ use std::{error::Error, net::SocketAddr, path::PathBuf, process::ExitCode};
 
 use clap::{Args, Parser, Subcommand};
 use flow_core::{display::DisplayMode, identity::Fingerprint};
+use flow_proto::control::Capability;
 use keys::Keys;
 
 mod display;
@@ -88,6 +89,10 @@ struct ServeArgs {
     /// Clients can only watch, and not use the mouse and keyboard.
     #[arg(long)]
     view_only: bool,
+    /// The speakers of this computer play along. Normally, only the client plays the sound.
+    #[cfg(target_os = "linux")]
+    #[arg(long)]
+    speakers: bool,
     #[command(flatten)]
     keys: KeyArgs,
 }
@@ -98,9 +103,9 @@ impl ServeArgs {
             listen: self.listen,
             max_bits: self.bitrate * 1_000_000,
             capabilities: if self.view_only {
-                Vec::new()
-            } else {
                 system::CAPABILITIES.to_vec()
+            } else {
+                [system::CAPABILITIES, &[Capability::INPUT]].concat()
             },
             name: system::host_name(),
             test_picture: self.test_picture,
@@ -199,6 +204,12 @@ fn say(line: &str) {
 /// The session ends too then, with the next key.
 fn input_failed(error: impl std::fmt::Display) {
     say(&format!("the mouse and keyboard stopped: {error}"));
+}
+
+/// The stream works without it.
+#[cfg(target_os = "linux")]
+fn no_sound(error: impl std::fmt::Display) {
+    say(&format!("the client hears nothing: {error}"));
 }
 
 /// The stream works without it.

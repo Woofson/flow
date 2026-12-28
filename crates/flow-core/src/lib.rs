@@ -14,5 +14,7 @@ pub mod key_test;
 pub mod latest;
 pub mod live;
 pub mod picture;
+mod resample;
+pub mod sound;
 pub mod stats;
 pub mod view;

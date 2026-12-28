@@ -11,9 +11,17 @@ use flow_core::{
 };
 use flow_encode::nvidia::NvencEncoder;
 use flow_platform_linux::{
-    awake::Awake, capture::ScreenCapture, controls::DesktopControls, guard::Guard,
-    headless::HeadlessBackend, hyprland::Hyprland, main_screen::MainScreen, now,
-    pointer::PointerWatch, test_picture::TestPicture,
+    awake::Awake,
+    capture::ScreenCapture,
+    controls::DesktopControls,
+    guard::Guard,
+    headless::HeadlessBackend,
+    hyprland::Hyprland,
+    main_screen::MainScreen,
+    now,
+    pointer::PointerWatch,
+    sound::{HostSound, restore_leftovers},
+    test_picture::TestPicture,
 };
 pub use flow_platform_linux::{host_name, private_files::*};
 
@@ -22,19 +30,22 @@ use flow_proto::control::Capability;
 use crate::{
     Command as HostCommand, display, input_failed,
     keys::Keys,
-    may_fall_asleep,
+    may_fall_asleep, no_sound,
     record::{Memory, Options, System, record},
     recording::Recording,
     say,
     serve::{self, serve},
 };
 
-pub const CAPABILITIES: &[Capability] = &[Capability::INPUT];
+/// Besides video, and input unless the user does not want that.
+pub const CAPABILITIES: &[Capability] = &[Capability::SOUND];
 
 pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
     let backend = HeadlessBackend::from_env()?;
     if let HostCommand::Guard = command {
-        return Ok(backend.guard()?);
+        let screens = backend.guard();
+        restore_leftovers().map_err(|e| -> Box<dyn Error> { e })?;
+        return Ok(screens?);
     }
     let stopped = display::stop_signal()?;
     let mut guard = Command::new(std::env::current_exe()?);
@@ -50,7 +61,11 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
                     .and_then(|hyprland| Awake::start(&hyprland))
                     .inspect_err(may_fall_asleep);
                 let mut display = display::create(&backend, live.mode)?;
+                let sound = sound(args.speakers, live);
                 let result = show(display.name(), &options, live, stop, report);
+                if let Some(sound) = sound {
+                    say(&format!("sound: {} samples missed", sound.missed()));
+                }
                 display::remove(&mut display)?;
                 result
             })
@@ -98,6 +113,14 @@ fn show(
         picture.finish()?;
     }
     Ok(end)
+}
+
+/// Sends the sound to the client, if it plays any, until the result is dropped.
+fn sound(speakers: bool, live: &Live) -> Option<HostSound> {
+    let sender = live.sound()?.inspect_err(|e| no_sound(e)).ok()?;
+    HostSound::start(sender, speakers, no_sound)
+        .inspect_err(|e| no_sound(e))
+        .ok()
 }
 
 /// Lets the client use the mouse and keyboard, if it can and may, until the result is

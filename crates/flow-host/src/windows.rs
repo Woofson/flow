@@ -33,7 +33,8 @@ use crate::{
     serve::{self, serve},
 };
 
-pub const CAPABILITIES: &[Capability] = &[Capability::INPUT];
+/// Besides video, and input unless the user does not want that.
+pub const CAPABILITIES: &[Capability] = &[];
 
 pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
     let backend = VirtualScreenBackend::new(guard_command)?;
