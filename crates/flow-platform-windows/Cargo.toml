@@ -27,6 +27,7 @@ windows = { workspace = true, features = [
     "Win32_Security",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
     "Win32_System_LibraryLoader",
     "Win32_System_Performance",
     "Win32_System_Power",
@@ -39,6 +40,8 @@ windows = { workspace = true, features = [
     "Win32_UI_HiDpi",
     "Win32_UI_Input",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
 # The code that `windows::core::implement` writes needs it by this name.

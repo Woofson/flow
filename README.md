@@ -95,6 +95,26 @@ stream is doing: first small, then with all numbers, then not at all.
 hosts yet, so connect as shown above. After disconnecting, the window stays, and its last
 button closes it.
 
+### Icon of the host
+
+While the host runs, its icon is next to the clock on Windows, and in the bar on Linux if the bar
+shows such icons. A green light on it means that a client is connected. A click opens a menu that
+says who it is, disconnects the client, or stops the host. New icons on Windows 11 are behind the
+small arrow next to the clock, and can be dragged out of there.
+
+The icon is a program of its own: if it fails, the host goes on. `--no-icon` leaves it out.
+
+To start the host without a terminal, add it to the Start menu, or to the menu of programs on
+Linux. The options are those of `serve`:
+
+```sh
+flow-host add-to-menu --listen 0.0.0.0:47600
+flow-host remove-from-menu
+```
+
+On Windows, the entry asks for administrator rights each time, because the host needs them. If you
+move the program, add it again.
+
 ### Toolbar
 
 The toolbar at the top of the window has buttons for the mouse and keyboard, the game mouse,

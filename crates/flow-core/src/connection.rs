@@ -93,6 +93,9 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Address(error) if error.kind() == io::ErrorKind::AddrInUse => {
+                f.write_str("this address is in use already, maybe because the host is running")
+            }
             Self::Address(error) => write!(f, "cannot use this address: {error}"),
             Self::TimedOut => write!(f, "the other computer did not answer in time"),
             Self::NotApproved => write!(f, "the host has not approved this computer"),

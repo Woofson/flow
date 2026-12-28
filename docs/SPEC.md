@@ -142,6 +142,7 @@ The native client is the full product. The web client covers convenience and lig
 - A client that cannot show every picture asks the host for every second one, or every fourth, but not for fewer than 24 per second. When it has had room for a while, it asks for more again. It tells the user, and never changes the size of the picture by itself.
 - A key combination always releases the mouse and keyboard. Ctrl+Alt+Shift+F switches full screen on and off.
 - A toolbar like the one of Remote does the same with the mouse, and also switches the sound off and disconnects. It can be moved, hidden and shrunk to a button. Clicks on it never reach the host, and drawing it never holds up the video.
+- The host has an icon next to the clock, or in the bar. It shows whether a client is connected, disconnects it, and stops the host. It runs as a program of its own, so that it cannot disturb the stream.
 - Without a connection, the window shows the logo on a dark background, also after disconnecting. Later, the list of hosts goes there.
 - The window opens at once. When something takes long or goes wrong, it says what, in plain words.
 - Messages, colours, icons and sizes are those of Remote and Brum: short messages at the top, and a card in the middle for longer waits.

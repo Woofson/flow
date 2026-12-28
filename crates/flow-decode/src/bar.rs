@@ -3,7 +3,6 @@
 
 use crate::{
     canvas::{Area, Canvas, Fonts, Stroke},
-    logo::draw_logo,
     look::{ACTIVE, AMBER, BLACK, BORDER, MUTED, PANEL, Place, RED, SOLID, TEXT, VOID, start},
 };
 
@@ -356,7 +355,7 @@ pub(crate) fn draw_bar(face: &Face, s: f32) -> Canvas {
         let size = 26.0 * s;
         let inset = (ROUND * s - size) / 2.0;
         let place = Area::new(area.left + inset, area.top + inset, size, size);
-        draw_logo(&mut canvas, place);
+        canvas.logo(place);
         return canvas;
     }
 

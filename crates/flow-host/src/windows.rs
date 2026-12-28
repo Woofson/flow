@@ -21,7 +21,7 @@ use flow_platform_windows::{
     test_picture::TestPicture,
     virtual_screen::VirtualScreenBackend,
 };
-pub use flow_platform_windows::{private_files::*, system::host_name};
+pub use flow_platform_windows::{menu, private_files::*, system::host_name, tray};
 use flow_proto::control::Capability;
 
 use crate::{
@@ -54,6 +54,9 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
             result
         }
         HostCommand::Serve(args) => {
+            if args.from_menu {
+                tray::leave_terminal();
+            }
             avoid_power_saving();
             let stopped = display::stop_signal()?;
             let options = args.options();

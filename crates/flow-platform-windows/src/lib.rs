@@ -24,9 +24,13 @@ mod icon;
 #[cfg(windows)]
 mod layout;
 #[cfg(windows)]
+pub mod menu;
+#[cfg(windows)]
 pub mod pointer;
 #[cfg(windows)]
 pub mod private_files;
+#[cfg(any(windows, test))]
+mod quote;
 #[cfg(windows)]
 pub mod refresh;
 #[cfg(any(windows, test))]
@@ -40,6 +44,8 @@ pub mod sound;
 pub mod system;
 #[cfg(windows)]
 pub mod test_picture;
+#[cfg(windows)]
+pub mod tray;
 #[cfg(windows)]
 pub mod virtual_screen;
 

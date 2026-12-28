@@ -8,7 +8,6 @@ mod colour;
 mod decoder;
 mod error;
 mod eye;
-mod logo;
 mod look;
 mod player;
 mod screen;

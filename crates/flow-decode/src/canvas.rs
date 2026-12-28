@@ -312,9 +312,16 @@ impl Canvas {
         }
     }
 
+    /// Draws the logo as large as this area.
+    pub fn logo(&mut self, area: Area) {
+        if let Some(logo) = flow_core::logo::logo() {
+            self.picture(area, &logo.bytes, logo.size);
+        }
+    }
+
     /// Draws a square picture into an area. `bytes` has red, green, blue and how solid it
     /// is, for each of `count` times `count` pixels. It should not be smaller than the area.
-    pub fn picture(&mut self, area: Area, bytes: &[u8], count: usize) {
+    fn picture(&mut self, area: Area, bytes: &[u8], count: usize) {
         let step = count as f32 / (area.right - area.left).max(1.0);
         let (pixels, _) = bytes.as_chunks::<4>();
         self.each(area, |x, y| {

@@ -14,11 +14,12 @@ use flow_core::{
     connection::{Datagrams, Host, Offer, Session},
     identity::Fingerprint,
     live::{End, Live, Now, Report},
+    tray::{Choice, Status},
 };
 use flow_proto::control::Capability;
 use tokio::sync::Semaphore;
 
-use crate::{keys::Keys, say};
+use crate::{icon::Icon, keys::Keys, say};
 
 /// Connections that are being set up at once. Others have to try again.
 const MAX_UNFINISHED: usize = 16;
@@ -33,6 +34,8 @@ pub struct Options {
     pub test_picture: bool,
     /// The test picture answers to a key.
     pub key_test: bool,
+    /// Show an icon with a menu.
+    pub icon: bool,
     /// What clients can do here, besides watching.
     pub capabilities: Vec<Capability>,
     /// What clients call this host.
@@ -60,6 +63,7 @@ pub fn serve(
     let name = identity.fingerprint();
     // Read again for every connection, so that a change works at once. A list that
     // cannot be read lets nobody in.
+    let list = keys.clone();
     let approved = move |key: &Fingerprint| {
         keys.clients()
             .is_ok_and(|clients| clients.iter().any(|c| c.key == *key))
@@ -71,9 +75,16 @@ pub fn serve(
 
     let (ready, clients) = mpsc::channel();
     let accepting = runtime.spawn(accept(host.clone(), ready, options.max_bits, now));
+    let icon = options.icon.then(Icon::start).transpose();
+    let mut icon = icon.unwrap_or_else(|e| {
+        say(&format!("there is no icon: {e}"));
+        None
+    });
     let mut quit = false;
     while !quit {
         quit = !matches!(stopped.try_recv(), Err(TryRecvError::Empty));
+        // Without a client, there is only one thing to choose.
+        quit |= icon.as_ref().and_then(Icon::choice) == Some(Choice::Stop);
         let mut live = match clients.recv_timeout(Duration::from_millis(50)) {
             Ok(live) => live,
             Err(RecvTimeoutError::Timeout) => continue,
@@ -87,24 +98,48 @@ pub fn serve(
         live.introduce(&options.name);
         let start = Instant::now();
         let mut report = Report::default();
+        if let Some(icon) = &mut icon {
+            icon.show(&Status::connected(&name_of(key, &list)));
+        }
+        let mut leave = false;
         let mut stop = || {
             quit |= !matches!(stopped.try_recv(), Err(TryRecvError::Empty));
-            quit
+            match icon.as_ref().and_then(Icon::choice) {
+                Some(Choice::Stop) => quit = true,
+                Some(Choice::Disconnect) => leave = true,
+                None => {}
+            }
+            quit || leave
         };
         let result = show(&mut live, &mut stop, &mut report);
         print(&report, start.elapsed());
         match result {
             Ok(End::Gone(reason)) => say(&format!("{key} is gone: {reason}")),
-            Ok(End::Stopped) => live.end("the host stopped"),
+            Ok(End::Stopped) if quit => live.end("the host stopped"),
+            Ok(End::Stopped) => {
+                say(&format!("{key} was disconnected here"));
+                live.end("somebody at the host ended the session");
+            }
             Err(error) => {
                 say(&format!("error: {error}"));
                 live.end(&format!("the host could not go on: {error}"));
             }
         }
+        if let Some(icon) = &mut icon {
+            icon.show(&Status::Waiting);
+        }
     }
     accepting.abort();
     host.close();
     Ok(())
+}
+
+/// The name that the user gave this client, or the start of its key.
+fn name_of(key: Fingerprint, list: &Keys) -> String {
+    let clients = list.clients().unwrap_or_default();
+    let name = clients.into_iter().find(|c| c.key == key).map(|c| c.name);
+    name.filter(|name| !name.is_empty())
+        .unwrap_or_else(|| key.to_string().chars().take(8).collect())
 }
 
 /// The client that has the screen, or is about to get it.

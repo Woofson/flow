@@ -18,6 +18,7 @@ const MAX_NAME: usize = 64;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+#[derive(Clone)]
 pub struct Keys {
     folder: PathBuf,
 }

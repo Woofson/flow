@@ -23,7 +23,7 @@ use flow_platform_linux::{
     sound::{HostSound, restore_leftovers},
     test_picture::TestPicture,
 };
-pub use flow_platform_linux::{host_name, private_files::*};
+pub use flow_platform_linux::{host_name, menu, private_files::*, tray};
 
 use flow_proto::control::Capability;
 

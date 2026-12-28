@@ -8,6 +8,7 @@ use flow_proto::control::Capability;
 use keys::Keys;
 
 mod display;
+mod icon;
 mod keys;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -40,9 +41,17 @@ enum Command {
     Display(DisplayArgs),
     /// Capture a new virtual display, and report the timing.
     Capture(CaptureArgs),
+    /// Add the host to the menu of programs, to start it without a terminal. Takes the same
+    /// options as `serve`, and starts the host with them.
+    AddToMenu(ServeArgs),
+    /// Remove the host from the menu of programs.
+    RemoveFromMenu,
     /// Started by the host itself: restores the screens if the host is killed.
     #[command(hide = true)]
     Guard,
+    /// Started by the host itself: shows its icon.
+    #[command(hide = true)]
+    Tray,
 }
 
 #[derive(Args)]
@@ -92,6 +101,12 @@ struct ServeArgs {
     /// The speakers of this computer play along. Normally, only the client plays the sound.
     #[arg(long)]
     speakers: bool,
+    /// Do not show the icon with the menu to disconnect a client and to stop the host.
+    #[arg(long)]
+    no_icon: bool,
+    /// Nobody sees a terminal, so tell the user on the desktop why the host cannot go on.
+    #[arg(long, hide = true)]
+    from_menu: bool,
     #[command(flatten)]
     keys: KeyArgs,
 }
@@ -109,6 +124,7 @@ impl ServeArgs {
             name: system::host_name(),
             test_picture: self.test_picture,
             key_test: self.key_test,
+            icon: !self.no_icon,
         }
     }
 }
@@ -157,6 +173,15 @@ fn main() -> ExitCode {
         Command::Approve(args) => approve(&args),
         Command::Forget(args) => forget(&args),
         Command::Clients(args) => list_clients(args),
+        Command::AddToMenu(args) => add_to_menu(&args),
+        Command::RemoveFromMenu => remove_from_menu(),
+        Command::Tray => icon::run(),
+        Command::Serve(args) if args.from_menu => run(Command::Serve(args)).inspect_err(|e| {
+            let text = format!("The host stopped: {e}");
+            if let Err(e) = system::tray::tell(&text) {
+                say(&format!("the desktop shows no messages: {e}"));
+            }
+        }),
         command => run(command),
     };
     match result {
@@ -191,6 +216,39 @@ fn list_clients(args: KeyArgs) -> Result<(), Box<dyn Error>> {
     for client in Keys::new(args.settings)?.clients()? {
         println!("{} {}", client.key, client.name);
     }
+    Ok(())
+}
+
+fn add_to_menu(args: &ServeArgs) -> Result<(), Box<dyn Error>> {
+    if args
+        .keys
+        .settings
+        .as_ref()
+        .is_some_and(|f| !f.is_absolute())
+    {
+        return Err("the folder with the settings has to be a full path here".into());
+    }
+    // Everything after the name of this command, which clap has checked.
+    let options = std::env::args().skip(2);
+    let options = ["serve".into(), "--from-menu".into()]
+        .into_iter()
+        .chain(options);
+    let place = system::menu::add(&std::env::current_exe()?, &options.collect::<Vec<_>>())?;
+    say(&format!(
+        "added to the menu of programs: {}",
+        place.display()
+    ));
+    if args.listen.ip().is_loopback() {
+        say("only this computer can connect; add --listen 0.0.0.0:47600 for others");
+    }
+    Ok(())
+}
+
+fn remove_from_menu() -> Result<(), Box<dyn Error>> {
+    if !system::menu::remove()? {
+        return Err("it was not in the menu of programs".into());
+    }
+    say("removed from the menu of programs");
     Ok(())
 }
 

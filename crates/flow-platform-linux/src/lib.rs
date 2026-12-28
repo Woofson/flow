@@ -9,6 +9,7 @@ pub mod guard;
 pub mod headless;
 pub mod hyprland;
 pub mod main_screen;
+pub mod menu;
 pub mod pointer;
 pub mod private_files;
 /// Only for programs with a window.
@@ -17,6 +18,7 @@ pub mod private_files;
 pub mod shortcuts;
 pub mod sound;
 pub mod test_picture;
+pub mod tray;
 mod wayland;
 
 /// The current time on the clock that all frame timestamps use.

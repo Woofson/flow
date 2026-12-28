@@ -7,7 +7,6 @@ use crate::{
     bar::{Bar, Face, Tip, draw_bar, draw_tip},
     canvas::{Area, Canvas, Colour, Fonts, Letters, Stroke},
     error::Error,
-    logo::draw_logo,
 };
 
 pub(crate) const fn hex(rgb: u32) -> Colour {
@@ -557,7 +556,7 @@ fn draw_start(words: bool, s: f32, fonts: &Fonts) -> Canvas {
     let height = LOGO + if words { TITLE + LINE } else { 0.0 };
     let (mut canvas, area) = start(s, WIDTH, height);
     let left = area.left + (WIDTH - LOGO) / 2.0 * s;
-    draw_logo(&mut canvas, Area::new(left, area.top, LOGO * s, LOGO * s));
+    canvas.logo(Area::new(left, area.top, LOGO * s, LOGO * s));
     if words {
         let mut middle = |letters: Letters<'_>, text: &str, y: f32, line: f32, colour| {
             let place = area.left + (WIDTH * s - letters.width(text)) / 2.0;
