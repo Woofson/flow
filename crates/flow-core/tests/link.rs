@@ -2,9 +2,9 @@
 
 use std::{
     convert::Infallible,
-    io::{self, Write},
+    io::{self, Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    sync::{Arc, Mutex, OnceLock, atomic::AtomicBool},
+    sync::{Arc, Mutex, OnceLock, atomic::AtomicBool, mpsc::TryRecvError},
     thread,
     time::{Duration, Instant},
 };
@@ -15,12 +15,12 @@ use flow_core::{
     input::{Controls, Hands, send},
     link::{NetworkEnd, ScreenEnd},
     live::{Ended, Live},
-    view::{Wishes, view},
+    view::{Event, Wishes, view},
 };
 use flow_proto::{
     control::{Capability, Mode},
     input::{Button, Input},
-    link::{Start, State, ToNetwork, ToScreen},
+    link::{Frame, HEADER_LEN, MAX_TO_SCREEN, Start, State, ToNetwork, ToScreen, header},
 };
 use tokio::{
     task::{self, JoinHandle},
@@ -173,6 +173,216 @@ async fn nothing_of_one_client_reaches_the_next() {
         assert!(seen.iter().all(|(code, _)| [key, 100].contains(code)));
         drop(desk);
     }
+}
+
+/// What a client gets to see.
+#[derive(Clone, Default)]
+struct Seen(Arc<Mutex<Vec<String>>>);
+
+impl Seen {
+    fn add(&self, event: &Event<'_>) {
+        let text = match event {
+            Event::Frame { frame, .. } => {
+                let key = if frame.info.keyframe { " key" } else { "" };
+                format!("{}{key}", String::from_utf8_lossy(&frame.data))
+            }
+            Event::Pointer(pointer) => format!("pointer {}", pointer.is_some()),
+            Event::Held(held) => format!("held {held}"),
+            _ => return,
+        };
+        self.0.lock().unwrap().push(text);
+    }
+
+    /// Waits for it, and forgets everything up to it.
+    fn wait_for(&self, wanted: &str) {
+        let start = Instant::now();
+        loop {
+            let mut seen = self.0.lock().unwrap();
+            if let Some(at) = seen.iter().position(|text| text == wanted) {
+                seen.drain(..=at);
+                return;
+            }
+            assert!(start.elapsed() < SOON, "no {wanted:?}, but {seen:?}");
+            drop(seen);
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// One of the parts that can have the screen, as two pipes.
+struct Part {
+    output: io::PipeWriter,
+    heard: std::sync::mpsc::Receiver<ToScreen>,
+}
+
+impl Part {
+    fn new(output: io::PipeWriter, mut input: io::PipeReader) -> Self {
+        let (send, heard) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let mut head = [0; HEADER_LEN];
+            while input.read_exact(&mut head).is_ok() {
+                let (kind, len) = header(head, MAX_TO_SCREEN).unwrap();
+                let mut body = vec![0; len];
+                input.read_exact(&mut body).unwrap();
+                if send.send(ToScreen::parse(kind, &body).unwrap()).is_err() {
+                    return;
+                }
+            }
+        });
+        Self { output, heard }
+    }
+
+    fn say(&mut self, message: &ToNetwork) {
+        self.output.write_all(&message.to_bytes().unwrap()).unwrap();
+    }
+
+    fn frame(&mut self, data: &str, key: bool) {
+        let frame = Frame {
+            key,
+            ..Default::default()
+        };
+        self.say(&ToNetwork::Frame(frame, data.into()));
+    }
+
+    fn wait_for(&self, what: impl Fn(&ToScreen) -> bool) -> ToScreen {
+        let start = Instant::now();
+        while let Some(left) = SOON.checked_sub(start.elapsed()) {
+            match self.heard.recv_timeout(left) {
+                Ok(message) if what(&message) => return message,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        panic!("it did not come");
+    }
+
+    /// Waits until its pipes are closed.
+    fn wait_for_end(&self) {
+        let start = Instant::now();
+        while !matches!(self.heard.try_recv(), Err(TryRecvError::Disconnected)) {
+            assert!(start.elapsed() < SOON);
+        }
+    }
+}
+
+/// The ends for the network part, and the part with the screen.
+fn part() -> (io::PipeReader, io::PipeWriter, Part) {
+    let (from_network, to_screen) = io::pipe().unwrap();
+    let (from_screen, to_network) = io::pipe().unwrap();
+    (from_screen, to_screen, Part::new(to_network, from_network))
+}
+
+fn is_key(message: &ToScreen, code: u16) -> bool {
+    matches!(message, ToScreen::Input(Input::Key { code: c, down: true }) if *c == code)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_part_can_have_the_screen_for_a_while() {
+    let (host, address) = host();
+    let id = Identity::generate().unwrap().0;
+    let host_id = host_key().fingerprint();
+    let offer = Offer::new(vec![Capability::HEVC, Capability::INPUT]);
+    let (at_host, at_client) = tokio::join!(
+        async { host.next().await.unwrap().finish().await },
+        connect(address, host_id, &id, &offer)
+    );
+    let (session, at_client) = (at_host.unwrap(), at_client.unwrap());
+    let (hands, outbox) = Hands::new();
+    tokio::spawn(send(at_client.datagrams.clone(), outbox));
+    let seen = Seen::default();
+    let viewing = tokio::spawn({
+        let seen = seen.clone();
+        async move { view(at_client, MODE, now, &Wishes::default(), |e| seen.add(&e)).await }
+    });
+
+    let (input, output, mut first) = part();
+    let end = NetworkEnd::new(input, output).unwrap();
+    let others = end.others();
+
+    // Nobody is connected, so there is nothing to have.
+    let (input, output, early) = part();
+    others.add(input, output).unwrap();
+    let start = Instant::now();
+    while !matches!(early.heard.try_recv(), Err(TryRecvError::Disconnected)) {
+        assert!(!end.is_closed() && start.elapsed() < SOON);
+    }
+    drop(early);
+
+    let live = Live::begin(session, 1_000_000, now, end.nudge());
+    let live = live.await.unwrap();
+    let relay = task::spawn_blocking(move || live.relay(&end, "me").unwrap().0);
+    let steps = task::spawn_blocking(move || {
+        let started = first.wait_for(|m| matches!(m, ToScreen::Start(_)));
+        first.frame("first", true);
+        first.say(&ToNetwork::Held(true));
+        first.say(&ToNetwork::Look(None));
+        seen.wait_for("first key");
+        seen.wait_for("held true");
+        hands.key(30, true);
+        first.wait_for(|m| is_key(m, 30));
+
+        // Once it leaves by itself, once it dies, and once in the middle of a message.
+        for round in 0..3 {
+            let (input, output, mut other) = part();
+            others.add(input, output).unwrap();
+            let start = other.wait_for(|m| matches!(m, ToScreen::Start(_)));
+            let (ToScreen::Start(start), ToScreen::Start(wanted)) = (start, &started) else {
+                unreachable!();
+            };
+            assert_eq!((start.mode, start.input), (wanted.mode, true));
+            seen.wait_for("held false");
+            // The first part holds nothing any more, and makes no pictures.
+            first.wait_for(|m| matches!(m, ToScreen::Input(Input::ReleaseAll)));
+            first.wait_for(|m| matches!(m, ToScreen::State(state) if state.busy));
+            first.frame("late", true);
+            first.say(&ToNetwork::Held(false));
+            first.say(&ToNetwork::Held(true));
+            other.frame("other", true);
+            seen.wait_for("other key");
+            // A password does not get to the first part.
+            hands.key(31, true);
+            hands.key(31, false);
+            other.wait_for(|m| is_key(m, 31));
+            other.frame("second", false);
+            seen.wait_for("second");
+            match round {
+                0 => other.say(&ToNetwork::End("done".into())),
+                1 => {}
+                _ => other.output.write_all(&[1, 0, 0]).unwrap(),
+            }
+            if round == 0 {
+                other.wait_for_end();
+            }
+            drop(other);
+
+            // The client can do nothing with this one.
+            first.frame("broken", false);
+            first.wait_for(|m| matches!(m, ToScreen::State(s) if !s.busy && s.key));
+            first.frame("back", true);
+            seen.wait_for("back key");
+            hands.key(32, true);
+            hands.key(32, false);
+            let next = first.wait_for(|m| matches!(m, ToScreen::Input(Input::Key { .. })));
+            assert!(is_key(&next, 32), "{next:?}");
+            assert!(!seen.0.lock().unwrap().iter().any(|t| t == "broken"));
+        }
+
+        // One takes the place of another, and the session ends while it is there.
+        let (input, output, old) = part();
+        others.add(input, output).unwrap();
+        old.wait_for(|m| matches!(m, ToScreen::Start(_)));
+        let (input, output, mut new) = part();
+        others.add(input, output).unwrap();
+        old.wait_for_end();
+        new.frame("new", true);
+        seen.wait_for("new key");
+        first.say(&ToNetwork::End("enough".into()));
+        new.wait_for_end();
+        first
+    });
+    let _first = steps.await.unwrap();
+    assert!(matches!(relay.await.unwrap(), Ended::Here(why) if why == "enough"));
+    assert!(matches!(viewing.await.unwrap(), Error::Refused(why) if why == "enough"));
 }
 
 /// The network part, as a pipe to write anything into.

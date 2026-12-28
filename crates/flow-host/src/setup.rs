@@ -9,6 +9,9 @@ use crate::{keys::Keys, say};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+/// The manager looks for it too.
+pub const NO_PROMPTS: &str = "--no-prompts";
+
 #[derive(Args)]
 pub struct InstallArgs {
     /// Address and port to listen on.
@@ -23,6 +26,9 @@ pub struct InstallArgs {
     /// The speakers of this computer play along. Normally, only the client plays the sound.
     #[arg(long)]
     speakers: bool,
+    /// Clients can neither answer prompts for permission nor unlock this computer.
+    #[arg(long)]
+    no_prompts: bool,
     /// Do not show the icon with the menu to disconnect a client and to stop the host.
     #[arg(long)]
     no_icon: bool,
@@ -83,6 +89,7 @@ impl InstallArgs {
         for (wanted, name) in [
             (self.view_only, "--view-only"),
             (self.speakers, "--speakers"),
+            (self.no_prompts, NO_PROMPTS),
             (self.no_icon, "--no-icon"),
         ] {
             if wanted {

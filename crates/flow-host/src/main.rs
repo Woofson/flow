@@ -85,7 +85,17 @@ enum Command {
     /// Started by the manager: the part with the screen, the sound and the input.
     #[cfg(windows)]
     #[command(hide = true)]
-    Desktop(DesktopArgs),
+    Desktop(LinkArgs),
+    /// Started by the manager for a while: the part for prompts and the lock screen.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    Protected(LinkArgs),
+    /// Started by the manager: makes the virtual display the only screen.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    OnlyVirtual {
+        mode: flow_core::display::DisplayMode,
+    },
 }
 
 #[derive(Args)]
@@ -93,13 +103,16 @@ struct NetworkArgs {
     /// There is no screen to show, because nobody is signed in.
     #[arg(long)]
     nobody: bool,
+    /// The number of a file from the manager, which tells about the protected part.
+    #[cfg(windows)]
+    others: Option<usize>,
     #[command(flatten)]
     serve: ServeArgs,
 }
 
 #[cfg(windows)]
 #[derive(Args)]
-struct DesktopArgs {
+struct LinkArgs {
     /// The name of the pipes to the other parts.
     #[arg(long)]
     link: String,
@@ -157,6 +170,10 @@ struct ServeArgs {
     /// Do not show the icon with the menu to disconnect a client and to stop the host.
     #[arg(long)]
     no_icon: bool,
+    /// For the installed host: clients cannot use prompts for permission and the lock screen.
+    #[cfg(windows)]
+    #[arg(long, hide = true)]
+    no_prompts: bool,
     /// Nobody sees a terminal, so tell the user on the desktop why the host cannot go on.
     #[arg(long, hide = true)]
     from_menu: bool,
@@ -263,7 +280,15 @@ fn main() -> ExitCode {
 
 fn run_network(args: NetworkArgs) -> Result<(), Box<dyn Error>> {
     let options = args.serve.network(args.nobody);
-    network::run(&options, &Keys::new(args.serve.keys.settings)?, system::now)
+    let keys = Keys::new(args.serve.keys.settings)?;
+    #[cfg(windows)]
+    let others = |others| {
+        args.others
+            .map_or(Ok(()), |n| system::hear_of_others(n, others))
+    };
+    #[cfg(not(windows))]
+    let others = |_| Ok(());
+    network::run(&options, &keys, system::now, others)
 }
 
 fn show_key(args: KeyArgs) -> Result<(), Box<dyn Error>> {

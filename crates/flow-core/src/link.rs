@@ -3,11 +3,15 @@
 //!
 //! Frames are never queued here. The part with the screen makes the next one only after
 //! the network part has said that it took the last one, and that there is room.
+//!
+//! On Windows, a second part with the screen can take over for a while, because an ordinary
+//! program cannot see prompts for permission and the lock screen.
 
 use std::{
     io::{self, Read, Write},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU32, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel},
     },
     thread,
@@ -57,7 +61,7 @@ impl Writer {
         result
     }
 
-    fn close(&self) {
+    pub fn close(&self) {
         *lock(&self.0) = None;
     }
 
@@ -95,6 +99,43 @@ pub(crate) enum Event {
     Nudge,
     /// The part with the screen is gone.
     Closed,
+    /// Another part has the screen until it leaves. The number tells it from others.
+    Other(u32, Writer),
+    FromOther(u32, ToNetwork),
+    OtherLeft(u32),
+}
+
+/// Brings another part that has the screen for a while.
+#[derive(Clone)]
+pub struct Others {
+    events: SyncSender<Event>,
+    count: Arc<AtomicU32>,
+}
+
+impl Others {
+    /// It gets the client that is there now, and the first part gets that back when this
+    /// one leaves. Without a client, it is turned away: its pipes are closed.
+    pub fn add(
+        &self,
+        mut input: impl Read + Send + 'static,
+        output: impl Write + Send + 'static,
+    ) -> io::Result<()> {
+        let id = self.count.fetch_add(1, Ordering::Relaxed);
+        let events = self.events.clone();
+        let writer = Writer::new(output);
+        thread::Builder::new().name("other".into()).spawn(move || {
+            if events.send(Event::Other(id, writer)).is_err() {
+                return;
+            }
+            while let Ok(message) = read(&mut input, MAX_TO_NETWORK, ToNetwork::parse) {
+                if events.send(Event::FromOther(id, message)).is_err() {
+                    return;
+                }
+            }
+            let _ = events.send(Event::OtherLeft(id));
+        })?;
+        Ok(())
+    }
 }
 
 /// Wakes up the network part.
@@ -139,6 +180,13 @@ impl NetworkEnd {
 
     pub fn nudge(&self) -> Nudge {
         self.nudge.clone()
+    }
+
+    pub fn others(&self) -> Others {
+        Others {
+            events: self.nudge.0.clone(),
+            count: Arc::default(),
+        }
     }
 
     /// Says that this part listens for clients.

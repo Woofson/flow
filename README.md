@@ -139,7 +139,7 @@ that should connect. `remote-host install --help` shows the options. To change t
 - Stopping the host from its icon lasts until Windows starts again, or until you start **Remote Host**
   in the Start menu.
 - Clients can use the mouse and keyboard in windows of administrators too.
-- Somebody has to be signed in. Clients hear that nobody is, if so.
+- Somebody has to be signed in. Clients hear that nobody is, if so. A locked computer is fine.
 - `C:\ProgramData\Remote Host\host.log` says what happened. Only administrators can read it.
 - Uninstalling, here or in the settings of Windows, keeps the key and the clients unless you want them
   deleted.
@@ -147,7 +147,8 @@ that should connect. `remote-host install --help` shows the options. To change t
 The host runs as separate parts. The one that talks to the network can read the key and the list of
 clients, but it can write no files and start no programs. The one with the picture, the sound and the
 input has only the rights of the user. A manager with all rights starts them and switches the virtual
-display on and off. It never talks to the network.
+display on and off. It never talks to the network. While Windows asks for permission or is locked,
+one more part with all rights shows that screen, and ends after it.
 
 ### Toolbar
 
@@ -188,7 +189,11 @@ While a client is connected, the host does not lock itself, sleep or switch its 
 because nobody touches it. Locking it by hand still works, and afterwards your own settings
 count again. On Linux, this works with programs that listen to Hyprland, such as hypridle.
 
-A Windows host cannot be controlled yet while it is locked or asks for permission.
+A Windows host that is installed also shows prompts for permission and the lock screen, and you
+can use them. If you unlock it that way, it locks itself again when the connection ends. This
+means that every client you have approved can answer such prompts. `remote-host install
+--no-prompts` switches that off. Clients can use neither then, and see a still picture at most.
+The same goes for a host that is not installed.
 
 ### Sound
 

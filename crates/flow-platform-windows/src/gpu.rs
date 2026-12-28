@@ -9,7 +9,9 @@ use windows::{
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
                 ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
             },
-            Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1},
+            Dxgi::{
+                CreateDXGIFactory1, DXGI_OUTPUT_DESC, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput,
+            },
             Gdi::HMONITOR,
         },
     },
@@ -24,6 +26,7 @@ pub struct Gpu {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     adapter: IDXGIAdapter1,
+    output: IDXGIOutput,
     monitor: HMONITOR,
     area: RECT,
 }
@@ -31,6 +34,20 @@ pub struct Gpu {
 impl Gpu {
     /// `screen` is a name such as `\\.\DISPLAY7`.
     pub fn of_screen(screen: &str) -> Result<Self, Error> {
+        Self::find(|about| {
+            let name = String::from_utf16_lossy(&about.DeviceName);
+            name.trim_end_matches('\0') == screen
+        })?
+        .ok_or_else(|| Error::NoScreen(screen.to_owned()))
+    }
+
+    /// The first screen that shows the desktop. During a session, there is only one.
+    pub fn of_desktop() -> Result<Self, Error> {
+        Self::find(|about| about.AttachedToDesktop.as_bool())?
+            .ok_or_else(|| Error::NoScreen("the desktop".into()))
+    }
+
+    fn find(is_it: impl Fn(&DXGI_OUTPUT_DESC) -> bool) -> Result<Option<Self>, Error> {
         let failed = |e| Error::Graphics("look for the screen", e);
         // SAFETY: takes no pointers.
         let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.map_err(failed)?;
@@ -39,17 +56,20 @@ impl Gpu {
             // SAFETY: as above.
             for output in (0..).map_while(|i| unsafe { adapter.EnumOutputs(i) }.ok()) {
                 // SAFETY: the output is valid.
-                let output = unsafe { output.GetDesc() }.map_err(failed)?;
-                let name = String::from_utf16_lossy(&output.DeviceName);
-                if name.trim_end_matches('\0') == screen {
-                    return Self::new(adapter, output.Monitor, output.DesktopCoordinates);
+                let about = unsafe { output.GetDesc() }.map_err(failed)?;
+                if is_it(&about) {
+                    return Self::new(adapter, output, &about).map(Some);
                 }
             }
         }
-        Err(Error::NoScreen(screen.to_owned()))
+        Ok(None)
     }
 
-    fn new(adapter: IDXGIAdapter1, monitor: HMONITOR, area: RECT) -> Result<Self, Error> {
+    fn new(
+        adapter: IDXGIAdapter1,
+        output: IDXGIOutput,
+        about: &DXGI_OUTPUT_DESC,
+    ) -> Result<Self, Error> {
         let failed = |e| Error::Graphics("use the graphics card", e);
         let (mut device, mut context) = (None, None);
         // SAFETY: the pointers are valid for writing. A given adapter requires the
@@ -79,8 +99,9 @@ impl Gpu {
             device,
             context,
             adapter,
-            monitor,
-            area,
+            output,
+            monitor: about.Monitor,
+            area: about.DesktopCoordinates,
         })
     }
 
@@ -94,6 +115,21 @@ impl Gpu {
 
     pub(crate) fn adapter(&self) -> &IDXGIAdapter1 {
         &self.adapter
+    }
+
+    pub(crate) fn output(&self) -> &IDXGIOutput {
+        &self.output
+    }
+
+    /// Width and height of the screen.
+    pub fn size(&self) -> (u32, u32) {
+        let RECT {
+            left,
+            top,
+            right,
+            bottom,
+        } = self.area;
+        ((right - left).max(1) as u32, (bottom - top).max(1) as u32)
     }
 
     pub(crate) fn monitor(&self) -> HMONITOR {

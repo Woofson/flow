@@ -3,11 +3,12 @@
 use std::{
     error::Error,
     fs::File,
-    io::{self, Read},
+    io::{self, BufRead, BufReader, Read},
     os::windows::io::AsHandle,
     process::Command,
-    sync::mpsc::{self, Receiver},
+    sync::mpsc::{self, Receiver, TryRecvError},
     thread,
+    time::Duration,
 };
 
 use flow_core::{
@@ -15,7 +16,7 @@ use flow_core::{
     display::{DisplayBackend, VirtualDisplay},
     encode::EncoderConfig,
     input::InputThread,
-    link::{ScreenEnd, Show},
+    link::{Others, ScreenEnd, Show},
     show::{End, stream},
 };
 use flow_encode::nvidia::{NvencEncoder, Wish, ask_driver};
@@ -23,9 +24,12 @@ use flow_platform_windows::{
     awake::Awake,
     capture::ScreenCapture,
     controls::DesktopControls,
+    desktop::{self, LockWatch, Watch},
+    duplicate::Duplicate,
     gpu::Gpu,
-    manager::{Manager, Question, beat},
-    parts::Lines,
+    layout::use_only_virtual,
+    manager::{Manager, Question, beat, end_if_it_hangs},
+    parts::{Lines, given},
     pointer::PointerWatch,
     service,
     sound::HostSound,
@@ -39,10 +43,10 @@ pub use flow_platform_windows::{
     system::{host_name, now},
     tray,
 };
-use flow_proto::control::Capability;
+use flow_proto::control::{Capability, Pointer};
 
 use crate::{
-    Command as HostCommand, DesktopArgs, ServeArgs, display, input_failed, manage, may_fall_asleep,
+    Command as HostCommand, LinkArgs, ServeArgs, display, input_failed, manage, may_fall_asleep,
     network::Network,
     no_sound,
     record::{Memory, Options, System, record},
@@ -59,6 +63,11 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
         HostCommand::Service(_) => return Ok(service::run(manage::run)?),
         HostCommand::Desktop(args) => return desktop(&args),
         HostCommand::Guard { managed: true } => return Ok(guard_managed()?),
+        HostCommand::Protected(args) => return protected(&args),
+        HostCommand::OnlyVirtual { mode } => {
+            desktop::enter()?;
+            return Ok(use_only_virtual(mode)?);
+        }
         command => command,
     };
     let backend = VirtualScreenBackend::new(|| guard_command(&[]))?;
@@ -83,7 +92,7 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
             avoid_power_saving(say);
             let stopped = display::stop_signal()?;
             let network = Network::start(now)?;
-            serve_with(&args, &backend, network.end(), &stopped).map(drop)
+            serve_with(&args, &backend, None, network.end(), &stopped).map(drop)
         }
         HostCommand::Guard { .. } => Ok(backend.guard()?),
         _ => unreachable!("main handles the other commands"),
@@ -92,7 +101,7 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
 
 /// The part of the installed host that runs on the desktop of the user, until the manager
 /// wants it to end.
-fn desktop(args: &DesktopArgs) -> Result<(), Box<dyn Error>> {
+fn desktop(args: &LinkArgs) -> Result<(), Box<dyn Error>> {
     let Lines {
         show,
         orders,
@@ -115,16 +124,96 @@ fn desktop(args: &DesktopArgs) -> Result<(), Box<dyn Error>> {
     backend.remove_leftovers()?;
     let network = ScreenEnd::new(orders, show, now)?;
     network.ready()?;
-    if serve_with(&args.serve, &backend, &network, &stopped)? {
+    if serve_with(&args.serve, &backend, Some(&manager), &network, &stopped)? {
         manager.ask(Question::Stop)?;
     }
     Ok(())
 }
 
-/// Returns whether the user has stopped the host with the icon.
+/// The part of the installed host that shows what only the system itself can see. It runs
+/// as long as Windows shows that, or until the client is gone.
+fn protected(args: &LinkArgs) -> Result<(), Box<dyn Error>> {
+    let Lines {
+        show,
+        orders,
+        // Not used, but the manager waits until all of them are open.
+        ask: _ask,
+        mut life,
+    } = Lines::open(&args.link)?;
+    wait_precisely();
+    end_if_it_hangs(PROTECTED_LOOKS)?;
+    let (stop, stopped) = mpsc::channel();
+    thread::Builder::new().name("life".into()).spawn(move || {
+        let _ = life.read(&mut [0]);
+        let _ = stop.send(());
+    })?;
+    // Everything below belongs to this desktop, and so does every thread that it starts.
+    let Some(place) = desktop::enter()? else {
+        return Ok(());
+    };
+    let network = ScreenEnd::new(orders, show, now)?;
+    // It comes at once, or there is no client any more.
+    let Some(mut client) = network.next(Duration::from_secs(1))? else {
+        return Ok(());
+    };
+    let gpu = Gpu::of_desktop()?;
+    if gpu.size() != (client.mode.width(), client.mode.height()) {
+        return Err("the screen has another size than the client".into());
+    }
+    let config = EncoderConfig {
+        mode: client.mode,
+        bits_per_second: client.bits_per_second(),
+    };
+    let mut encoder = NvencEncoder::new(&gpu, config)?;
+    let mut capture = Duplicate::start(&gpu)?;
+    let drawn = capture.drawn();
+    let look = move |look| drawn.look(look);
+    let control = control(&gpu, args.serve.view_only, &mut client, look)?;
+    let mut stop = || {
+        beat();
+        !matches!(stopped.try_recv(), Err(TryRecvError::Empty)) || !place.has_screen()
+    };
+    let result = stream(&client, &mut capture, &mut encoder, &mut stop);
+    // Nothing stays held, here or on the next desktop.
+    drop(control);
+    client.end("");
+    match result {
+        // It takes a moment until Windows says why.
+        Err(_) if !place.has_screen() => Ok(()),
+        result => result.map(drop),
+    }
+}
+
+/// The protected part ends itself if it hangs for this many seconds.
+const PROTECTED_LOOKS: u32 = 4;
+
+/// In the network part: hears from the manager about each protected part, and about the
+/// two pipes that lead to it.
+pub fn hear_of_others(number: usize, others: Others) -> io::Result<()> {
+    let lines = BufReader::new(given(number));
+    thread::Builder::new()
+        .name("others".into())
+        .spawn(move || {
+            for line in lines.lines().map_while(Result::ok) {
+                let numbers = line.split_once(' ');
+                let numbers = numbers.and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
+                let Some((input, output)) = numbers else {
+                    return;
+                };
+                if others.add(given(input), given(output)).is_err() {
+                    return;
+                }
+            }
+        })?;
+    Ok(())
+}
+
+/// Returns whether the user has stopped the host with the icon. `manager` is the one of the
+/// installed host.
 fn serve_with(
     args: &ServeArgs,
     backend: &VirtualScreenBackend,
+    manager: Option<&Manager>,
     network: &ScreenEnd,
     stopped: &Receiver<()>,
 ) -> Result<bool, Box<dyn Error>> {
@@ -132,13 +221,28 @@ fn serve_with(
     options.beat = beat;
     serve(&options, network, stopped, |client, stop| {
         let _awake = Awake::start().inspect_err(may_fall_asleep);
+        // Without the installed host, nobody can unlock it from far away.
+        let lock = manager.map(|_| LockWatch::start()).transpose()?;
         let mut display = display::create(backend, client.mode)?;
         let sound = sound(args.speakers, client);
+        let watch = manager.filter(|_| !args.no_prompts).map(|manager| {
+            Watch::start(manager.clone(), |e| {
+                say(&format!("the client cannot see what Windows asks: {e}"));
+            })
+        });
         let result = show(display.name(), &options, client, stop);
+        drop(watch);
         if let Some(sound) = sound {
             say(&format!("sound: {} samples missed", sound.missed()));
         }
-        display::remove(&mut display)?;
+        let removed = display::remove(&mut display);
+        // Not earlier: the old screens cannot be put back while it is locked.
+        match lock.map(|lock| lock.lock_again()) {
+            Some(Ok(true)) => say("locked this computer again"),
+            Some(Err(e)) => say(&format!("this computer may not be locked: {e}")),
+            _ => {}
+        }
+        removed?;
         result
     })
 }
@@ -170,7 +274,7 @@ fn show(
         None
     };
     let mut capture = ScreenCapture::start(&gpu)?;
-    let _control = control(&gpu, options, client)?;
+    let _control = control(&gpu, options.view_only, client, |look| look)?;
     let end = stream(client, &mut capture, &mut encoder, stop)?;
     say(&format!("captured too late: {}", capture.dropped()));
     if let Some(picture) = picture {
@@ -191,10 +295,11 @@ fn sound(speakers: bool, client: &Show) -> Option<HostSound> {
 /// dropped.
 fn control(
     gpu: &Gpu,
-    options: &serve::Options,
+    view_only: bool,
     client: &mut Show,
+    change: impl Fn(Option<Pointer>) -> Option<Pointer> + Send + 'static,
 ) -> Result<Option<(InputThread, PointerWatch)>, Box<dyn Error>> {
-    if options.view_only {
+    if view_only {
         return Ok(None);
     }
     let Some(inputs) = client.take_inputs() else {
@@ -206,7 +311,7 @@ fn control(
     let watch = PointerWatch::start(
         gpu,
         controls.last_move(),
-        move |look| mouse.look(look),
+        move |look| mouse.look(change(look)),
         move |held| news.held(held),
     )?;
     let input = InputThread::start(inputs, controls, input_failed)?;

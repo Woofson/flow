@@ -4,7 +4,7 @@
 
 use std::{
     ffi::OsString,
-    io::{self, BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, PipeWriter, Read, Write},
     os::windows::io::OwnedHandle,
     sync::{
         Arc,
@@ -15,15 +15,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+use flow_core::display::DisplayMode;
 use flow_platform_windows::{
     Error,
     installed::{self, Log},
     manager::{Question, answer},
     parts::{Doors, Ends, Part},
     power::{self, Place, Powered},
-    rights::{User, during},
+    rights::{SYSTEM, User, during},
     service::Event,
 };
+
+use crate::setup::NO_PROMPTS;
 
 /// How often to look whether everything is as it should be.
 const LOOK: Duration = Duration::from_millis(250);
@@ -32,6 +35,9 @@ const PATIENCE: Duration = Duration::from_secs(15);
 /// The network part says goodbye in this time, or is ended.
 const GOODBYE: Duration = Duration::from_secs(5);
 const START: Duration = Duration::from_secs(20);
+/// The same for a part that is only there for a while. Nobody can ask for anything else
+/// meanwhile.
+const SHORT: Duration = Duration::from_secs(5);
 /// Parts that lived this long did not fail at the start.
 const HEALTHY: Duration = Duration::from_secs(60);
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
@@ -157,7 +163,7 @@ fn without_user(options: &[OsString], events: &Receiver<Event>, log: &Arc<Log>) 
     let (input, life) = io::pipe()?;
     // It says nothing there that matters.
     let (_silent, output) = io::pipe()?;
-    let network = network(
+    let network = Network::start(
         &words(["network", "--nobody"], options),
         input.into(),
         output.into(),
@@ -168,7 +174,7 @@ fn without_user(options: &[OsString], events: &Receiver<Event>, log: &Arc<Log>) 
             Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected) => break End::Stop,
             _ => {}
         }
-        if let Some(code) = network.ended() {
+        if let Some(code) = network.part.ended() {
             break End::Failed(ended("network", code));
         }
         if User::at_the_screen().is_some() {
@@ -176,8 +182,8 @@ fn without_user(options: &[OsString], events: &Receiver<Event>, log: &Arc<Log>) 
         }
     };
     drop(life);
-    if network.wait(GOODBYE).is_none() {
-        network.kill();
+    if network.part.wait(GOODBYE).is_none() {
+        network.part.kill();
     }
     Ok(end)
 }
@@ -190,7 +196,7 @@ fn with_user(
     log: &Arc<Log>,
 ) -> io::Result<End> {
     log.say("somebody is signed in at the screen");
-    let doors = Doors::new(user).map_err(during("make the pipes"))?;
+    let doors = Doors::new(&user.sid).map_err(during("make the pipes"))?;
     let desktop = Part::desktop(user, &words(["desktop", "--link", &doors.name], options))
         .map_err(during("start the desktop part"))?;
     let ends = doors.open(&desktop, START).inspect_err(|_| desktop.kill());
@@ -203,10 +209,17 @@ fn with_user(
         life,
     } = ends;
     let _ = copy_lines(lines, log);
+    let network = Network::start(&words(["network"], options), show, orders, log);
+    let network = Arc::new(network.inspect_err(|_| desktop.kill())?);
     let heard = Arc::new(Heard::default());
-    let screen = answers(ask, place, log, &heard)?;
-    let network = network(&words(["network"], options), show, orders, log);
-    let network = network.inspect_err(|_| desktop.kill())?;
+    let helper = Helper {
+        session: user.session,
+        options: options.to_vec(),
+        network: network.clone(),
+        log: log.clone(),
+        protected: None,
+    };
+    let screen = answers(ask, place, helper, &heard).inspect_err(|_| desktop.kill())?;
 
     let mut look = Instant::now();
     let end = loop {
@@ -218,6 +231,7 @@ fn with_user(
         }
         // If one ends, so does the other. The first one says why.
         let ended = network
+            .part
             .ended()
             .map(|code| ended("network", code))
             .or_else(|| desktop.ended().map(|code| ended("desktop", code)));
@@ -242,8 +256,8 @@ fn with_user(
         log.say("the desktop part does not end by itself");
         desktop.kill();
     }
-    if network.wait(GOODBYE).is_none() {
-        network.kill();
+    if network.part.wait(GOODBYE).is_none() {
+        network.part.kill();
     }
     // The display is off after this, whatever happened.
     let _ = screen.join();
@@ -254,18 +268,96 @@ fn ended(part: &str, code: u32) -> String {
     format!("the {part} part ended with code {code:#x}")
 }
 
-fn network(
-    options: &[OsString],
-    input: OwnedHandle,
-    output: OwnedHandle,
-    log: &Arc<Log>,
-) -> io::Result<Part> {
-    let (lines, errors) = io::pipe()?;
-    copy_lines(lines, log)?;
-    // Our copies of what it uses are gone after this, so that the end of one part is seen
-    // by the other.
-    Part::network(options, [&input, &output, &errors.into()])
-        .map_err(during("start the network part"))
+struct Network {
+    part: Part,
+    /// Tells it about the protected part.
+    others: PipeWriter,
+}
+
+impl Network {
+    fn start(
+        options: &[OsString],
+        input: OwnedHandle,
+        output: OwnedHandle,
+        log: &Arc<Log>,
+    ) -> io::Result<Self> {
+        let (lines, errors) = io::pipe()?;
+        copy_lines(lines, log)?;
+        let (theirs, others) = io::pipe()?;
+        // Our copies of what it uses are gone after this, so that the end of one part is
+        // seen by the other.
+        let part = Part::network(options, [&input, &output, &errors.into(), &theirs.into()])
+            .map_err(during("start the network part"))?;
+        Ok(Self { part, others })
+    }
+}
+
+/// Starts parts with all rights, when Windows shows something that only the system itself
+/// can see.
+struct Helper {
+    session: u32,
+    options: Vec<OsString>,
+    network: Arc<Network>,
+    log: Arc<Log>,
+    protected: Option<Protected>,
+}
+
+struct Protected {
+    part: Part,
+    /// It ends when this is gone.
+    life: OwnedHandle,
+}
+
+impl Helper {
+    /// Does nothing if the protected part is there already.
+    fn protected(&mut self) -> io::Result<()> {
+        if let Some(old) = &self.protected {
+            match old.part.ended() {
+                None => return Ok(()),
+                Some(0) => {}
+                Some(code) => self.log.say(&ended("protected", code)),
+            }
+            self.protected = None;
+        }
+        let doors = Doors::new(SYSTEM)?;
+        let options = words(["protected", "--link", &doors.name], &self.options);
+        let part =
+            Part::protected(self.session, &options).map_err(during("start the protected part"))?;
+        let ends = doors.open(&part, SHORT).inspect_err(|_| part.kill())?;
+        copy_lines(ends.log, &self.log)?;
+        let network = &self.network;
+        let input = network.part.give(&ends.show)?;
+        let output = network.part.give(&ends.orders)?;
+        writeln!(&network.others, "{input} {output}")?;
+        self.log.say("the protected part has the screen");
+        let life = ends.life;
+        self.protected = Some(Protected { part, life });
+        Ok(())
+    }
+
+    fn only_virtual(&self, mode: DisplayMode) -> io::Result<()> {
+        let options = ["only-virtual".into(), mode.to_string().into()];
+        let part = Part::protected(self.session, &options)?;
+        match part.wait(SHORT) {
+            Some(0) => Ok(()),
+            Some(code) => Err(io::Error::other(ended("protected", code))),
+            None => {
+                part.kill();
+                Err(io::Error::other("the screens could not be changed in time"))
+            }
+        }
+    }
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        if let Some(Protected { part, life }) = self.protected.take() {
+            drop(life);
+            if part.wait(SHORT).is_none() {
+                part.kill();
+            }
+        }
+    }
 }
 
 /// Writes down what a part says, until it ends.
@@ -296,10 +388,12 @@ fn copy_lines(from: impl Read + Send + 'static, log: &Arc<Log>) -> io::Result<()
 fn answers(
     mut ask: std::fs::File,
     place: &Place,
-    log: &Arc<Log>,
+    mut helper: Helper,
     heard: &Arc<Heard>,
 ) -> io::Result<JoinHandle<()>> {
-    let (place, log, heard) = (place.clone(), log.clone(), heard.clone());
+    let (place, log, heard) = (place.clone(), helper.log.clone(), heard.clone());
+    // Whatever the desktop part says.
+    let prompts = !helper.options.iter().any(|o| o == NO_PROMPTS);
     thread::Builder::new().name("screen".into()).spawn(move || {
         let mut screen: Option<Powered> = None;
         let mut work = |question| {
@@ -321,6 +415,11 @@ fn answers(
                         }
                     }
                 },
+                Question::Only(mode) => helper.only_virtual(mode)?,
+                Question::Protected if prompts => helper.protected()?,
+                Question::Protected => {
+                    return Err(Error::Manager("that was switched off".into()));
+                }
                 Question::Alive => {}
                 Question::Stop => {
                     log.say("the user stops the host");
@@ -333,6 +432,7 @@ fn answers(
         if let Err(e) = result {
             log.say(&format!("the desktop part asks for nothing more: {e}"));
         }
+        drop(helper);
         if let Some(mut screen) = screen {
             log.say("the desktop part left the virtual display on");
             if let Err(e) = screen.off() {

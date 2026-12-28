@@ -18,7 +18,8 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{
-            ERROR_PIPE_CONNECTED, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_TIMEOUT,
+            DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_PIPE_CONNECTED, HANDLE,
+            HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_TIMEOUT,
         },
         Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX},
         System::{
@@ -40,7 +41,7 @@ use windows::{
             Threading::{
                 CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
                 CreateProcessAsUserW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
-                EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
+                EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
                 InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
                 PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResumeThread,
                 STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
@@ -69,6 +70,11 @@ pub struct Part {
     _job: Option<Owned<HANDLE>>,
 }
 
+// SAFETY: Windows lets every thread use the handles of a program.
+unsafe impl Send for Part {}
+// SAFETY: as above, also at the same time.
+unsafe impl Sync for Part {}
+
 impl Part {
     /// The part with the rights of the user, on their desktop. It finds its pipes itself.
     pub fn desktop(user: &User, options: &[OsString]) -> io::Result<Self> {
@@ -76,17 +82,47 @@ impl Part {
         let mut block = std::ptr::null_mut();
         // SAFETY: `block` is valid for writing. It is freed after the program has a copy.
         unsafe { CreateEnvironmentBlock(&mut block, Some(*token.0), false) }?;
-        let started = start(&token, options, Some(block), None);
+        let started = start(&token, options, Some(block), &[], None);
         // SAFETY: as above.
         let _ = unsafe { DestroyEnvironmentBlock(block) };
         started
     }
 
     /// The part with very few rights. It cannot start programs, and has these files as its
-    /// input, its output and its messages for people.
-    pub fn network(options: &[OsString], files: [&OwnedHandle; 3]) -> io::Result<Self> {
+    /// input, its output and its messages for people. The last one is for [`Self::give`],
+    /// and its number follows the options.
+    pub fn network(options: &[OsString], files: [&OwnedHandle; 4]) -> io::Result<Self> {
         let token = Token::network().map_err(during("limit its rights"))?;
-        start(&token, options, None, Some(files))
+        let files = files.map(|file| HANDLE(file.as_raw_handle()));
+        let mut options = options.to_vec();
+        options.push((files[3].0 as usize).to_string().into());
+        start(&token, &options, None, &files, Some(true))
+    }
+
+    /// The part with all rights, for what Windows shows only to the system itself. It
+    /// cannot start programs, and finds its pipes itself.
+    pub fn protected(session: u32, options: &[OsString]) -> io::Result<Self> {
+        let token = Token::system_in(session).map_err(during("take its privileges away"))?;
+        start(&token, options, None, &[], Some(false))
+    }
+
+    /// Hands a file over to it. Returns the number for [`given`].
+    pub fn give(&self, file: &OwnedHandle) -> io::Result<usize> {
+        let mut theirs = HANDLE::default();
+        // SAFETY: both programs and the file are valid, and `theirs` is valid for writing.
+        // It is of no use here.
+        unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                HANDLE(file.as_raw_handle()),
+                *self.process,
+                &mut theirs,
+                0,
+                false,
+                DUPLICATE_SAME_ACCESS,
+            )
+        }?;
+        Ok(theirs.0 as usize)
     }
 
     /// Whether it has ended by itself, and how.
@@ -113,12 +149,22 @@ impl Part {
     }
 }
 
-/// Starts this same program with other rights.
+/// A file that the manager has given to this program. Every number only once.
+pub fn given(number: usize) -> File {
+    // SAFETY: the manager opened it for this program and nobody else has it. A number that
+    // is not from there makes everything that is done with the file fail.
+    unsafe { File::from_raw_handle(number as *mut c_void) }
+}
+
+/// Starts this same program with other rights. The first three files are its input, its
+/// output and its messages, if there are any. `confined` says that it can start no
+/// programs, and whether it can also use no windows.
 fn start(
     token: &Token,
     options: &[OsString],
     environment: Option<*mut c_void>,
-    files: Option<[&OwnedHandle; 3]>,
+    files: &[HANDLE],
+    confined: Option<bool>,
 ) -> io::Result<Part> {
     let program = std::env::current_exe()?;
     let mut line = quoted(&program.to_string_lossy());
@@ -138,23 +184,24 @@ fn start(
     };
     let mut flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT;
     // Only these are handed over, whatever else could be.
-    let handles = files.map(|files| files.map(|file| HANDLE(file.as_raw_handle())));
     let mut list = Handles::default();
-    if let Some(handles) = &handles {
+    if let [input, output, errors, ..] = files {
         startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        [
-            startup.StartupInfo.hStdInput,
-            startup.StartupInfo.hStdOutput,
-            startup.StartupInfo.hStdError,
-        ] = *handles;
-        startup.lpAttributeList = list.fill(handles)?;
-        // A terminal, even one that nobody sees, is a program that it may not start.
-        flags |= EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS;
+        startup.StartupInfo.hStdInput = *input;
+        startup.StartupInfo.hStdOutput = *output;
+        startup.StartupInfo.hStdError = *errors;
+        startup.lpAttributeList = list.fill(files)?;
+        flags |= EXTENDED_STARTUPINFO_PRESENT;
     } else {
         startup.StartupInfo.lpDesktop = PWSTR(desktop.as_mut_ptr());
-        flags |= CREATE_NO_WINDOW;
     }
+    // A terminal, even one that nobody sees, is a program that it may not start.
+    flags |= if confined.is_some() {
+        DETACHED_PROCESS
+    } else {
+        CREATE_NO_WINDOW
+    };
 
     let folder = program.parent().unwrap_or(Path::new("\\"));
     let mut made = PROCESS_INFORMATION::default();
@@ -167,7 +214,7 @@ fn start(
             Some(PWSTR(line.as_mut_ptr())),
             None,
             None,
-            handles.is_some(),
+            !files.is_empty(),
             flags,
             environment.map(|block| block.cast_const()),
             &HSTRING::from(folder),
@@ -178,8 +225,8 @@ fn start(
         let process = Owned::new(made.hProcess);
         let thread = Owned::new(made.hThread);
         // Before it does anything.
-        let job = files
-            .map(|_| confine(*process).map_err(during("confine it")))
+        let job = confined
+            .map(|windows| confine(*process, windows).map_err(during("confine it")))
             .transpose();
         if job.is_err() {
             let _ = TerminateProcess(*process, 1);
@@ -194,8 +241,9 @@ fn start(
     }
 }
 
-/// It can start no programs and use no windows, and it ends when we do.
-fn confine(process: HANDLE) -> io::Result<Owned<HANDLE>> {
+/// It can start no programs, and it ends when we do. It can also use no windows if
+/// `no_windows` says so.
+fn confine(process: HANDLE, no_windows: bool) -> io::Result<Owned<HANDLE>> {
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     limits.BasicLimitInformation.LimitFlags =
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
@@ -212,12 +260,14 @@ fn confine(process: HANDLE) -> io::Result<Owned<HANDLE>> {
             (&raw const limits).cast(),
             size_of_val(&limits) as u32,
         )?;
-        SetInformationJobObject(
-            *job,
-            JobObjectBasicUIRestrictions,
-            (&raw const windows).cast(),
-            size_of_val(&windows) as u32,
-        )?;
+        if no_windows {
+            SetInformationJobObject(
+                *job,
+                JobObjectBasicUIRestrictions,
+                (&raw const windows).cast(),
+                size_of_val(&windows) as u32,
+            )?;
+        }
         AssignProcessToJobObject(*job, process)?;
         Ok(job)
     }
@@ -228,7 +278,7 @@ fn confine(process: HANDLE) -> io::Result<Owned<HANDLE>> {
 struct Handles(Vec<u64>);
 
 impl Handles {
-    fn fill(&mut self, handles: &[HANDLE; 3]) -> io::Result<LPPROC_THREAD_ATTRIBUTE_LIST> {
+    fn fill(&mut self, handles: &[HANDLE]) -> io::Result<LPPROC_THREAD_ATTRIBUTE_LIST> {
         let mut size = 0;
         // SAFETY: the first call only tells the size, which is an error. The list then has
         // that size, and `handles` outlives its use, because the caller keeps both.
@@ -269,7 +319,8 @@ impl Drop for Handles {
     }
 }
 
-/// What the pipes of the desktop part are for.
+/// What the pipes of the desktop part are for. The protected part has the same ones, and
+/// asks nothing.
 #[derive(Clone, Copy)]
 enum Line {
     /// Pictures and sound, to the network part.
@@ -306,10 +357,11 @@ pub struct Ends {
 }
 
 impl Doors {
-    pub fn new(user: &User) -> io::Result<Self> {
+    /// Only programs of this user, or of the system, can open them.
+    pub fn new(user: &str) -> io::Result<Self> {
         // Nobody can guess it, and if somebody could, making the pipe would fail.
         let name = format!("{:032x}", GUID::new()?.to_u128());
-        let access = Access::new(&format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{})", user.sid))?;
+        let access = Access::new(&format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{user})"))?;
         let end = |line| end(&path(&name, line), &access);
         let ends = [
             end(LINES[0])?,
@@ -327,8 +379,12 @@ impl Doors {
         for end in &self.ends {
             let end = HANDLE(end.as_raw_handle());
             while !is_open(end, part)? {
-                if part.ended().is_some() || start.elapsed() > limit {
-                    return Err(io::Error::other("the desktop part did not start"));
+                if let Some(code) = part.ended() {
+                    let why = format!("it ended with code {code:#x} at its start");
+                    return Err(io::Error::other(why));
+                }
+                if start.elapsed() > limit {
+                    return Err(io::Error::other("it did not start in time"));
                 }
                 thread::sleep(Duration::from_millis(5));
             }

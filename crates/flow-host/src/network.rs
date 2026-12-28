@@ -4,7 +4,7 @@
 
 use std::{
     error::Error,
-    io::{Read, Write},
+    io::{self, Read, Write},
     net::SocketAddr,
     process::{Child, Command, Stdio},
     sync::{
@@ -18,7 +18,7 @@ use std::{
 use flow_core::{
     connection::{Datagrams, Host, Offer, Session},
     identity::Fingerprint,
-    link::{NetworkEnd, Nudge, ScreenEnd},
+    link::{NetworkEnd, Nudge, Others, ScreenEnd},
     live::{Ended, Live, Now, Report},
 };
 use flow_proto::control::Capability;
@@ -94,10 +94,16 @@ impl Drop for Network {
     }
 }
 
-/// Runs in the program of the network part. Returns when the other part is gone.
-pub fn run(options: &Options, keys: &Keys, now: Now) -> Result<(), Box<dyn Error>> {
+/// Runs in the program of the network part. Returns when the other part is gone. `others`
+/// can bring more parts, which have the screen for a while.
+pub fn run(
+    options: &Options,
+    keys: &Keys,
+    now: Now,
+    others: impl FnOnce(Others) -> io::Result<()>,
+) -> Result<(), Box<dyn Error>> {
     let (input, output) = system::pipes()?;
-    connect(input, output, options, keys, now)
+    connect(input, output, options, keys, now, others)
 }
 
 fn connect(
@@ -106,8 +112,10 @@ fn connect(
     options: &Options,
     keys: &Keys,
     now: Now,
+    others: impl FnOnce(Others) -> io::Result<()>,
 ) -> Result<(), Box<dyn Error>> {
     let end = NetworkEnd::new(input, output)?;
+    others(end.others())?;
     let result = listen(&end, options, keys, now);
     if let Err(error) = &result {
         // The other part tells the user, if there is one.

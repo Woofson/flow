@@ -29,6 +29,7 @@ use windows::Win32::{
 use crate::{
     Error,
     controls::LastMove,
+    desktop,
     gpu::Gpu,
     hold::{Hold, Seen},
     icon::blend,
@@ -87,6 +88,7 @@ fn watch(
     look: &dyn Fn(Option<Pointer>),
     hold: &dyn Fn(bool),
 ) {
+    desktop::follow();
     // SAFETY: changes only this thread. Places are then in real pixels.
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     // SAFETY: takes no pointers. Without a mouse, Windows can hide the pointer all the time.

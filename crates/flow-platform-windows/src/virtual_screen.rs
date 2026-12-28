@@ -16,9 +16,11 @@ use std::{
 };
 
 use flow_core::display::{DisplayBackend, DisplayMode, VirtualDisplay};
+use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
 
 use crate::{
     Error, controls,
+    desktop::LockWatch,
     guard::{self, Guard},
     layout::{self, Layout, Screen},
     manager::{self, Manager, Question},
@@ -143,8 +145,11 @@ impl VirtualScreenBackend {
 /// Runs in the helper process of the desktop part. Waits until that ends, and puts back
 /// what it did not. The manager switches the display off.
 pub fn guard_managed() -> Result<(), Error> {
+    let lock = LockWatch::start()?;
     if guard::host_was_lost()? {
         controls::release_everything();
+        // It may be out of reach already, and the screens matter more.
+        let _ = lock.lock_again();
         screens_are_back()?;
     }
     Ok(())
@@ -198,7 +203,15 @@ impl DisplayBackend for VirtualScreenBackend {
         })?;
         let (only, name) = Layout::current()?.only_virtual(mode)?;
         display.name = name;
-        only.apply()?;
+        match (only.apply(), &self.power) {
+            // A prompt or the lock screen has the screen.
+            (Err(Error::Screens(_, code)), Power::Manager(manager))
+                if code == ERROR_ACCESS_DENIED.0 =>
+            {
+                manager.ask(Question::Only(mode))?;
+            }
+            (result, _) => result?,
+        }
         wait_for("the only screen", || {
             let screens = Layout::current()?.screens()?;
             Ok(matches!(&screens[..], [s] if s.is_virtual() && s.has_mode(mode)))

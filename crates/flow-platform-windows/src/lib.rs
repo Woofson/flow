@@ -10,7 +10,11 @@ mod codes;
 #[cfg(windows)]
 pub mod controls;
 #[cfg(windows)]
+pub mod desktop;
+#[cfg(windows)]
 mod device;
+#[cfg(windows)]
+pub mod duplicate;
 #[cfg(windows)]
 mod error;
 #[cfg(windows)]
@@ -24,7 +28,7 @@ mod icon;
 #[cfg(windows)]
 pub mod installed;
 #[cfg(windows)]
-mod layout;
+pub mod layout;
 #[cfg(windows)]
 pub mod manager;
 #[cfg(windows)]

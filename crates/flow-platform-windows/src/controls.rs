@@ -14,28 +14,25 @@ use std::{
 
 use flow_core::input::Controls;
 use flow_proto::input::Button;
-use windows::Win32::{
-    Foundation::RECT,
-    UI::{
-        Input::KeyboardAndMouse::{
-            GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
-            KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
-            MAPVK_VK_TO_VSC_EX, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
-            MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
-            MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL,
-            MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY,
-            VK_CONTROL, VK_LBUTTON, VK_MBUTTON, VK_MENU, VK_PAUSE, VK_RBUTTON, VK_SHIFT,
-            VK_XBUTTON1, VK_XBUTTON2,
-        },
-        WindowsAndMessaging::{
-            SPI_GETKEYBOARDDELAY, SPI_GETKEYBOARDSPEED, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-            SystemParametersInfoW, XBUTTON1, XBUTTON2,
-        },
+use windows::Win32::UI::{
+    Input::KeyboardAndMouse::{
+        GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
+        KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC_EX,
+        MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
+        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+        MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
+        MOUSEEVENTF_XUP, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_CONTROL,
+        VK_LBUTTON, VK_MBUTTON, VK_MENU, VK_PAUSE, VK_RBUTTON, VK_SHIFT, VK_XBUTTON1, VK_XBUTTON2,
+    },
+    WindowsAndMessaging::{
+        SPI_GETKEYBOARDDELAY, SPI_GETKEYBOARDSPEED, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        SystemParametersInfoW, XBUTTON1, XBUTTON2,
     },
 };
 
 use crate::{
     codes::{EXTENDED, scan_code},
+    desktop,
     gpu::Gpu,
     system::now,
     typematic::Typematic,
@@ -67,6 +64,8 @@ enum Held {
 
 /// The mouse on one screen, and the keyboard.
 pub struct DesktopControls {
+    /// The thread that uses this belongs to the right desktop.
+    entered: bool,
     width: u32,
     height: u32,
     /// Parts of a pixel that the mouse did not move yet.
@@ -80,15 +79,11 @@ pub struct DesktopControls {
 impl DesktopControls {
     /// The screen has to be the main one, which it is if it is the only one.
     pub fn new(gpu: &Gpu) -> Self {
-        let RECT {
-            left,
-            top,
-            right,
-            bottom,
-        } = gpu.area();
+        let (width, height) = gpu.size();
         Self {
-            width: (right - left).max(1) as u32,
-            height: (bottom - top).max(1) as u32,
+            entered: false,
+            width,
+            height,
             rest: (0.0, 0.0),
             owed: Vec::new(),
             last_move: LastMove::default(),
@@ -169,6 +164,11 @@ impl Controls for DesktopControls {
     }
 
     fn repeat(&mut self) -> Result<Option<Duration>, Infallible> {
+        // This is the first call on the thread that does all the others.
+        if !self.entered {
+            self.entered = true;
+            desktop::follow();
+        }
         self.pay();
         let now = now();
         if let Some(code) = self.typematic.due(now) {

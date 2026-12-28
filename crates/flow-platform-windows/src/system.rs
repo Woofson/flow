@@ -23,17 +23,22 @@ pub fn wait_precisely() {
 /// The current time on the clock that all frame timestamps use. Windows Graphics
 /// Capture uses the same one.
 pub fn now() -> Duration {
+    let mut ticks = 0;
+    // It cannot fail on any Windows we support, says its documentation.
+    // SAFETY: `ticks` is valid for writing.
+    let _ = unsafe { QueryPerformanceCounter(&mut ticks) };
+    at(ticks)
+}
+
+/// The time on that clock when Windows had counted this many ticks.
+pub(crate) fn at(ticks: i64) -> Duration {
     static FREQUENCY: OnceLock<u128> = OnceLock::new();
     let frequency = *FREQUENCY.get_or_init(|| {
         let mut ticks = 0;
-        // SAFETY: `ticks` is valid for writing.
-        // It cannot fail on any Windows we support, says its documentation.
+        // SAFETY: as in `now`.
         let _ = unsafe { QueryPerformanceFrequency(&mut ticks) };
         ticks.max(1) as u128
     });
-    let mut ticks = 0;
-    // SAFETY: as above.
-    let _ = unsafe { QueryPerformanceCounter(&mut ticks) };
     let nanoseconds = ticks.max(0) as u128 * 1_000_000_000 / frequency;
     Duration::from_nanos(nanoseconds as u64)
 }

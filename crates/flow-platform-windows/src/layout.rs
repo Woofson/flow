@@ -184,6 +184,12 @@ impl Layout {
     }
 }
 
+/// Makes the virtual display the only screen, for a program that Windows does not let do
+/// that at the moment. Only the one that has the screen may.
+pub fn use_only_virtual(mode: DisplayMode) -> Result<(), Error> {
+    Layout::current()?.only_virtual(mode)?.0.apply()
+}
+
 /// Switches to the layout that Windows remembers for the connected screens.
 pub fn apply_remembered() -> Result<(), Error> {
     // SAFETY: this form takes no lists.

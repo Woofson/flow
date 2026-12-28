@@ -15,7 +15,7 @@ use windows::{
             SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES, SecurityImpersonation, SetTokenInformation,
             TOKEN_ALL_ACCESS, TOKEN_ELEVATION, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS,
             TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenIntegrityLevel,
-            TokenPrimary, TokenUIAccess, TokenUser, WRITE_RESTRICTED,
+            TokenPrimary, TokenSessionId, TokenUIAccess, TokenUser, WRITE_RESTRICTED,
         },
         System::{
             LibraryLoader::{GetModuleHandleW, GetProcAddress},
@@ -34,6 +34,8 @@ use windows::{
 /// programs: it refuses to add one that looks like a service. The numbers are the SHA-1 of
 /// `REMOTEHOSTNETWORK`, so that nobody else has them by accident.
 pub const NETWORK: &str = "S-1-9-2412933440-3290059495-2031553477-971676243-665454384";
+/// The system itself.
+pub const SYSTEM: &str = "S-1-5-18";
 /// Where services that may write to nothing get their few exceptions from.
 const WRITE_RESTRICTED_CODE: &str = "S-1-5-33";
 const EVERYONE: &str = "S-1-1-0";
@@ -267,6 +269,32 @@ impl Token {
             )
         }?;
         Ok(())
+    }
+
+    /// For the protected part: this same system, but in the session with the screen, and
+    /// without its privileges. Works only for the system itself.
+    pub fn system_in(session: u32) -> io::Result<Self> {
+        let mut own = HANDLE::default();
+        // SAFETY: `own` is valid for writing, and ours after it.
+        let own = unsafe {
+            OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut own)?;
+            Self(Owned::new(own))
+        };
+        let token = own.copy()?;
+        let mut limited = HANDLE::default();
+        // SAFETY: reads a number of the size that is given. `limited` is valid for writing,
+        // and ours after it.
+        unsafe {
+            SetTokenInformation(
+                *token.0,
+                TokenSessionId,
+                (&raw const session).cast(),
+                size_of_val(&session) as u32,
+            )?;
+            let flags = DISABLE_MAX_PRIVILEGE;
+            CreateRestrictedToken(*token.0, flags, None, None, None, &mut limited)?;
+            Ok(Self(Owned::new(limited)))
+        }
     }
 
     /// One that can be changed, and that programs can be started with.

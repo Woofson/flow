@@ -42,7 +42,7 @@ use windows_registry::LOCAL_MACHINE;
 use crate::{
     menu, parts,
     quote::quoted,
-    rights::{self, Access, NETWORK},
+    rights::{self, Access, NETWORK, SYSTEM},
     service,
 };
 
@@ -58,7 +58,6 @@ const LONGEST_LOG: u64 = 1 << 20;
 // From the Windows documentation, "Process Creation Flags".
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-const SYSTEM: &str = "S-1-5-18";
 const ADMINISTRATORS: &str = "S-1-5-32-544";
 
 /// One of the folders that Windows has. Not from the environment, which users can change.

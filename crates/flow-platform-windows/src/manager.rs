@@ -24,6 +24,11 @@ pub enum Question {
     /// Switch the virtual display on, in this mode.
     On(DisplayMode),
     Off,
+    /// Make it the only screen, while only the system itself can do that.
+    Only(DisplayMode),
+    /// Windows shows something that only the system itself can see. Asked again and again
+    /// while it does.
+    Protected,
     /// The user wants the host to stop.
     Stop,
     /// Nothing. It only shows that the desktop part still works.
@@ -35,6 +40,8 @@ impl Question {
         match self {
             Self::On(mode) => format!("on {mode}"),
             Self::Off => "off".into(),
+            Self::Only(mode) => format!("only {mode}"),
+            Self::Protected => "protected".into(),
             Self::Stop => "stop".into(),
             Self::Alive => "alive".into(),
         }
@@ -45,7 +52,15 @@ impl Question {
             "off" => Some(Self::Off),
             "stop" => Some(Self::Stop),
             "alive" => Some(Self::Alive),
-            _ => line.strip_prefix("on ")?.parse().ok().map(Self::On),
+            "protected" => Some(Self::Protected),
+            _ => {
+                let (what, mode) = line.split_once(' ')?;
+                match what {
+                    "on" => mode.parse().ok().map(Self::On),
+                    "only" => mode.parse().ok().map(Self::Only),
+                    _ => None,
+                }
+            }
         }
     }
 }
@@ -106,6 +121,25 @@ impl Manager {
         })?;
         Ok(())
     }
+}
+
+/// Ends this program if nobody calls [`beat`] any more. For the protected part, which has
+/// nothing to put back.
+pub fn end_if_it_hangs(looks: u32) -> io::Result<()> {
+    thread::Builder::new().name("beat".into()).spawn(move || {
+        let (mut last, mut without) = (None, 0);
+        while without < looks {
+            thread::sleep(LOOK);
+            let beats = BEATS.load(Ordering::Relaxed);
+            without = if last.replace(beats) == Some(beats) {
+                without + 1
+            } else {
+                0
+            };
+        }
+        std::process::exit(1);
+    })?;
+    Ok(())
 }
 
 /// Runs in the manager: answers questions until the desktop part is gone. That may be any
@@ -197,6 +231,8 @@ mod tests {
         for question in [
             Question::On(mode),
             Question::Off,
+            Question::Only(mode),
+            Question::Protected,
             Question::Stop,
             Question::Alive,
         ] {
