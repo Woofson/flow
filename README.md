@@ -190,9 +190,11 @@ because nobody touches it. Locking it by hand still works, and afterwards your o
 count again. On Linux, this works with programs that listen to Hyprland, such as hypridle.
 
 A Windows host that is installed also shows prompts for permission and the lock screen, and you
-can use them. If you unlock it that way, it locks itself again when the connection ends. This
-means that every client you have approved can answer such prompts. `remote-host install
---no-prompts` switches that off. Clients can use neither then, and see a still picture at most.
+can use them. If you unlock it that way, it locks itself again when the connection ends.
+`remote-host install --lock on` makes it do that always, and `--lock off` never.
+
+Every client that you have approved can answer such prompts. `remote-host install --no-prompts`
+switches that off. Clients can use neither then, and see a still picture at most.
 The same goes for a host that is not installed.
 
 ### Sound

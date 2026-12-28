@@ -62,7 +62,10 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
     let command = match command {
         HostCommand::Service(_) => return Ok(service::run(manage::run)?),
         HostCommand::Desktop(args) => return desktop(&args),
-        HostCommand::Guard { managed: true } => return Ok(guard_managed()?),
+        HostCommand::Guard {
+            managed: true,
+            lock,
+        } => return Ok(guard_managed(lock)?),
         HostCommand::Protected(args) => return protected(&args),
         HostCommand::OnlyVirtual { mode } => {
             desktop::enter()?;
@@ -118,7 +121,13 @@ fn desktop(args: &LinkArgs) -> Result<(), Box<dyn Error>> {
     })?;
     let manager = Manager::new(ask);
     manager.show_life()?;
-    let guard = || guard_command(&["--managed"]);
+    let guard = || {
+        let mut command = guard_command(&["--managed"])?;
+        // The same rule as here.
+        let options = std::env::args_os().skip_while(|option| option != "--lock");
+        command.args(options.take(2));
+        Ok(command)
+    };
     let backend = VirtualScreenBackend::managed(manager.clone(), guard);
     // What a user who signed out in the middle of a session has left.
     backend.remove_leftovers()?;
@@ -222,7 +231,7 @@ fn serve_with(
     serve(&options, network, stopped, |client, stop| {
         let _awake = Awake::start().inspect_err(may_fall_asleep);
         // Without the installed host, nobody can unlock it from far away.
-        let lock = manager.map(|_| LockWatch::start()).transpose()?;
+        let lock = manager.map(|_| LockWatch::start(args.lock)).transpose()?;
         let mut display = display::create(backend, client.mode)?;
         let sound = sound(args.speakers, client);
         let watch = manager.filter(|_| !args.no_prompts).map(|manager| {
@@ -237,8 +246,8 @@ fn serve_with(
         }
         let removed = display::remove(&mut display);
         // Not earlier: the old screens cannot be put back while it is locked.
-        match lock.map(|lock| lock.lock_again()) {
-            Some(Ok(true)) => say("locked this computer again"),
+        match lock.map(|lock| lock.finish()) {
+            Some(Ok(true)) => say("locked this computer"),
             Some(Err(e)) => say(&format!("this computer may not be locked: {e}")),
             _ => {}
         }

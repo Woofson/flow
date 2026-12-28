@@ -115,7 +115,7 @@ The host works without administrator or root rights, and does more if it is inst
 - That part is a program of its own. It has the key of the host and the list of clients, and sees only encoded pictures. The part with the screen checks everything that it says, as if it came from the network.
 - On Windows, the full level is a service that Windows starts, the manager. It starts the network part with an account that can write nothing and start nothing, and the part with the screen with the rights of the user who is signed in. Neither can change the other, the manager or the installed program.
 - The manager starts one more part while Windows shows a permission prompt or the lock screen, because only the system itself can see those. It can start nothing, and has its own two pipes to the network part, so what is typed there never reaches the part of the user. The network part shows its pictures instead of the others until it ends. Installing with `--no-prompts` leaves it out.
-- A host that was locked during a session, and is not at its end, is locked again.
+- A host that was locked during a session, and is not at its end, is locked again. The option `--lock` makes that always or never.
 - A small helper does only what needs the rights: switch the virtual display, create input devices, attach USB devices, and reach the lock screen and UAC prompt. It takes a short list of fixed commands from the local host only, and checks each one.
 - The host says which level it runs at, and what is missing because of it.
 - Streaming a normal screen can be slower than a virtual display, for example if that screen does not run on the graphics card that encodes. The host says so.

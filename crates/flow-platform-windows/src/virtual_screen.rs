@@ -20,7 +20,7 @@ use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
 
 use crate::{
     Error, controls,
-    desktop::LockWatch,
+    desktop::{Lock, LockWatch},
     guard::{self, Guard},
     layout::{self, Layout, Screen},
     manager::{self, Manager, Question},
@@ -144,12 +144,12 @@ impl VirtualScreenBackend {
 
 /// Runs in the helper process of the desktop part. Waits until that ends, and puts back
 /// what it did not. The manager switches the display off.
-pub fn guard_managed() -> Result<(), Error> {
-    let lock = LockWatch::start()?;
+pub fn guard_managed(lock: Lock) -> Result<(), Error> {
+    let lock = LockWatch::start(lock)?;
     if guard::host_was_lost()? {
         controls::release_everything();
         // It may be out of reach already, and the screens matter more.
-        let _ = lock.lock_again();
+        let _ = lock.finish();
         screens_are_back()?;
     }
     Ok(())

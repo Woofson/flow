@@ -5,7 +5,8 @@
 //! desktop, and does everything there.
 
 use std::{
-    io,
+    fmt, io,
+    str::FromStr,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -197,15 +198,57 @@ fn is_locked() -> Option<bool> {
     }
 }
 
+/// Whether to lock the computer when a session ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lock {
+    On,
+    Off,
+    /// Only if it was locked at any time during the session.
+    #[default]
+    Auto,
+}
+
+impl Lock {
+    /// `is` and `was` say whether it is locked, now and at any time.
+    fn is_due(self, is: bool, was: bool) -> bool {
+        !is && match self {
+            Self::On => true,
+            Self::Off => false,
+            Self::Auto => was,
+        }
+    }
+}
+
+impl fmt::Display for Lock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::On => "on",
+            Self::Off => "off",
+            Self::Auto => "auto",
+        })
+    }
+}
+
+impl FromStr for Lock {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let all = [Self::On, Self::Off, Self::Auto];
+        let found = all.into_iter().find(|lock| lock.to_string() == text);
+        found.ok_or("it can be on, off or auto")
+    }
+}
+
 /// Remembers whether the computer was locked at any time during a session. Whoever has
 /// unlocked it then did that from far away, and nobody may be sitting in front of it.
 pub struct LockWatch {
+    lock: Lock,
     was: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 }
 
 impl LockWatch {
-    pub fn start() -> io::Result<Self> {
+    pub fn start(lock: Lock) -> io::Result<Self> {
         let was = Arc::new(AtomicBool::new(is_locked() == Some(true)));
         let stop = Arc::new(AtomicBool::new(false));
         thread::Builder::new().name("lock".into()).spawn({
@@ -219,22 +262,41 @@ impl LockWatch {
                 }
             }
         })?;
-        Ok(Self { was, stop })
+        Ok(Self { lock, was, stop })
     }
 
-    /// Locks the computer again if somebody has unlocked it. Returns whether it did.
-    pub fn lock_again(&self) -> io::Result<bool> {
-        let unlocked = self.was.load(Ordering::Relaxed) && is_locked() != Some(true);
-        if unlocked {
+    /// To be called at the end of the session. Returns whether it has locked the computer.
+    pub fn finish(&self) -> io::Result<bool> {
+        let was = self.was.load(Ordering::Relaxed);
+        let is_due = self.lock.is_due(is_locked() == Some(true), was);
+        if is_due {
             // SAFETY: takes no pointers.
             unsafe { LockWorkStation() }?;
         }
-        Ok(unlocked)
+        Ok(is_due)
     }
 }
 
 impl Drop for LockWatch {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_locks_only_what_is_open() {
+        for lock in [Lock::On, Lock::Off, Lock::Auto] {
+            assert_eq!(lock.to_string().parse(), Ok(lock));
+            assert!(!lock.is_due(true, true));
+        }
+        assert!("On".parse::<Lock>().is_err());
+        let due = |lock: Lock| (lock.is_due(false, false), lock.is_due(false, true));
+        assert_eq!(due(Lock::On), (true, true));
+        assert_eq!(due(Lock::Off), (false, false));
+        assert_eq!(due(Lock::Auto), (false, true));
     }
 }

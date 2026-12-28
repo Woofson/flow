@@ -3,7 +3,7 @@
 use std::{error::Error, ffi::OsString, fs, net::SocketAddr, path::PathBuf};
 
 use clap::Args;
-use flow_platform_windows::{installed, rights::is_administrator, service, tray};
+use flow_platform_windows::{desktop::Lock, installed, rights::is_administrator, service, tray};
 
 use crate::{keys::Keys, say};
 
@@ -29,6 +29,10 @@ pub struct InstallArgs {
     /// Clients can neither answer prompts for permission nor unlock this computer.
     #[arg(long)]
     no_prompts: bool,
+    /// Lock this computer when a session ends: on, off, or auto, which does it only if it was
+    /// locked at any time during the session.
+    #[arg(long, default_value_t)]
+    lock: Lock,
     /// Do not show the icon with the menu to disconnect a client and to stop the host.
     #[arg(long)]
     no_icon: bool,
@@ -83,6 +87,8 @@ impl InstallArgs {
             self.listen.to_string().into(),
             "--bitrate".into(),
             self.bitrate.to_string().into(),
+            "--lock".into(),
+            self.lock.to_string().into(),
             "--settings".into(),
             keys.into(),
         ];

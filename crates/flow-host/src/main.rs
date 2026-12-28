@@ -61,6 +61,10 @@ enum Command {
         /// The manager of the installed host switches the display off.
         #[arg(long)]
         managed: bool,
+        /// As for the installed host.
+        #[cfg(windows)]
+        #[arg(long, default_value_t)]
+        lock: flow_platform_windows::desktop::Lock,
     },
     /// Started by the host itself: shows its icon.
     #[command(hide = true)]
@@ -174,6 +178,10 @@ struct ServeArgs {
     #[cfg(windows)]
     #[arg(long, hide = true)]
     no_prompts: bool,
+    /// For the installed host: whether to lock this computer when a session ends.
+    #[cfg(windows)]
+    #[arg(long, hide = true, default_value_t)]
+    lock: flow_platform_windows::desktop::Lock,
     /// Nobody sees a terminal, so tell the user on the desktop why the host cannot go on.
     #[arg(long, hide = true)]
     from_menu: bool,
