@@ -35,6 +35,8 @@ pub mod settings;
 #[cfg(windows)]
 pub mod shortcuts;
 #[cfg(windows)]
+pub mod sound;
+#[cfg(windows)]
 pub mod system;
 #[cfg(windows)]
 pub mod test_picture;
@@ -45,3 +47,5 @@ pub mod virtual_screen;
 pub use error::Error;
 #[cfg(any(windows, test))]
 mod typematic;
+#[cfg(any(windows, test))]
+mod volume;

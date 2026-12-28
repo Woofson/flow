@@ -90,7 +90,6 @@ struct ServeArgs {
     #[arg(long)]
     view_only: bool,
     /// The speakers of this computer play along. Normally, only the client plays the sound.
-    #[cfg(target_os = "linux")]
     #[arg(long)]
     speakers: bool,
     #[command(flatten)]
@@ -207,7 +206,6 @@ fn input_failed(error: impl std::fmt::Display) {
 }
 
 /// The stream works without it.
-#[cfg(target_os = "linux")]
 fn no_sound(error: impl std::fmt::Display) {
     say(&format!("the client hears nothing: {error}"));
 }

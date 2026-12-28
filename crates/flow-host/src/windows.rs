@@ -16,6 +16,7 @@ use flow_platform_windows::{
     controls::DesktopControls,
     gpu::Gpu,
     pointer::PointerWatch,
+    sound::HostSound,
     system::{graphics_memory_mib, normal_memory_kb, now},
     test_picture::TestPicture,
     virtual_screen::VirtualScreenBackend,
@@ -26,7 +27,7 @@ use flow_proto::control::Capability;
 use crate::{
     Command as HostCommand, display, input_failed,
     keys::Keys,
-    may_fall_asleep,
+    may_fall_asleep, no_sound,
     record::{Memory, Options, System, record},
     recording::Recording,
     say,
@@ -34,7 +35,7 @@ use crate::{
 };
 
 /// Besides video, and input unless the user does not want that.
-pub const CAPABILITIES: &[Capability] = &[];
+pub const CAPABILITIES: &[Capability] = &[Capability::SOUND];
 
 pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
     let backend = VirtualScreenBackend::new(guard_command)?;
@@ -60,7 +61,11 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
             serve(&options, keys, &stopped, now, |live, stop, report| {
                 let _awake = Awake::start().inspect_err(may_fall_asleep);
                 let mut display = display::create(&backend, live.mode)?;
+                let sound = sound(args.speakers, live);
                 let result = show(display.name(), &options, live, stop, report);
+                if let Some(sound) = sound {
+                    say(&format!("sound: {} samples missed", sound.missed()));
+                }
                 display::remove(&mut display)?;
                 result
             })
@@ -105,6 +110,14 @@ fn show(
         picture.finish()?;
     }
     Ok(end)
+}
+
+/// Sends the sound to the client, if it plays any, until the result is dropped.
+fn sound(speakers: bool, live: &Live) -> Option<HostSound> {
+    let sender = live.sound()?.inspect_err(|e| no_sound(e)).ok()?;
+    HostSound::start(sender, speakers, no_sound)
+        .inspect_err(|e| no_sound(e))
+        .ok()
 }
 
 /// Lets the client use the mouse and keyboard, if it can and may, until the result is

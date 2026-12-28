@@ -9,8 +9,8 @@ with its own protocol.
 
 > **Early development.** Today a Linux or Windows host can stream a virtual display to a
 > client on Linux or Windows. You can use your mouse and keyboard there, and play games.
-> Sound works from a Linux host to a Linux client, and not on Windows yet. Flow has been
-> tried on the same computer and over a wired network.
+> The host's sound comes along. Flow has been tried on the same computer and over a wired
+> network.
 
 ## What it is going to do
 
@@ -41,9 +41,9 @@ goes directly between your two computers.
 | Sending live video from the host | Done |
 | Clients for Linux and Windows | Done |
 | Mouse and keyboard on Linux and Windows hosts | Done |
-| Sound from Linux hosts to Linux clients | Done |
-| Sound on Windows | Next |
-| Gamepad, SpaceMouse, web client | Planned |
+| Sound from Linux and Windows hosts | Done |
+| Gamepad | Next |
+| SpaceMouse, web client | Planned |
 | AMD and Intel graphics on the host | Planned |
 
 Capturing and encoding passed a 10-minute test with a moving test picture at 1920x1080,
@@ -122,16 +122,22 @@ A Windows host cannot be controlled yet while it is locked or asks for permissio
 ### Sound
 
 What plays on the host is heard on the client, and the host's own speakers are silent
-meanwhile. This works between Linux computers with PipeWire so far.
+meanwhile. Linux computers need PipeWire for it.
 
 - Start the host with `--speakers` if its own speakers should play too.
 - Start the client with `--no-sound` if it should be silent. The host's speakers play then.
-- The volume keys change the volume of the host while the window has the keyboard. Every
-  connection starts with full volume, and the host's own speakers keep theirs.
+- The volume keys change the volume of the host while the window has the keyboard. The
+  host's own speakers get their old volume back afterwards, even if Flow crashes.
 
-During a connection, the host has a virtual speaker called Remote Flow, which is the default
-one. Afterwards, your own choice is back, even if Flow crashes. A program that you have
-given a speaker of its own keeps playing there, and the client does not hear it.
+A Linux host has a virtual speaker called Remote Flow during a connection, which is the
+default one. Every connection starts with full volume.
+
+A Windows host mutes its speakers during a connection, and Windows shows them as muted. The
+connection starts with the volume that they had. Windows needs a sound device for this: if
+there is none, for example because it is in a monitor that is off, the client hears nothing.
+
+On both, a program that you have given speakers of its own keeps playing there, and the
+client does not hear it.
 
 ### Windows
 

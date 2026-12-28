@@ -52,6 +52,7 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 windows = "0.62"
+windows-core = "0.62"
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen"] }
 x11rb = { version = "0.14", default-features = false, features = ["randr"] }
 

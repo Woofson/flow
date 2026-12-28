@@ -24,7 +24,7 @@ use crate::{
     device::Device,
     guard::{self, Guard},
     layout::{self, Layout, Screen},
-    settings,
+    settings, sound,
 };
 
 /// Where the driver looks for its settings, unless the registry says otherwise.
@@ -93,6 +93,7 @@ impl VirtualScreenBackend {
             return Ok(None);
         };
         if !self.marker().exists() {
+            sound::restore_leftovers(false);
             return Ok(Some(false));
         }
         let device = Device::find()?;
@@ -107,6 +108,7 @@ impl VirtualScreenBackend {
             }
         }
         fs::remove_file(self.marker())?;
+        sound::restore_leftovers(true);
         Ok(Some(was_on))
     }
 }
@@ -199,6 +201,9 @@ impl VirtualDisplay for VirtualScreen {
             _ => {}
         }
         self.removed = true;
+        // Here and not where the sound ends, because it may hang, and because speakers in a
+        // monitor are only back now.
+        sound::restore_leftovers(true);
         self.guard.dismiss();
         Ok(())
     }

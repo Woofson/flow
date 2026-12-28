@@ -818,6 +818,7 @@ dependencies = [
  "flow-core",
  "flow-proto",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

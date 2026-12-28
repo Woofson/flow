@@ -223,7 +223,7 @@ In Flow: **planned** (milestone 5). Until then, a client's key is approved by ha
 | --- | --- | --- | --- |
 | **Opus** | A sound codec with very little delay | Sending the sound, in pieces of 5 ms | In use |
 | **PipeWire** | The sound system in modern Linux | A virtual speaker on Linux hosts, and playing on Linux clients | In use |
-| **WASAPI** | The sound system in Windows | The same on Windows | Planned |
+| **WASAPI** | The sound system in Windows | Getting the sound on Windows hosts, and playing on Windows clients | In use |
 | **uinput** | Lets a program act as a keyboard, mouse or gamepad on Linux | The keyboard on Linux hosts | In use |
 | **SendInput** | The same in Windows, for mouse and keyboard | Input on Windows hosts | In use |
 | **USB/IP** | Carries a USB device over the network | The SpaceMouse on the CAD computer | Planned |
