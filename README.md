@@ -188,6 +188,11 @@ Your mouse and keyboard control the host while the window has them, including sh
 as Alt+Tab and the Windows key. The computer in front of you keeps a few for itself, such as
 Ctrl+Alt+Del on Windows. The keyboard layout is the one of the host.
 
+Windows also keeps Windows+L, which locks the computer in front of you, and Windows+G, which
+opens the Xbox Game Bar unless you remove that. Flow cannot catch these two.
+
+- **Ctrl+Alt+Shift+L** sends Windows+L to the host. That locks a Linux host, if its
+  desktop uses this shortcut. Windows hosts ignore it.
 - **Ctrl+Alt+Shift+Z** gives the mouse and keyboard back to your own computer. Click in the
   window to use the host again.
 - **Ctrl+Alt+Shift+M** switches the game mouse on or off. Flow notices by itself when a game

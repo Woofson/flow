@@ -160,6 +160,18 @@ impl Control {
         }
     }
 
+    /// Presses these keys together on the host, for what the computer in front of the user
+    /// keeps for itself. Returns whether the host takes keys.
+    pub fn press(&self, together: &[u16]) -> bool {
+        let Some(hands) = &self.hands else {
+            return false;
+        };
+        together.iter().for_each(|key| hands.key(*key, true));
+        let back = together.iter().rev();
+        back.for_each(|key| hands.key(*key, false));
+        true
+    }
+
     /// Makes the window behave as the rest says.
     fn apply(&mut self) {
         let active = self.active().cloned();

@@ -55,6 +55,8 @@ const NAME: &str = "Remote Client";
 const FULLSCREEN_KEYS: &[&str] = &["Ctrl", "Alt", "Shift", "F"];
 const GAME_KEYS: &[&str] = &["Ctrl", "Alt", "Shift", "M"];
 const TOOLBAR_KEYS: &[&str] = &["Ctrl", "Alt", "Shift", "T"];
+/// Windows+L, as numbers on Linux. Windows never lets a program catch it.
+const LOCK: &[u16] = &[125, 38];
 const RELEASE_KEYS: &[&str] = &["Ctrl", "Alt", "Shift", "Z"];
 
 /// What the connection tells the window.
@@ -560,6 +562,13 @@ impl App {
                 }
             }
             KeyCode::KeyS => self.meter.switch(),
+            KeyCode::KeyL => {
+                let sent = self.control.as_ref().is_some_and(|c| c.press(LOCK));
+                if sent {
+                    self.board
+                        .say(Tone::Info, "Windows+L was sent to the host", now());
+                }
+            }
             // In a game, the mouse cannot get to the toolbar before it is given back.
             KeyCode::KeyT if !self.control.as_ref().is_some_and(Control::is_locked) => {
                 let hidden = self.toolbar.as_ref().is_some_and(Toolbar::is_hidden);
@@ -976,7 +985,12 @@ fn shortcut(key: PhysicalKey, state: ElementState, held: ModifiersState) -> Opti
     let all = held.control_key() && held.alt_key() && held.shift_key();
     match key {
         PhysicalKey::Code(
-            key @ (KeyCode::KeyF | KeyCode::KeyM | KeyCode::KeyS | KeyCode::KeyT | KeyCode::KeyZ),
+            key @ (KeyCode::KeyF
+            | KeyCode::KeyL
+            | KeyCode::KeyM
+            | KeyCode::KeyS
+            | KeyCode::KeyT
+            | KeyCode::KeyZ),
         ) if all && state.is_pressed() => Some(key),
         _ => None,
     }
@@ -1025,8 +1039,8 @@ mod tests {
     fn letting_go_of_a_letter_always_reaches_the_host() {
         use ElementState::{Pressed, Released};
         let all = ModifiersState::CONTROL | ModifiersState::ALT | ModifiersState::SHIFT;
-        use KeyCode::{KeyF, KeyM, KeyS, KeyT, KeyZ};
-        for key in [KeyF, KeyM, KeyS, KeyT, KeyZ] {
+        use KeyCode::{KeyF, KeyL, KeyM, KeyS, KeyT, KeyZ};
+        for key in [KeyF, KeyL, KeyM, KeyS, KeyT, KeyZ] {
             let code = PhysicalKey::Code(key);
             assert_eq!(shortcut(code, Pressed, all), Some(key));
             assert_eq!(shortcut(code, Released, all), None);
