@@ -91,9 +91,11 @@ remote-client connect HOST_ADDRESS:47600 --key HOST_KEY
 
 The host's screen gets the size of your window, and follows when you change that. The button with
 the screen in the toolbar opens a menu with other choices: the size of your monitor, or a fixed one.
-The client remembers it. A host on Windows has a list of sizes and takes the nearest one. For one
-session, `--mode 1920x1080@60` sets the size too. Start with `--fullscreen`, or press Ctrl+Alt+Shift+F to switch. The
-window says what it is waiting for when something takes long. Ctrl+Alt+Shift+S shows how the
+The client remembers it. "Fit window to host", at the end of the menu, gives your window the size of
+the host's screen once. A host on Windows has a list of sizes and takes the nearest one. For one
+session, `--mode 1920x1080@60` sets the size too. Start with `--fullscreen`, or press
+Ctrl+Alt+Shift+F to switch. The window says what it is waiting for when something takes long.
+Ctrl+Alt+Shift+S shows how the
 stream is doing: first small, then with all numbers, then not at all.
 
 `remote-client` without anything else opens a window that is not connected. It has no list of

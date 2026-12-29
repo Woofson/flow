@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use flow_core::place::Place;
 use serde::{Deserialize, de::DeserializeOwned};
 
 /// Longest reply that is accepted.
@@ -29,6 +30,8 @@ pub enum Error {
     },
     /// The display did not reach the wanted state in time.
     DisplayTimeout(&'static str),
+    /// Hyprland shows no window of that program.
+    NoWindow,
     /// Every display name is in use by a running program.
     NoFreeName,
     /// The lock screen does not start, or does not lock the desktop.
@@ -46,6 +49,7 @@ impl fmt::Display for Error {
                 write!(f, "Hyprland refused `{command}`: {reply}")
             }
             Self::DisplayTimeout(what) => write!(f, "the virtual display was not {what} in time"),
+            Self::NoWindow => f.write_str("Hyprland does not know the window"),
             Self::NoFreeName => f.write_str("too many virtual displays are in use"),
             Self::NotLocked => f.write_str("hyprlock does not lock the desktop"),
         }
@@ -93,6 +97,49 @@ impl Monitor {
         let (w, h) = self.logical_size();
         let inside = |v: i32, start: i32, len: i32| v >= start && v < start.saturating_add(len);
         inside(p.x, self.x, w) && inside(p.y, self.y, h)
+    }
+}
+
+/// A window as Hyprland lists it.
+#[derive(Deserialize)]
+struct OpenWindow {
+    pid: i64,
+    /// The number of its monitor.
+    monitor: i64,
+    at: [i32; 2],
+    size: [i32; 2],
+}
+
+/// A monitor with what bars and the like keep free for themselves.
+#[derive(Deserialize)]
+struct Room {
+    id: i64,
+    /// At the left, top, right and bottom.
+    reserved: [i32; 4],
+    #[serde(flatten)]
+    monitor: Monitor,
+}
+
+impl OpenWindow {
+    fn place_for(&self, picture: (u32, u32), room: &Room) -> Place {
+        let (width, height) = room.monitor.logical_size();
+        let [left, top, right, bottom] = room.reserved;
+        let free = Place {
+            x: room.monitor.x.saturating_add(left),
+            y: room.monitor.y.saturating_add(top),
+            width: width.saturating_sub(left.saturating_add(right)),
+            height: height.saturating_sub(top.saturating_add(bottom)),
+        };
+        let now = Place {
+            x: self.at[0],
+            y: self.at[1],
+            width: self.size[0],
+            height: self.size[1],
+        };
+        let scale = room.monitor.scale;
+        let scale = if scale > 0.0 { scale } else { 1.0 };
+        let logical = |v: u32| (f64::from(v) / scale).round() as u32;
+        now.around((logical(picture.0), logical(picture.1)), (0, 0), free)
     }
 }
 
@@ -219,6 +266,31 @@ impl Hyprland {
         ))
     }
 
+    /// Gives the only window of a program the size of a picture, as far as there is room. It
+    /// leaves full screen and floats from then on, because others have the size that the
+    /// desktop gives them.
+    pub fn fit_window(&self, pid: u32, picture: (u32, u32)) -> Result<(), Error> {
+        let windows: Vec<OpenWindow> = self.query("clients")?;
+        let window = windows.iter().find(|w| w.pid == i64::from(pid));
+        let window = window.ok_or(Error::NoWindow)?;
+        let monitors: Vec<Room> = self.query("monitors all")?;
+        let room = monitors.iter().find(|m| m.id == window.monitor);
+        let Place {
+            x,
+            y,
+            width,
+            height,
+        } = window.place_for(picture, room.ok_or(Error::NoWindow)?);
+        let it = format!("window = \"pid:{pid}\"");
+        // All at once, so that the window does not get other sizes in between.
+        self.command(&format!(
+            "eval hl.dispatch(hl.dsp.window.fullscreen_state({{ internal = 0, client = 0, {it} }})) \
+             hl.dispatch(hl.dsp.window.float({{ action = \"enable\", {it} }})) \
+             hl.dispatch(hl.dsp.window.resize({{ x = {width}, y = {height}, {it} }})) \
+             hl.dispatch(hl.dsp.window.move({{ x = {x}, y = {y}, {it} }}))"
+        ))
+    }
+
     /// Sets the mode and position an output gets when it appears. `name` and
     /// `mode` must not contain quotes; callers only pass text they made themselves.
     pub(crate) fn set_monitor_rule(&self, name: &str, mode: &str, at: Point) -> Result<(), Error> {
@@ -258,6 +330,27 @@ mod tests {
         assert!(m.contains(Point { x: -100, y: 0 }));
         assert!(m.contains(Point { x: 5019, y: 1439 }));
         assert!(!m.contains(Point { x: 5020, y: 0 }));
+    }
+
+    #[test]
+    fn a_window_for_a_picture_leaves_the_bars_free() {
+        let text = MONITOR.replacen('{', r#"{"id":1,"reserved":[0,0,0,24],"#, 1);
+        let mut room: Room = serde_json::from_str(&text).unwrap();
+        let window = r#"{"pid":7,"monitor":1,"at":[-79,21],"size":[2518,1374],"x":[]}"#;
+        let window: OpenWindow = serde_json::from_str(window).unwrap();
+        let place = |x, y, width, height| Place {
+            x,
+            y,
+            width,
+            height,
+        };
+        let new = window.place_for((1920, 1080), &room);
+        assert_eq!(new, place(220, 168, 1920, 1080));
+        let new = window.place_for((5120, 1440), &room);
+        assert_eq!(new, place(-100, 0, 5035, 1416));
+        room.monitor.scale = 2.0;
+        let new = window.place_for((1920, 1080), &room);
+        assert_eq!((new.width, new.height), (960, 540));
     }
 
     #[test]

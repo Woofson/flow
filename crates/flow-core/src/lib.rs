@@ -16,6 +16,7 @@ pub mod link;
 pub mod live;
 pub mod logo;
 pub mod picture;
+pub mod place;
 mod resample;
 pub mod show;
 pub mod sound;

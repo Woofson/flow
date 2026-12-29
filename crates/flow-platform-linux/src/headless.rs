@@ -131,14 +131,16 @@ impl HeadlessDisplay {
     /// size again, if that is possible.
     pub fn resize(&mut self, mode: DisplayMode) -> Result<(), Error> {
         let pointer = self.pointer_on_it()?;
-        let mut result = self.change(mode);
+        let result = self.change(mode);
         if result.is_ok() {
             self.mode = mode;
         } else {
             let _ = self.change(self.mode);
         }
         if let Some(place) = pointer {
-            result = result.and(self.keep_pointer(place));
+            // The display has its size anyway, and the next movement of the client's mouse
+            // brings the pointer back too.
+            let _ = self.keep_pointer(place);
         }
         result
     }
@@ -289,6 +291,7 @@ mod tests {
         outputs: Vec<String>,
         cursor: (i32, i32),
         refuse_mode: bool,
+        refuse_pointer: bool,
         /// Of our output, once it was set.
         size: Option<(u32, u32)>,
     }
@@ -321,6 +324,9 @@ mod tests {
                     .split(|c: char| !c.is_ascii_digit())
                     .filter_map(|t| t.parse().ok())
                     .collect();
+                if self.refuse_pointer {
+                    return "no".into();
+                }
                 self.cursor = (numbers[0], numbers[1]);
             } else if let Some(rest) = request.strip_prefix("/eval hl.monitor(") {
                 let mode = rest.split('"').nth(3).unwrap();
@@ -395,6 +401,16 @@ mod tests {
             (5120 + 960, 540)
         );
         assert_eq!(resize(&mut display, "800x600@120", (10, 20)), (10, 20));
+    }
+
+    #[test]
+    fn a_pointer_that_stays_outside_does_not_undo_the_change() {
+        let (backend, fake) = start("outside", Fake::default());
+        let mut display = backend.create(mode()).unwrap();
+        fake.lock().unwrap().refuse_pointer = true;
+        fake.lock().unwrap().cursor = (5120 + 1440, 810);
+        display.resize("1280x720@120".parse().unwrap()).unwrap();
+        assert_eq!(fake.lock().unwrap().size, Some((1280, 720)));
     }
 
     #[test]

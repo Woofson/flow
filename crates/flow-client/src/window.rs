@@ -43,7 +43,7 @@ use crate::{
     meter::Meter,
     say,
     show::{Arrived, MOST, Pace, Shared, Size, show},
-    size::{Choice, Sizes},
+    size::{Choice, Line, Sizes},
     system::{self, Speaker, now},
     toolbar::{Press, Status, Toolbar},
 };
@@ -117,6 +117,7 @@ pub fn open(host: Option<(SocketAddr, HostKey)>, args: Options) -> Result<(), Bo
         sizes: Sizes::new(only, folder.join("size")),
         wishes: Arc::default(),
         monitor: None,
+        on: None,
         connected: host.is_some(),
         host,
         title: title.unwrap_or_else(|| NAME.into()),
@@ -195,6 +196,8 @@ struct App {
     wishes: Arc<Wishes>,
     /// The size of the monitor that the window is on, as far as it is known.
     monitor: Option<DisplayMode>,
+    /// The monitor that the window was on the last time.
+    on: Option<MonitorHandle>,
     /// Taken when the connection starts.
     host: Option<(SocketAddr, HostKey, Identity)>,
     /// There is a connection, or there will be one soon.
@@ -466,6 +469,15 @@ impl App {
         self.monitor.unwrap_or_else(usual)
     }
 
+    /// Not every desktop says so when a window goes to another monitor.
+    fn look_at_monitor(&mut self) {
+        let now = self.window.as_ref().and_then(|w| w.current_monitor());
+        if now.is_some() && now != self.on {
+            self.on = now;
+            self.sizes.window_changed(crate::system::now());
+        }
+    }
+
     /// Asks the host for the size that its screen should have now.
     fn follow_size(&mut self) {
         if self.sizes.due().is_none_or(|due| now() < due) {
@@ -597,8 +609,12 @@ impl App {
     fn pick(&mut self, line: usize) {
         let monitor = self.monitor();
         let menu = self.sizes.menu(self.size.get(), monitor);
-        if let Some((choice, _)) = menu.get(line) {
-            self.sizes.pick(*choice, now());
+        match (menu.get(line), &self.window) {
+            (Some((Line::Choose(choice), _)), _) => self.sizes.pick(*choice, now()),
+            (Some((Line::Fit(width, height), _)), Some(window)) => {
+                system::fit(window, (*width, *height));
+            }
+            _ => {}
         }
     }
 
@@ -903,6 +919,7 @@ impl ApplicationHandler<News> for App {
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         self.find_screen(events);
+        self.look_at_monitor();
         self.follow_size();
         let edge = self.toolbar.as_ref().and_then(Toolbar::due);
         if edge.is_some_and(|due| now() >= due) {
@@ -958,7 +975,7 @@ impl ApplicationHandler<News> for App {
                 if let Some(control) = &mut self.control {
                     control.picture(size);
                 }
-                if self.sizes.shown() {
+                if self.sizes.shown(size, now()) {
                     let text = format!("The host's screen is {} x {} now", size.0, size.1);
                     self.board.say(Tone::Success, &text, now());
                 }

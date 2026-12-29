@@ -13,6 +13,8 @@ const SETTLED: Duration = Duration::from_millis(500);
 /// Desktops are no use in smaller sizes.
 const LEAST: (u32, u32) = (800, 600);
 const MOST: u32 = 8192;
+/// A size that comes later than this is not the answer to a choice.
+const ANSWER: Duration = Duration::from_secs(5);
 
 const SIZES: [(u32, u32, &str); 7] = [
     (1280, 720, "720p"),
@@ -82,6 +84,14 @@ impl Choice {
     }
 }
 
+/// What a line of the menu does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Line {
+    Choose(Choice),
+    /// Gives the window this size once, which is that of the host's screen.
+    Fit(u32, u32),
+}
+
 /// Decides when to ask the host for another size.
 pub struct Sizes {
     choice: Choice,
@@ -89,8 +99,10 @@ pub struct Sizes {
     asked: Option<DisplayMode>,
     /// When something has changed that was not looked at yet.
     changed: Option<Duration>,
-    /// The user waits for an answer.
-    picked: bool,
+    /// The size of the host's screen, once there is a picture.
+    shows: Option<(u32, u32)>,
+    /// When the user has chosen something, while there is no answer.
+    picked: Option<Duration>,
     /// Remembers the choice.
     file: Option<PathBuf>,
 }
@@ -103,7 +115,8 @@ impl Sizes {
             choice: only.or_else(saved).unwrap_or_default(),
             asked: None,
             changed: None,
-            picked: false,
+            shows: None,
+            picked: None,
             file: Some(file),
         }
     }
@@ -120,7 +133,8 @@ impl Sizes {
 
     /// The connection has ended.
     pub fn end(&mut self) {
-        (self.asked, self.changed, self.picked) = (None, None, false);
+        (self.asked, self.changed) = (None, None);
+        (self.shows, self.picked) = (None, None);
     }
 
     /// The window has another size, or is on another monitor.
@@ -132,7 +146,7 @@ impl Sizes {
 
     pub fn pick(&mut self, choice: Choice, now: Duration) {
         self.choice = choice;
-        self.picked = true;
+        self.picked = Some(now);
         // At once.
         self.changed = Some(now.saturating_sub(SETTLED));
         if let Some(file) = &self.file
@@ -157,22 +171,32 @@ impl Sizes {
         self.due().filter(|due| now >= *due)?;
         self.changed = None;
         let mode = self.choice.mode(window, monitor);
-        let new = mode.filter(|mode| self.asked.is_some_and(|asked| asked != *mode));
+        // A game may have changed the size since then, and the user wants it back.
+        let differs = |mode: DisplayMode| {
+            let size = Some((mode.width(), mode.height()));
+            self.picked.is_some() && self.shows.is_some() && self.shows != size
+        };
+        let new = mode.filter(|mode| {
+            let asked = self.asked;
+            asked.is_some_and(|asked| asked != *mode || differs(*mode))
+        });
         if new.is_some() {
             self.asked = new;
         } else {
-            self.picked = false;
+            self.picked = None;
         }
         new
     }
 
-    /// The host has another size now. Returns whether that is the answer to a choice.
-    pub fn shown(&mut self) -> bool {
-        std::mem::take(&mut self.picked)
+    /// The host has this size now. Returns whether that is the answer to a choice.
+    pub fn shown(&mut self, size: (u32, u32), now: Duration) -> bool {
+        self.shows = Some(size);
+        let picked = self.picked.take();
+        picked.is_some_and(|picked| now.saturating_sub(picked) < ANSWER)
     }
 
     /// The menu, and what each line stands for. Empty if the host cannot change its size.
-    pub fn menu(&self, window: (u32, u32), monitor: DisplayMode) -> Vec<(Choice, Item)> {
+    pub fn menu(&self, window: (u32, u32), monitor: DisplayMode) -> Vec<(Line, Item)> {
         if self.asked.is_none() {
             return Vec::new();
         }
@@ -180,7 +204,7 @@ impl Sizes {
             let line = false;
             let aside = aside.into();
             (
-                choice,
+                Line::Choose(choice),
                 Item {
                     text,
                     aside,
@@ -213,8 +237,23 @@ impl Sizes {
             ));
         }
         menu[2].1.line = true;
+        // Last, so that the others stay where they are when it comes or goes.
+        if let Some((width, height)) = self.shows.filter(|shows| !nearly(*shows, window)) {
+            let fit = Item {
+                text: "Fit window to host".into(),
+                aside: format!("{width} x {height}"),
+                on: false,
+                line: true,
+            };
+            menu.push((Line::Fit(width, height), fit));
+        }
         menu
     }
+}
+
+/// Windows can have odd sizes, and pictures cannot.
+fn nearly(a: (u32, u32), b: (u32, u32)) -> bool {
+    a.0.abs_diff(b.0) <= 1 && a.1.abs_diff(b.1) <= 1
 }
 
 #[cfg(test)]
@@ -234,7 +273,8 @@ mod tests {
             choice,
             asked: None,
             changed: None,
-            picked: false,
+            shows: None,
+            picked: None,
             file: None,
         }
     }
@@ -272,7 +312,7 @@ mod tests {
         assert_eq!(due, ms(2400));
         let asked = sizes.next((1900, 700), monitor, due);
         assert_eq!(asked, Some(mode("1900x700@60")));
-        assert!(!sizes.shown());
+        assert!(!sizes.shown((1900, 700), ms(2600)));
         // Only once, even if the host has shown another size, and not while minimised.
         sizes.window_changed(ms(3000));
         assert_eq!(sizes.next((1900, 700), monitor, ms(3500)), None);
@@ -292,14 +332,41 @@ mod tests {
         sizes.pick(Choice::Size(1920, 1080), ms(900));
         let asked = sizes.next((1000, 700), monitor, ms(900));
         assert_eq!(asked, Some(mode("1920x1080@60")));
-        assert!(sizes.shown());
-        assert!(!sizes.shown());
+        assert!(sizes.shown((1920, 1080), ms(1300)));
+        assert!(!sizes.shown((1920, 1080), ms(1400)));
         sizes.window_changed(ms(2000));
         assert_eq!(sizes.next((1500, 900), monitor, ms(2500)), None);
         // The same again changes nothing, so there is no answer to wait for.
         sizes.pick(Choice::Size(1920, 1080), ms(3000));
         assert_eq!(sizes.next((1500, 900), monitor, ms(3000)), None);
-        assert!(!sizes.shown());
+        // A game changes the size. Only the user brings it back.
+        assert!(!sizes.shown((1280, 720), ms(3100)));
+        sizes.window_changed(ms(3200));
+        assert_eq!(sizes.next((1400, 900), monitor, ms(3700)), None);
+        sizes.pick(Choice::Size(1920, 1080), ms(4000));
+        let asked = sizes.next((1500, 900), monitor, ms(4000));
+        assert_eq!(asked, Some(mode("1920x1080@60")));
+        // The host has nothing nearer, so no answer comes, and a later size is not one.
+        assert!(!sizes.shown((1366, 768), ms(60000)));
+    }
+
+    #[test]
+    fn the_window_can_get_the_size_of_the_host() {
+        let monitor = mode("2560x1440@60");
+        let mut sizes = sizes(Choice::Size(1920, 1080));
+        let last = |sizes: &Sizes, window| sizes.menu(window, monitor).pop().unwrap().0;
+        sizes.begin(mode("1920x1080@60"), ms(0));
+        let usual = sizes.menu((1000, 700), monitor);
+        // There is no picture yet.
+        assert_eq!(last(&sizes, (1000, 700)), usual[usual.len() - 1].0);
+        sizes.shown((1920, 1080), ms(100));
+        assert_eq!(last(&sizes, (1000, 700)), Line::Fit(1920, 1080));
+        assert_eq!(sizes.menu((1000, 700), monitor)[..usual.len()], usual[..]);
+        for fits in [(1920, 1080), (1921, 1081)] {
+            assert_eq!(sizes.menu(fits, monitor).len(), usual.len());
+        }
+        sizes.end();
+        assert!(sizes.menu((1000, 700), monitor).is_empty());
     }
 
     #[test]

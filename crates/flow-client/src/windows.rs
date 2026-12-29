@@ -3,10 +3,15 @@
 use std::sync::Arc;
 
 use flow_core::input::Hands;
+use flow_core::place::Place;
 use flow_encode::nvidia::{Error, Wish, ask_driver};
+use flow_platform_windows::{area, refresh::Refreshes, shortcuts};
 pub use flow_platform_windows::{private_files::*, sound::Speaker, system::now};
-use flow_platform_windows::{refresh::Refreshes, shortcuts};
-use winit::window::Window;
+use winit::{
+    dpi::{PhysicalPosition, PhysicalSize},
+    raw_window_handle::{HasWindowHandle, RawWindowHandle},
+    window::Window,
+};
 
 use crate::{
     hold::{Clock, Refresh},
@@ -34,6 +39,37 @@ pub fn refreshes(window: isize) -> Option<Clock> {
         let (next, every) = refreshes.next(now)?;
         Some(Refresh { next, every })
     }))
+}
+
+/// Gives the window the size of a picture, as far as there is room.
+pub fn fit(window: &Window, picture: (u32, u32)) {
+    window.set_fullscreen(None);
+    window.set_maximized(false);
+    let handle = window.window_handle().map(|handle| handle.as_raw());
+    let free = match handle {
+        Ok(RawWindowHandle::Win32(handle)) => area::free(handle.hwnd.get()),
+        _ => None,
+    };
+    let (outer, inner) = (window.outer_size(), window.inner_size());
+    let small = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
+    let frame = (
+        small(outer.width.saturating_sub(inner.width)),
+        small(outer.height.saturating_sub(inner.height)),
+    );
+    let (Some(free), Ok(at)) = (free, window.outer_position()) else {
+        let _ = window.request_inner_size(PhysicalSize::new(picture.0, picture.1));
+        return;
+    };
+    let now = Place {
+        x: at.x,
+        y: at.y,
+        width: small(outer.width),
+        height: small(outer.height),
+    };
+    let new = now.around(picture, frame, free);
+    let size = PhysicalSize::new(new.width - frame.0, new.height - frame.1);
+    let _ = window.request_inner_size(size);
+    window.set_outer_position(PhysicalPosition::new(new.x, new.y));
 }
 
 /// Catches the shortcuts that Windows would keep for itself.
