@@ -26,8 +26,8 @@ use crate::{
 
 /// How often the watch looks. Unlocking takes hyprlock longer than this.
 const LOOK: Duration = Duration::from_millis(250);
-/// How often to try before giving up.
-const TRIES: u32 = 3;
+/// How many lock screens to start before giving up.
+const TRIES: u32 = 2;
 const TIMES: Times = Times {
     // hyprlock waits up to two seconds for its pictures before it locks.
     complete: Duration::from_secs(4),
@@ -113,7 +113,8 @@ pub(crate) fn settle(hyprland: &Hyprland, due: bool) -> Result<bool, Error> {
 }
 
 struct Times {
-    /// Until a lock screen that runs has locked the desktop.
+    /// Until a lock screen that runs has locked the desktop. Later ones get more, because
+    /// the computer may just be slow.
     complete: Duration,
     /// Until one that was started runs.
     appear: Duration,
@@ -134,13 +135,14 @@ fn settle_with(desktop: &impl Desktop, mut due: bool, times: &Times) -> Result<b
     loop {
         // One that runs is starting, stuck, or fading out after it was unlocked.
         let start = Instant::now();
+        let patience = times.complete * (started + 1);
         let stuck = loop {
             let locked = desktop.is_locked();
             if matches!(locked, Ok(true)) {
                 return Ok(started > 0);
             }
             let running = desktop.lock_screens();
-            if running.is_empty() || start.elapsed() > times.complete {
+            if running.is_empty() || start.elapsed() > patience {
                 // One that has locked the desktop must not be killed: nobody could unlock
                 // it any more. So an error ends this.
                 locked?;
@@ -153,11 +155,16 @@ fn settle_with(desktop: &impl Desktop, mut due: bool, times: &Times) -> Result<b
         if !due {
             return Ok(false);
         }
+        if started == TRIES {
+            // The last one goes on, because it may still lock the desktop.
+            return Err(Error::NotLocked);
+        }
+        // Finding them took a moment.
+        if !stuck.is_empty() && desktop.is_locked()? {
+            return Ok(started > 0);
+        }
         for lock_screen in stuck {
             desktop.kill(lock_screen);
-        }
-        if started == TRIES {
-            return Err(Error::NotLocked);
         }
         wait(times, || desktop.lock_screens().is_empty());
         desktop.start_lock_screen()?;
@@ -222,17 +229,20 @@ mod tests {
         Locks,
         /// Runs, but never locks.
         Hangs,
+        /// Locks right after Flow has given up on it.
+        LocksWhenFound,
         /// Is gone after some looks.
         Ends,
     }
 
-    #[derive(Default)]
     struct Fake {
         next: RefCell<Vec<Does>>,
         runs: Cell<Option<(Does, u32)>>,
         started: Cell<u32>,
         killed: Cell<u32>,
         silent: bool,
+        since: Instant,
+        late: Cell<bool>,
     }
 
     impl Fake {
@@ -240,7 +250,11 @@ mod tests {
             Self {
                 next: RefCell::new(next.to_vec()),
                 runs: Cell::new(runs.map(|does| (does, 0))),
-                ..Self::default()
+                started: Cell::new(0),
+                killed: Cell::new(0),
+                silent: false,
+                since: Instant::now(),
+                late: Cell::new(false),
             }
         }
 
@@ -261,10 +275,15 @@ mod tests {
             if does == Does::Ends && looks > 3 {
                 self.runs.set(None);
             }
-            Ok(does == Does::Locks && looks > 3)
+            Ok(match does {
+                Does::Locks => looks > 3,
+                Does::LocksWhenFound => self.late.get(),
+                Does::Hangs | Does::Ends => false,
+            })
         }
 
         fn lock_screens(&self) -> Vec<Pid> {
+            self.late.set(self.since.elapsed() > FAST.complete);
             self.runs.get().map(|_| Pid::INIT).into_iter().collect()
         }
 
@@ -308,6 +327,22 @@ mod tests {
             assert!(settle_with(&fake, due, &FAST).unwrap());
             assert_eq!(fake.counts(), (2, 2));
         }
+    }
+
+    #[test]
+    fn the_last_lock_screen_is_never_killed() {
+        let fake = Fake::new(Some(Does::Hangs), &[Does::Hangs; TRIES as usize]);
+        let result = settle_with(&fake, false, &FAST);
+        assert!(matches!(result, Err(Error::NotLocked)));
+        assert_eq!(fake.counts(), (TRIES, TRIES));
+        assert!(fake.runs.get().is_some());
+    }
+
+    #[test]
+    fn one_that_locks_at_the_last_moment_is_not_killed() {
+        let fake = Fake::new(Some(Does::LocksWhenFound), &[]);
+        assert!(!settle_with(&fake, true, &FAST).unwrap());
+        assert_eq!(fake.counts(), (0, 0));
     }
 
     #[test]
