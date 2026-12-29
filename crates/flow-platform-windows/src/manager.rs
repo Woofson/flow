@@ -29,6 +29,9 @@ pub enum Question {
     /// Windows shows something that only the system itself can see. Asked again and again
     /// while it does.
     Protected,
+    /// Somebody signed in from far away, and now the computer is locked, so that nobody has
+    /// to do that any more.
+    Locked,
     /// The user wants the host to stop.
     Stop,
     /// Nothing. It only shows that the desktop part still works.
@@ -42,6 +45,7 @@ impl Question {
             Self::Off => "off".into(),
             Self::Only(mode) => format!("only {mode}"),
             Self::Protected => "protected".into(),
+            Self::Locked => "locked".into(),
             Self::Stop => "stop".into(),
             Self::Alive => "alive".into(),
         }
@@ -53,6 +57,7 @@ impl Question {
             "stop" => Some(Self::Stop),
             "alive" => Some(Self::Alive),
             "protected" => Some(Self::Protected),
+            "locked" => Some(Self::Locked),
             _ => {
                 let (what, mode) = line.split_once(' ')?;
                 match what {
@@ -233,6 +238,7 @@ mod tests {
             Question::Off,
             Question::Only(mode),
             Question::Protected,
+            Question::Locked,
             Question::Stop,
             Question::Alive,
         ] {

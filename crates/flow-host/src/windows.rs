@@ -312,15 +312,16 @@ fn serve_with(
     if manager.is_some() {
         options.hands_over = hands_over;
     }
-    let from_afar = Arc::new(AtomicBool::new(from_afar));
-    if from_afar.load(Ordering::Relaxed) && args.lock != Lock::Off {
-        lock_if_nobody_comes(from_afar.clone())?;
-    }
+    let afar = manager.filter(|_| from_afar && args.lock != Lock::Off);
+    let afar = afar.map(|manager| Afar::start(manager.clone()));
+    let afar = afar.transpose()?;
     serve(&options, network, stopped, |client, stop| {
         let _awake = Awake::start().inspect_err(may_fall_asleep);
+        // If this ends before the computer is locked, `afar` does that later.
+        let _here = afar.as_ref().map(Afar::client);
+        let was = afar.as_ref().is_some_and(Afar::is_open);
         // Without the installed host, nobody can unlock it from far away.
-        let afar = from_afar.swap(false, Ordering::Relaxed);
-        let lock = manager.map(|_| LockWatch::start(args.lock, afar));
+        let lock = manager.map(|_| LockWatch::start(args.lock, was));
         let lock = lock.transpose()?;
         let patience = manager.map_or(Duration::ZERO, |_| SIGNING_IN);
         let mut display = match create_display(backend, client, patience, stop)? {
@@ -344,6 +345,10 @@ fn serve_with(
             Some(Ok(true)) => say("locked this computer"),
             Some(Err(e)) => say(&format!("this computer may not be locked: {e}")),
             _ => {}
+        }
+        // Whoever signs out leaves nothing to lock.
+        if let Some(afar) = afar.as_ref().filter(|_| !hands_over()) {
+            afar.look();
         }
         removed?;
         result
@@ -383,25 +388,89 @@ fn create_display(
     }
 }
 
-/// Whoever signed in from far away may be gone before the desktop is there. Then nobody
-/// watches it, so it is locked.
-fn lock_if_nobody_comes(from_afar: Arc<AtomicBool>) -> io::Result<()> {
-    thread::Builder::new().name("lock".into()).spawn(move || {
-        thread::sleep(NOBODY_CAME);
-        if from_afar.swap(false, Ordering::Relaxed) {
-            match desktop::lock() {
-                Ok(()) => say("locked this computer, because no client came"),
-                Err(e) => say(&format!("this computer may not be locked: {e}")),
+/// Somebody signed in from far away, so nobody may be sitting in front of the computer. It
+/// has to be locked once, however the sessions end: the client may be gone before there is a
+/// desktop, or that may fail.
+struct Afar(Arc<Open>);
+
+struct Open {
+    /// It was not locked since then.
+    open: AtomicBool,
+    client: AtomicBool,
+    manager: Manager,
+}
+
+/// A client is there, until this is dropped.
+struct Here(Arc<Open>);
+
+impl Afar {
+    /// Locks the computer when no client was there for some time.
+    fn start(manager: Manager) -> io::Result<Self> {
+        let open = Arc::new(Open {
+            open: AtomicBool::new(true),
+            client: AtomicBool::new(false),
+            manager,
+        });
+        let ours = open.clone();
+        thread::Builder::new().name("lock".into()).spawn(move || {
+            let mut alone = Instant::now();
+            while ours.open.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(100));
+                if ours.client.load(Ordering::Relaxed) {
+                    alone = Instant::now();
+                } else if alone.elapsed() >= NOBODY_CAME {
+                    if let Err(e) = desktop::lock() {
+                        say(&format!("this computer may not be locked: {e}"));
+                    }
+                    if ours.look() {
+                        say("this computer is locked, because no client came");
+                    }
+                    // For another try, if that did not work.
+                    alone = Instant::now();
+                }
             }
+        })?;
+        Ok(Self(open))
+    }
+
+    fn client(&self) -> Here {
+        self.0.client.store(true, Ordering::Relaxed);
+        Here(self.0.clone())
+    }
+
+    fn is_open(&self) -> bool {
+        self.0.open.load(Ordering::Relaxed)
+    }
+
+    /// To be called when the computer should be locked by now.
+    fn look(&self) {
+        self.0.look();
+    }
+}
+
+impl Open {
+    fn look(&self) -> bool {
+        if self.open.load(Ordering::Relaxed) && desktop::is_locked_within(LOCKS) {
+            self.open.store(false, Ordering::Relaxed);
+            // The manager would start this part with `--from-afar` again if it fails.
+            let _ = self.manager.ask(Question::Locked);
         }
-    })?;
-    Ok(())
+        !self.open.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Here {
+    fn drop(&mut self) {
+        self.0.client.store(false, Ordering::Relaxed);
+    }
 }
 
 /// While somebody signs in or out, Windows refuses for a moment to tell or change which
 /// screens there are, and pictures of the desktop.
 const SIGNING_IN: Duration = Duration::from_secs(20);
 const NOBODY_CAME: Duration = Duration::from_secs(15);
+/// Windows locks the computer in this time.
+const LOCKS: Duration = Duration::from_secs(3);
 
 /// Without this, it still works, but every frame may take longer to encode.
 pub fn avoid_power_saving(say: impl Fn(&str)) {

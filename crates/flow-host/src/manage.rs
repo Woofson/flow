@@ -61,6 +61,8 @@ struct Heard {
     waits: AtomicBool,
     /// Looks since its last word.
     silent: AtomicU32,
+    /// The computer was locked after somebody signed in from far away.
+    locked: AtomicBool,
     /// A client has the screen, or when the last one had it.
     client: Mutex<Client>,
 }
@@ -108,6 +110,46 @@ impl Heard {
     }
 }
 
+/// Whether somebody has signed in from far away, and the computer was not locked since then.
+#[derive(Default)]
+struct Afar {
+    /// When a client last had the screen.
+    client: Option<Instant>,
+    /// Who had the screen last: the session and the user, if one was signed in.
+    last: Option<(u32, Option<String>)>,
+    /// Whose desktop has to be locked.
+    open: Option<(u32, String)>,
+}
+
+impl Afar {
+    /// To be called before a part with the screen starts. Returns whether this user may have
+    /// signed in from far away.
+    ///
+    /// Whoever signs in while a client has the screen, or shortly after, may be that client.
+    /// That is so after the sign-in screen, and after the lock screen of somebody else too.
+    fn begins(&mut self, session: u32, user: Option<&str>) -> bool {
+        let user = user.map(str::to_owned);
+        let new = Some((session, user.clone()));
+        let is_new = self.last != new;
+        self.last = new;
+        let Some(user) = user.map(|user| (session, user)) else {
+            return false;
+        };
+        if is_new && self.client.is_some_and(|at| at.elapsed() < RECENTLY) {
+            self.open = Some(user.clone());
+        }
+        self.open.as_ref() == Some(&user)
+    }
+
+    /// To be called when it has ended.
+    fn ended(&mut self, heard: &Heard) {
+        self.client = heard.client_seen().or(self.client);
+        if heard.locked.load(Ordering::Relaxed) {
+            self.open = None;
+        }
+    }
+}
+
 enum End {
     Stop,
     /// Somebody else is at the screen now, or nobody.
@@ -139,8 +181,7 @@ pub fn run(events: &Receiver<Event>) -> bool {
     // Clients stay connected while the part with the screen changes, so this one stays.
     let mut network: Option<Arc<Network>> = None;
     let may_sign_in = !options.iter().any(|o| o == NO_PROMPTS);
-    // Whoever signs in while a client has the screen, or shortly after, may be that client.
-    let mut client_seen: Option<Instant> = None;
+    let mut afar = Afar::default();
     let mut failed = 0;
     loop {
         let start = Instant::now();
@@ -153,19 +194,14 @@ pub fn run(events: &Receiver<Event>) -> bool {
                 let stop = !pause(events, LOOK);
                 return Ok(if stop { End::Stop } else { End::Changed });
             };
-            let is_user = matches!(whose, Whose::User(_));
-            if !is_user && !may_sign_in {
+            if matches!(whose, Whose::Nobody(_)) && !may_sign_in {
                 return without_screen(network, events, &log);
             }
-            let seen = client_seen.take_if(|_| is_user);
-            let from_afar = seen.is_some_and(|at| at.elapsed() < RECENTLY);
+            let from_afar = afar.begins(whose.session(), whose.user());
             let heard = Arc::new(Heard::default());
             let both = (network, &log);
             let end = with_screen(&whose, &options, from_afar, &place, events, both, &heard);
-            if !is_user {
-                let seen = heard.client_seen();
-                client_seen = seen.or(client_seen);
-            }
+            afar.ended(&heard);
             end
         };
         let end = part();
@@ -254,6 +290,13 @@ impl Whose {
             (Self::User(one), Self::User(other)) => one.is(other),
             (Self::Nobody(one), Self::Nobody(other)) => one == other,
             _ => false,
+        }
+    }
+
+    fn user(&self) -> Option<&str> {
+        match self {
+            Self::User(user) => Some(&user.sid),
+            Self::Nobody(_) => None,
         }
     }
 
@@ -536,6 +579,7 @@ fn answers(
                 Question::Protected => {
                     return Err(Error::Manager("that was switched off".into()));
                 }
+                Question::Locked => heard.locked.store(true, Ordering::Relaxed),
                 Question::Alive => {}
                 Question::Stop => {
                     log.say("the user stops the host");
@@ -591,6 +635,53 @@ mod tests {
         // Leaving twice changes nothing.
         heard.client_left();
         assert_eq!(heard.client_seen(), left);
+    }
+
+    fn heard(client: Client, locked: bool) -> Heard {
+        let heard = Heard::default();
+        *heard.client() = client;
+        heard.locked.store(locked, Ordering::Relaxed);
+        heard
+    }
+
+    #[test]
+    fn whoever_signs_in_from_afar_is_remembered_until_it_is_locked() {
+        let mut afar = Afar::default();
+        assert!(!afar.begins(1, None));
+        afar.ended(&heard(Client::Now, false));
+        assert!(afar.begins(1, Some("a")));
+        // It failed before it could lock anything, more than once.
+        afar.ended(&heard(Client::Never, false));
+        assert!(afar.begins(1, Some("a")));
+        afar.ended(&heard(Client::Now, false));
+        assert!(afar.begins(1, Some("a")));
+        // From now on, a part that fails has nothing to do with that.
+        afar.ended(&heard(Client::Now, true));
+        assert!(!afar.begins(1, Some("a")));
+    }
+
+    #[test]
+    fn another_user_can_sign_in_from_afar_without_the_sign_in_screen() {
+        let mut afar = Afar::default();
+        assert!(!afar.begins(1, Some("a")));
+        afar.ended(&heard(Client::Now, false));
+        assert!(afar.begins(2, Some("b")));
+        afar.ended(&heard(Client::Now, true));
+        assert!(afar.begins(1, Some("a")));
+    }
+
+    #[test]
+    fn whoever_signs_in_at_the_computer_is_not_from_afar() {
+        let mut afar = Afar::default();
+        assert!(!afar.begins(1, None));
+        afar.ended(&heard(Client::Never, false));
+        assert!(!afar.begins(1, Some("a")));
+        // The client was there long ago.
+        if let Some(long_ago) = Instant::now().checked_sub(RECENTLY) {
+            afar.ended(&heard(Client::Until(long_ago), false));
+            assert!(!afar.begins(1, None));
+            assert!(!afar.begins(2, Some("a")));
+        }
     }
 
     #[test]

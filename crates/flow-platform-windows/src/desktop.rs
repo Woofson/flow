@@ -192,6 +192,20 @@ pub fn lock() -> io::Result<()> {
     Ok(())
 }
 
+/// Whether the computer is locked, or is within this time: Windows does not lock it at once.
+pub fn is_locked_within(limit: Duration) -> bool {
+    let start = Instant::now();
+    loop {
+        if is_locked() == Some(true) {
+            return true;
+        }
+        if start.elapsed() >= limit {
+            return false;
+        }
+        thread::sleep(LOOK);
+    }
+}
+
 /// Whether the user is signing out, or the computer shuts down.
 pub fn session_ends() -> bool {
     // SAFETY: takes no pointers.

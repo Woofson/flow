@@ -521,6 +521,24 @@ async fn a_client_hears_that_nobody_is_signed_in_any_more() {
     assert!(!is_nobody());
 }
 
+/// It has connected just before that, and is served after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_is_late_hears_at_once_that_nobody_is_signed_in() {
+    let (host, address) = host();
+    let id = Identity::generate().unwrap().0;
+    let (session, viewing, _hands) = client(&host, address, &id).await;
+    let end = NetworkEnd::changing();
+    let live = Live::begin(session, 1_000_000, now, end.nudge());
+    let live = live.await.unwrap();
+    end.others().nobody();
+    assert!(!end.is_closed());
+    let relay = task::spawn_blocking(move || live.relay(&end, "").map(|(ended, _)| ended));
+    let ended = tokio::time::timeout(Duration::from_secs(10), relay).await;
+    let ended = ended.expect("it waits").unwrap();
+    assert!(matches!(ended, Ok(Ended::Here(why)) if why == NOBODY));
+    assert!(matches!(viewing.await.unwrap(), Error::Refused(why) if why == NOBODY));
+}
+
 /// The network part, as a pipe to write anything into.
 fn raw() -> (impl Write, ScreenEnd, io::PipeReader) {
     let (from_network, to_screen) = io::pipe().unwrap();

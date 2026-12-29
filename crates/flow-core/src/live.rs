@@ -402,6 +402,11 @@ impl Live {
             codec: Capability::HEVC,
             mode,
         });
+        // It may have come just before that was known. Nobody says it again.
+        if screen.is_none() && end.nobody().load(Ordering::Relaxed) {
+            self.end(NOBODY);
+            return Ok((Ended::Here(NOBODY.into()), report));
+        }
         let route = Route(Arc::new(Mutex::new(writer_of(&screen))));
         let hands = self.inputs.take().map(|inputs| {
             let route = route.clone();

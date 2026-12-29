@@ -139,7 +139,8 @@ that should connect. `remote-host install --help` shows the options. To change t
 - Stopping the host from its icon lasts until Windows starts again, or until you start **Remote Host**
   in the Start menu.
 - Clients can use the mouse and keyboard in windows of administrators too.
-- Somebody has to be signed in. Clients hear that nobody is, if so. A locked computer is fine.
+- Nobody has to be signed in. Clients can sign in themselves, also after a restart, and can
+  unlock a locked computer.
 - `C:\ProgramData\Remote Host\host.log` says what happened. Only administrators can read it.
 - Uninstalling, here or in the settings of Windows, keeps the key and the clients unless you want them
   deleted.
@@ -148,7 +149,8 @@ The host runs as separate parts. The one that talks to the network can read the 
 clients, but it can write no files and start no programs. The one with the picture, the sound and the
 input has only the rights of the user. A manager with all rights starts them and switches the virtual
 display on and off. It never talks to the network. While Windows asks for permission or is locked,
-one more part with all rights shows that screen, and ends after it.
+one more part with all rights shows that screen, and ends after it. While nobody is signed in, such
+parts show the sign-in screen.
 
 ### Toolbar
 
@@ -190,11 +192,12 @@ because nobody touches it. Locking it by hand still works, and afterwards your o
 count again. On Linux, this works with programs that listen to Hyprland, such as hypridle.
 
 A Windows host that is installed also shows prompts for permission and the lock screen, and you
-can use them. If you unlock it that way, it locks itself again when the connection ends.
+can use them. If you unlock it or sign in that way, it locks itself again when the connection ends.
 `remote-host install --lock on` makes it do that always, and `--lock off` never.
 
 Every client that you have approved can answer such prompts. `remote-host install --no-prompts`
-switches that off. Clients can use neither then, and see a still picture at most.
+switches that off. Clients can use neither then, and see a still picture at most. They cannot
+sign in either.
 The same goes for a host that is not installed.
 
 ### Sound
