@@ -842,6 +842,39 @@ fn a_wish_counts_once_and_a_wrong_one_ends_the_link() {
     assert!(end.next(SOON).is_err());
 }
 
+#[test]
+fn asked_keys_come_after_the_typed_ones_and_end_with_the_client() {
+    let (mut network, end, _other) = raw();
+    network.write_all(&start()).unwrap();
+    let mut show = end.next(SOON).unwrap().unwrap();
+    let (inputs, mut keys) = (show.take_inputs().unwrap(), Keys::default());
+    let typed = ToScreen::Input(Input::Key {
+        code: 30,
+        down: true,
+    });
+    network.write_all(&typed.to_bytes().unwrap()).unwrap();
+    network.write_all(&resize_to(800, 600)).unwrap();
+    let begin = Instant::now();
+    while show.new_size().is_none() {
+        assert!(begin.elapsed() < SOON);
+        thread::sleep(Duration::from_millis(1));
+    }
+    show.press(&[29, 56, 111]);
+    let gone = ToScreen::Gone("it left".into()).to_bytes().unwrap();
+    network.write_all(&gone).unwrap();
+    while show.end_reason().is_none() {
+        assert!(begin.elapsed() < SOON);
+        thread::sleep(Duration::from_millis(1));
+    }
+    show.press(&[31]);
+    // Ends by itself, because nothing more can come.
+    let Ok(()) = inputs.run(&mut keys, &AtomicBool::new(false));
+    let pressed = [29, 56, 111].map(|code| (code, true));
+    let released = [111, 56, 29].map(|code| (code, false));
+    let all = [&[(30, true)][..], &pressed, &released, &[(30, false)]].concat();
+    assert_eq!(keys.seen(), all);
+}
+
 fn resize_to(width: u16, height: u16) -> Vec<u8> {
     ToScreen::Resize(size(width, height)).to_bytes().unwrap()
 }

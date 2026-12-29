@@ -26,7 +26,7 @@ use flow_platform_linux::{
     guard::Guard,
     headless::{HeadlessBackend, HeadlessDisplay},
     hyprland::Hyprland,
-    lock::LockWatch,
+    lock::{self, LockWatch},
     main_screen::MainScreen,
     pointer::PointerWatch,
     sound::{HostSound, restore_leftovers},
@@ -34,7 +34,7 @@ use flow_platform_linux::{
 };
 pub use flow_platform_linux::{host_name, menu, now, private_files::*, tray};
 
-use flow_proto::control::Capability;
+use flow_proto::control::{Capability, Special};
 
 use crate::{
     Command as HostCommand, display, input_failed, may_fall_asleep,
@@ -46,9 +46,20 @@ use crate::{
     serve::{self, SHOWN, serve},
 };
 
+/// From linux/input-event-codes.h.
+const CTRL_ALT_DEL: [u16; 3] = [29, 56, 111];
+
 /// Besides video, and input unless the user does not want that.
 pub fn capabilities(_managed: bool) -> Vec<Capability> {
-    vec![Capability::SOUND, Capability::RESIZE]
+    let mut all = vec![
+        Capability::SOUND,
+        Capability::RESIZE,
+        Capability::CTRL_ALT_DEL,
+    ];
+    if lock::is_installed() {
+        all.push(Capability::LOCK);
+    }
+    all
 }
 
 pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
@@ -72,7 +83,7 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
                     .and_then(|hyprland| Awake::start(&hyprland))
                     .inspect_err(may_fall_asleep);
                 // Before the display, so that it is dropped after it in any case.
-                let _lock = LockWatch::start(
+                let mut lock = LockWatch::start(
                     &Hyprland::from_env()?,
                     !args.view_only,
                     guard.line()?,
@@ -80,7 +91,7 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
                 )?;
                 let mut display = display::create(&backend, client.mode)?;
                 let sound = sound(args.speakers, client);
-                let result = show(&mut display, &options, client, stop);
+                let result = show(&mut display, &options, client, &mut lock, stop);
                 if let Some(sound) = sound {
                     say(&format!("sound: {} samples missed", sound.missed()));
                 }
@@ -114,6 +125,7 @@ fn show(
     display: &mut HeadlessDisplay,
     options: &serve::Options,
     client: &mut Show,
+    lock: &mut LockWatch,
     stop: &mut dyn FnMut() -> bool,
 ) -> Result<End, Box<dyn Error>> {
     let hyprland = Hyprland::from_env()?;
@@ -133,6 +145,12 @@ fn show(
     loop {
         let mut wanted = None;
         let end = stream(client, &mut capture, &mut encoder, || {
+            for special in client.specials() {
+                // The network part should not have passed it on.
+                if !options.view_only {
+                    act(special, client, lock);
+                }
+            }
             if changed.is_none_or(|at| at.elapsed() > SHOWN) {
                 wanted = client.new_size().filter(|mode| *mode != client.mode);
             }
@@ -168,6 +186,23 @@ fn show(
         picture = test_picture(&hyprland, &name, options)?;
         capture = ScreenCapture::start(&hyprland, &name)?;
         changed = Some(Instant::now());
+    }
+}
+
+fn act(special: Special, client: &Show, lock: &mut LockWatch) {
+    match special {
+        Special::Lock => {
+            let not = |e| say(&format!("this computer could not be locked: {e}"));
+            let done = move |result: Result<(), _>| match result {
+                Ok(()) => say("locked this computer for the client"),
+                Err(e) => not(e),
+            };
+            if let Err(e) = lock.lock(done) {
+                not(e);
+            }
+        }
+        // Linux does nothing special with them, but a desktop or a program may.
+        Special::CtrlAltDel => client.press(&CTRL_ALT_DEL),
     }
 }
 

@@ -12,7 +12,7 @@ use std::{
     cell::{Cell, RefCell},
     io::{self, Read, Write},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel},
     },
@@ -22,6 +22,7 @@ use std::{
 
 use flow_proto::{
     control::{Cover, Mode, Pointer, Special},
+    input::Input,
     link::{
         Frame, HEADER_LEN, MAX_TO_NETWORK, MAX_TO_SCREEN, Start, State, ToNetwork, ToScreen, header,
     },
@@ -396,7 +397,7 @@ fn sensible(bits: u32) -> u32 {
 /// What the reading thread knows about the current client.
 struct Client {
     state: Arc<Mutex<Shared>>,
-    inputs: Option<SyncSender<Arrived>>,
+    inputs: Option<Arc<SyncSender<Arrived>>>,
     heard: Heard,
 }
 
@@ -493,6 +494,8 @@ pub struct Show {
     writer: Writer,
     shared: Arc<Mutex<Shared>>,
     inputs: Option<Inputs>,
+    /// For keys that the client only asks for. Gone when the client is.
+    keys: Weak<SyncSender<Arrived>>,
     said: News,
 }
 
@@ -514,6 +517,8 @@ impl Show {
         let heard = Heard::default();
         heard.set(now());
         let (sender, arrived) = sync_channel(input::MAX_WAITING);
+        let sender = Arc::new(sender);
+        let keys = Arc::downgrade(&sender);
         let client = Client {
             state: shared.clone(),
             inputs: start.input.then_some(sender),
@@ -537,6 +542,7 @@ impl Show {
             writer,
             shared,
             inputs: start.input.then_some(inputs),
+            keys,
         };
         (client, show)
     }
@@ -588,6 +594,20 @@ impl Show {
     /// What the client wants done now, once for each wish.
     pub fn specials(&self) -> Vec<Special> {
         std::mem::take(&mut lock(&self.shared).specials)
+    }
+
+    /// Presses these keys together and lets go of them, after everything that the client has
+    /// done so far. Nothing happens if it may only watch.
+    pub fn press(&self, codes: &[u16]) {
+        let Some(keys) = self.keys.upgrade() else {
+            return;
+        };
+        let down = codes.iter().map(|code| (*code, true));
+        let up = codes.iter().rev().map(|code| (*code, false));
+        for (code, down) in down.chain(up) {
+            // Without room, the session is about to end, and that lets go of everything.
+            let _ = keys.try_send(Arrived::Input(Input::Key { code, down }));
+        }
     }
 
     /// Why the client is gone, if it is.

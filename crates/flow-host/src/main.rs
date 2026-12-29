@@ -217,7 +217,10 @@ impl ServeArgs {
     /// `managed` is for the installed host.
     fn network(&self, managed: bool) -> network::Options {
         let mut capabilities = system::capabilities(managed);
-        if !self.view_only {
+        if self.view_only {
+            let hands = [Capability::LOCK, Capability::CTRL_ALT_DEL];
+            capabilities.retain(|one| !hands.contains(one));
+        } else {
             capabilities.push(Capability::INPUT);
         }
         network::Options {

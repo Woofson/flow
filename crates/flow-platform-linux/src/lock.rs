@@ -6,6 +6,7 @@
 //! only locked after the virtual display is gone, and Hyprland is asked whether it worked.
 
 use std::{
+    ffi::OsStr,
     fs::{self, File},
     io::Write,
     sync::{
@@ -26,6 +27,7 @@ use crate::{
 
 /// How often the watch looks. Unlocking takes hyprlock longer than this.
 const LOOK: Duration = Duration::from_millis(250);
+const LOCK_SCREEN: &str = "hyprlock";
 /// How many lock screens to start before giving up.
 const TRIES: u32 = 2;
 const TIMES: Times = Times {
@@ -44,6 +46,7 @@ pub struct LockWatch {
     hyprland: Hyprland,
     was: Arc<AtomicBool>,
     watch: Option<(Sender<()>, JoinHandle<()>)>,
+    locking: Option<JoinHandle<()>>,
     helper: File,
     report: Box<dyn Fn(Result<bool, Error>)>,
 }
@@ -87,10 +90,38 @@ impl LockWatch {
             hyprland: hyprland.clone(),
             was,
             watch,
+            locking: None,
             helper,
             report: Box::new(report),
         })
     }
+
+    /// Locks the desktop now, without waiting for it, because the client wants that.
+    /// `done` hears whether it worked. If the client leaves before that, dropping this
+    /// sees to it.
+    pub fn lock(
+        &mut self,
+        done: impl FnOnce(Result<(), Error>) + Send + 'static,
+    ) -> Result<(), Error> {
+        if self.locking.as_ref().is_some_and(|l| !l.is_finished()) {
+            return Ok(());
+        }
+        self.was.store(true, Ordering::Relaxed);
+        let _ = self.helper.write_all(&[guard::LOCK_AGAIN]);
+        let hyprland = self.hyprland.clone();
+        let thread = thread::Builder::new().name("locking".into());
+        self.locking = Some(thread.spawn(move || done(settle(&hyprland, true).map(drop)))?);
+        Ok(())
+    }
+}
+
+/// Whether there is a lock screen to start.
+pub fn is_installed() -> bool {
+    std::env::var_os("PATH").is_some_and(|path| has_lock_screen(&path))
+}
+
+fn has_lock_screen(path: &OsStr) -> bool {
+    std::env::split_paths(path).any(|dir| dir.join(LOCK_SCREEN).is_file())
 }
 
 impl Drop for LockWatch {
@@ -99,6 +130,10 @@ impl Drop for LockWatch {
             // It must not see the lock that starts below.
             drop(stop);
             let _ = thread.join();
+        }
+        // Two at once would end each other's lock screens.
+        if let Some(locking) = self.locking.take() {
+            let _ = locking.join();
         }
         (self.report)(settle(&self.hyprland, self.was.load(Ordering::Relaxed)));
         // Only now, so that the helper goes on if the host is killed before.
@@ -202,7 +237,7 @@ impl Desktop for Hyprland {
     }
 
     fn start_lock_screen(&self) -> Result<(), Error> {
-        self.start_program("hyprlock")
+        self.start_program(LOCK_SCREEN)
     }
 
     fn kill(&self, lock_screen: Pid) {
@@ -216,6 +251,17 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use super::*;
+
+    #[test]
+    fn a_lock_screen_is_found_in_any_folder() {
+        let dir = std::env::temp_dir().join(format!("flow-lock-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = std::env::join_paths(["/nowhere".as_ref(), dir.as_path()]).unwrap();
+        assert!(!has_lock_screen(&path));
+        fs::write(dir.join(LOCK_SCREEN), "").unwrap();
+        assert!(has_lock_screen(&path));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     const FAST: Times = Times {
         complete: Duration::from_millis(40),
