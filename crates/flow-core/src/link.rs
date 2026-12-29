@@ -21,7 +21,7 @@ use std::{
 };
 
 use flow_proto::{
-    control::{Cover, Mode, Pointer},
+    control::{Cover, Mode, Pointer, Special},
     link::{
         Frame, HEADER_LEN, MAX_TO_NETWORK, MAX_TO_SCREEN, Start, State, ToNetwork, ToScreen, header,
     },
@@ -404,6 +404,8 @@ struct Shared {
     state: State,
     /// The newest one that nobody has looked at.
     new_size: Option<DisplayMode>,
+    /// What the client wants done, each at most once.
+    specials: Vec<Special>,
     gone: Option<String>,
 }
 
@@ -439,6 +441,12 @@ fn arrived(
         (ToScreen::Resize(mode), Some(client)) => {
             let mode = DisplayMode::try_from(mode).map_err(|e| e.to_string())?;
             lock(&client.state).new_size = Some(mode);
+        }
+        (ToScreen::Special(special), Some(client)) => {
+            let specials = &mut lock(&client.state).specials;
+            if !specials.contains(&special) {
+                specials.push(special);
+            }
         }
         (ToScreen::Input(input), Some(client)) => client.pass(Arrived::Input(input)),
         (ToScreen::Motion(motion), Some(client)) => client.pass(Arrived::Motion(motion)),
@@ -500,6 +508,7 @@ impl Show {
         let shared = Arc::new(Mutex::new(Shared {
             state,
             new_size: None,
+            specials: Vec::new(),
             gone: None,
         }));
         let heard = Heard::default();
@@ -574,6 +583,11 @@ impl Show {
     /// only the newest one counts.
     pub fn new_size(&self) -> Option<DisplayMode> {
         lock(&self.shared).new_size.take()
+    }
+
+    /// What the client wants done now, once for each wish.
+    pub fn specials(&self) -> Vec<Special> {
+        std::mem::take(&mut lock(&self.shared).specials)
     }
 
     /// Why the client is gone, if it is.

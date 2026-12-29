@@ -10,7 +10,7 @@ use std::{
 
 use flow_proto::{
     assemble::Frame,
-    control::{Capability, Cover, Message, Mode, Numbers, Pointer},
+    control::{Capability, Cover, Message, Mode, Numbers, Pointer, Special},
     sound,
 };
 use tokio::{sync::Notify, time};
@@ -45,6 +45,8 @@ pub struct Wishes {
     every: AtomicU16,
     resize: Notify,
     size: Mutex<Option<Mode>>,
+    special: Notify,
+    specials: Mutex<Vec<Special>>,
 }
 
 impl Wishes {
@@ -66,6 +68,15 @@ impl Wishes {
     pub fn resize(&self, mode: Mode) {
         *self.size.lock().unwrap_or_else(PoisonError::into_inner) = Some(mode);
         self.resize.notify_one();
+    }
+
+    /// The host should do this once. One that has not offered it never hears of it.
+    pub fn special(&self, special: Special) {
+        let mut all = self.specials.lock().unwrap_or_else(PoisonError::into_inner);
+        if !all.contains(&special) {
+            all.push(special);
+        }
+        self.special.notify_one();
     }
 }
 
@@ -106,7 +117,8 @@ pub async fn view(
     wishes: &Wishes,
     mut event: impl FnMut(Event),
 ) -> Error {
-    let can_resize = session.peer.capabilities.contains(&Capability::RESIZE);
+    let can = session.peer.capabilities.clone();
+    let can_resize = can.contains(&Capability::RESIZE);
     let Session {
         mut sender,
         mut receiver,
@@ -233,6 +245,19 @@ pub async fn view(
                     Some(mode) if can_resize => sender.send(&Message::Resize { mode }).await,
                     _ => Ok(()),
                 }
+            }
+            () = wishes.special.notified() => {
+                let all = {
+                    let mut all = wishes.specials.lock().unwrap_or_else(PoisonError::into_inner);
+                    std::mem::take(&mut *all)
+                };
+                let mut result = Ok(());
+                for special in all.into_iter().filter(|special| can.contains(&special.needs())) {
+                    if result.is_ok() {
+                        result = sender.send(&Message::Special(special)).await;
+                    }
+                }
+                result
             }
             () = wishes.keyframe.notified() => {
                 if let Some((_, picture)) = &mut picture {

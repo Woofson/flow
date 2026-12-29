@@ -177,6 +177,8 @@ pub struct Peer {
 /// A connection on which both sides have said hello.
 pub struct Session {
     pub peer: Peer,
+    /// What this side has offered to the other one.
+    pub offered: Vec<Capability>,
     pub sender: Sender,
     pub receiver: Receiver,
     pub datagrams: Datagrams,
@@ -275,7 +277,7 @@ impl Attempt {
                 return Err(Error::Version(version));
             }
             sender.send(&offer.hello()).await?;
-            Session::new(connection, sender, receiver, version, capabilities)
+            Session::new(connection, &offer, sender, receiver, version, capabilities)
         };
         let result = timeout(SETUP_LIMIT, setup)
             .await
@@ -323,7 +325,7 @@ pub async fn connect(
         if !offer.version.works_with(version) {
             return Err(Error::Version(version));
         }
-        Session::new(connection, sender, receiver, version, capabilities)
+        Session::new(connection, offer, sender, receiver, version, capabilities)
     };
     let result = timeout(SETUP_LIMIT, setup)
         .await
@@ -334,6 +336,7 @@ pub async fn connect(
 impl Session {
     fn new(
         connection: quinn::Connection,
+        offer: &Offer,
         sender: Sender,
         receiver: Receiver,
         version: Version,
@@ -351,6 +354,7 @@ impl Session {
         };
         Ok(Self {
             peer,
+            offered: offer.capabilities.clone(),
             sender,
             receiver,
             datagrams: Datagrams(connection),

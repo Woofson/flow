@@ -13,7 +13,9 @@ use std::{
 };
 
 use flow_proto::{
-    control::{Capability, HostTimes, MAX_TEXT, MAX_TIMES, Message, Mode, Numbers, Pointer},
+    control::{
+        Capability, HostTimes, MAX_TEXT, MAX_TIMES, Message, Mode, Numbers, Pointer, Special,
+    },
     input::Input,
     link::{Frame, Start, State, ToNetwork, ToScreen},
     video::{DEFAULT_PIECE, FrameInfo, HEADER_LEN, Packetizer, Profile},
@@ -87,6 +89,8 @@ pub struct Live {
     every: Arc<AtomicU16>,
     /// The size that the client wants now, until it was passed on.
     new_size: NewSize,
+    /// What the client wants done, until it was passed on.
+    specials: Specials,
     packetizer: Packetizer,
     next: u32,
     last_key: Option<u32>,
@@ -103,6 +107,8 @@ pub struct Live {
 }
 
 type NewSize = Arc<Mutex<Option<Mode>>>;
+/// Each at most once.
+type Specials = Arc<Mutex<Vec<Special>>>;
 
 /// The newest news of one kind. `None` until there is any.
 type News<T> = Arc<watch::Sender<Option<T>>>;
@@ -161,6 +167,7 @@ impl Live {
         };
         let Session {
             peer,
+            offered,
             sender,
             receiver,
             datagrams,
@@ -168,6 +175,12 @@ impl Live {
         let asked = Arc::new(AtomicU64::new(NOTHING));
         let every = Arc::new(AtomicU16::new(1));
         let new_size = NewSize::default();
+        let specials = Specials::default();
+        // Who may not use the keys may not do this either.
+        let controls = [&offered, &peer.capabilities]
+            .iter()
+            .all(|side| side.contains(&Capability::INPUT));
+        let allowed = if controls { offered } else { Vec::new() };
         let (orders, inbox) = mpsc::channel(8);
         let (look, looks) = watch::channel(None);
         let (held, holds) = watch::channel(None);
@@ -202,6 +215,8 @@ impl Live {
                 asked: asked.clone(),
                 every: every.clone(),
                 new_size: new_size.clone(),
+                specials: specials.clone(),
+                allowed,
                 heard,
                 nudge,
             },
@@ -218,6 +233,7 @@ impl Live {
             asked,
             every,
             new_size,
+            specials,
             packetizer: Packetizer::default(),
             next: 0,
             last_key: None,
@@ -593,6 +609,17 @@ impl Live {
                     }
                 }
             }
+            // The first part does it, whoever has the screen. If that is not there, nobody
+            // does it later, when the client does not expect it any more.
+            let specials = std::mem::take(&mut *lock(&self.specials));
+            if let Some(side) = &screen {
+                for special in specials {
+                    let told = side.writer.to_screen(&ToScreen::Special(special));
+                    if !end.is_changing() {
+                        told?;
+                    }
+                }
+            }
             busy = self.is_busy(time);
             bits = self.new_bitrate(time).unwrap_or(bits);
             let new = State {
@@ -708,6 +735,9 @@ struct Told {
     asked: Arc<AtomicU64>,
     every: Arc<AtomicU16>,
     new_size: NewSize,
+    specials: Specials,
+    /// What the client may ask for.
+    allowed: Vec<Capability>,
     heard: Heard,
     nudge: Nudge,
 }
@@ -744,6 +774,17 @@ async fn control(
                     // An impossible size changes nothing.
                     if DisplayMode::try_from(mode).is_ok() {
                         *lock(&told.new_size) = Some(mode);
+                        told.nudge.wake();
+                    }
+                    Ok(())
+                }
+                Ok(Message::Special(special)) => {
+                    if told.allowed.contains(&special.needs()) {
+                        let mut all = lock(&told.specials);
+                        if !all.contains(&special) {
+                            all.push(special);
+                        }
+                        drop(all);
                         told.nudge.wake();
                     }
                     Ok(())

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use crate::{
     Error,
-    control::{Cover, MAX_TEXT, Message, Mode, Pointer},
+    control::{Cover, MAX_TEXT, Message, Mode, Pointer, Special},
     input::{Input, Motion},
     read::Reader,
     video::MAX_FRAME,
@@ -34,6 +34,7 @@ const MOTION: u8 = 6;
 const HEARD: u8 = 7;
 const GONE: u8 = 8;
 const RESIZE: u8 = 9;
+const SPECIAL: u8 = 10;
 
 const FRAME: u8 = 1;
 const SOUND: u8 = 2;
@@ -63,6 +64,8 @@ pub enum ToScreen {
     /// The client wants the screen in this size from now on. If the pictures get another size
     /// than before, `Showing` says which.
     Resize(Mode),
+    /// The client wants this once, and is allowed to.
+    Special(Special),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,6 +231,7 @@ impl ToScreen {
             Self::Heard(when) => message(HEARD, &micros(*when).to_be_bytes()),
             Self::Gone(why) => message(GONE, text(why)),
             Self::Resize(mode) => message(RESIZE, &mode.to_bytes().collect::<Vec<_>>()),
+            Self::Special(special) => message(SPECIAL, &[special.to_byte()]),
         })
     }
 
@@ -269,6 +273,7 @@ impl ToScreen {
             MOTION => return Motion::from_datagram(body).map(Self::Motion),
             HEARD => Self::Heard(Duration::from_micros(reader.u64()?)),
             RESIZE => Self::Resize(Mode::read(&mut reader)?),
+            SPECIAL => Self::Special(Special::from_byte(reader.u8()?)?),
             _ => return Err(Error::Invalid("message type")),
         };
         empty(&reader)?;

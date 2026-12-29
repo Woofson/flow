@@ -19,7 +19,7 @@ use flow_core::{
     view::{Event, Wishes, view},
 };
 use flow_proto::{
-    control::{Capability, Cover, Mode},
+    control::{Capability, Cover, Message, Mode, Special},
     input::{Button, Input},
     link::{Frame, HEADER_LEN, MAX_TO_SCREEN, Start, State, ToNetwork, ToScreen, header},
 };
@@ -694,9 +694,15 @@ async fn a_client_gets_another_size_during_the_session() {
         assert!(matches!(start, ToScreen::Start(s) if s.mode == size(1998, 802)));
         seen.wait_for("size 1998x802@60");
         second.say(&ToNetwork::End("enough".into()));
+        hands
     });
-    steps.await.unwrap();
-    assert!(matches!(relay.await.unwrap(), Ended::Here(why) if why == "enough"));
+    // Without them, the client would end the session at the same time.
+    let _hands = steps.await.unwrap();
+    let ended = relay.await.unwrap();
+    assert!(
+        matches!(&ended, Ended::Here(why) if why == "enough"),
+        "{ended:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -722,6 +728,122 @@ async fn a_host_that_cannot_change_the_size_is_not_asked() {
     });
     steps.await.unwrap();
     relay.await.unwrap();
+}
+
+const BOTH: [Capability; 2] = [Capability::LOCK, Capability::CTRL_ALT_DEL];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_can_ask_for_what_the_host_offers() {
+    // The host cannot do the second one.
+    let (host, address) = host_that_can(&[Capability::LOCK]);
+    let id = Identity::generate().unwrap().0;
+    let wishes = Arc::new(Wishes::default());
+    let connected = client_with_wishes(&host, address, &id, Seen::default(), wishes.clone());
+    let (session, _viewing, hands) = connected.await;
+    let end = NetworkEnd::changing();
+    let others = end.others();
+    let (input, output, mut first) = part();
+    others.first(input, output).unwrap();
+    let live = Live::begin(session, 1_000_000, now, end.nudge());
+    let live = live.await.unwrap();
+    let relay = task::spawn_blocking(move || live.relay(&end, "me").unwrap().0);
+    let steps = task::spawn_blocking(move || {
+        first.wait_for(|m| matches!(m, ToScreen::Start(_)));
+        let special = |part: &Part| match part.wait_for(|m| matches!(m, ToScreen::Special(_))) {
+            ToScreen::Special(special) => special,
+            _ => unreachable!(),
+        };
+        wishes.special(Special::CtrlAltDel);
+        wishes.special(Special::Lock);
+        assert_eq!(special(&first), Special::Lock);
+        // Again, and also while another part has the screen.
+        let (input, output, other) = part();
+        others.add(input, output).unwrap();
+        other.wait_for(|m| matches!(m, ToScreen::Start(_)));
+        wishes.special(Special::Lock);
+        assert_eq!(special(&first), Special::Lock);
+        hands.key(30, true);
+        let next = other.wait_for(|m| matches!(m, ToScreen::Special(_)) || is_key(m, 30));
+        assert!(is_key(&next, 30));
+        first.say(&ToNetwork::End("enough".into()));
+    });
+    steps.await.unwrap();
+    relay.await.unwrap();
+}
+
+/// The client asks although nobody has offered it anything.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_may_only_watch_cannot_ask_for_anything() {
+    let input = Capability::INPUT;
+    for (at_host, at_client) in [
+        (vec![Capability::HEVC, BOTH[0], BOTH[1]], vec![input]),
+        (vec![Capability::HEVC, BOTH[0], BOTH[1], input], vec![]),
+        (vec![Capability::HEVC, input], vec![input]),
+    ] {
+        let local = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+        let host = Host::listen(local, host_key(), Offer::new(at_host), |_| true).unwrap();
+        let address = host.address().unwrap();
+        let id = Identity::generate().unwrap().0;
+        let offer = Offer::new([vec![Capability::HEVC], at_client].concat());
+        let (key, next) = (host_key().fingerprint(), async {
+            host.next().await.unwrap().finish().await
+        });
+        let (session, client) = tokio::join!(next, connect(address, key, &id, &offer));
+        let mut client = client.unwrap();
+        client
+            .sender
+            .send(&Message::Start { mode: MODE })
+            .await
+            .unwrap();
+        let (input, output, mut first) = part();
+        let end = NetworkEnd::new(input, output).unwrap();
+        let live = Live::begin(session.unwrap(), 1_000_000, now, end.nudge());
+        let live = live.await.unwrap();
+        let relay = task::spawn_blocking(move || live.relay(&end, "me").unwrap().0);
+        for message in [
+            Message::Special(Special::Lock),
+            Message::Special(Special::CtrlAltDel),
+            // To see that the others were read.
+            Message::Resize {
+                mode: size(1280, 720),
+            },
+        ] {
+            client.sender.send(&message).await.unwrap();
+        }
+        let steps = task::spawn_blocking(move || {
+            let asks = |m: &ToScreen| matches!(m, ToScreen::Special(_) | ToScreen::Resize(_));
+            let next = first.wait_for(asks);
+            assert_eq!(next, ToScreen::Resize(size(1280, 720)));
+            first.say(&ToNetwork::End("enough".into()));
+        });
+        steps.await.unwrap();
+        relay.await.unwrap();
+    }
+}
+
+#[test]
+fn a_wish_counts_once_and_a_wrong_one_ends_the_link() {
+    let (mut network, end, _other) = raw();
+    network.write_all(&start()).unwrap();
+    let show = end.next(SOON).unwrap().unwrap();
+    assert_eq!(show.specials(), []);
+    let mut special = ToScreen::Special(Special::Lock).to_bytes().unwrap();
+    let all = [special.clone(), special.clone(), resize_to(800, 600)];
+    network.write_all(&all.concat()).unwrap();
+    let begin = Instant::now();
+    while show.new_size().is_none() {
+        assert!(begin.elapsed() < SOON);
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(show.specials(), [Special::Lock]);
+    assert_eq!(show.specials(), []);
+    *special.last_mut().unwrap() = 99;
+    network.write_all(&special).unwrap();
+    assert!(end.next(SOON).is_err());
+}
+
+fn resize_to(width: u16, height: u16) -> Vec<u8> {
+    ToScreen::Resize(size(width, height)).to_bytes().unwrap()
 }
 
 #[test]

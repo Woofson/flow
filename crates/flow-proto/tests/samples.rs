@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use flow_proto::{
     assemble::Assembler,
-    control::{Capability, Cover, HostTimes, Message, Mode, Numbers, Pointer, Version},
+    control::{Capability, Cover, HostTimes, Message, Mode, Numbers, Pointer, Special, Version},
     input::{At, Button, Input, Motion},
     sound,
     video::{FrameInfo, Packet, Packetizer, Profile},
@@ -161,6 +161,10 @@ fn stream_messages() {
         (recover, include_str!("samples/recover.hex")),
         (rate, include_str!("samples/rate.hex")),
         (resize, include_str!("samples/resize.hex")),
+        (
+            Message::Special(Special::CtrlAltDel),
+            include_str!("samples/special.hex"),
+        ),
     ] {
         let sample = bytes(sample);
         assert_eq!(message.to_bytes().unwrap(), sample);

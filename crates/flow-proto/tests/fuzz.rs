@@ -10,7 +10,7 @@ use flow_proto::{
     assemble::{Assembler, MAX_PENDING},
     control::{
         Capability, Cover, HostTimes, MAX_CAPABILITIES, MAX_POINTER, MAX_TEXT, MAX_TIMES, Message,
-        Mode, Numbers, Pointer, VERSION,
+        Mode, Numbers, Pointer, Special, VERSION,
     },
     input::{self, At, Button, Input, Motion},
     link::{self, Frame, MAX_TO_NETWORK, MAX_TO_SCREEN, Start, State, ToNetwork, ToScreen},
@@ -61,6 +61,14 @@ fn cover(number: u64) -> Option<Cover> {
     covers.get(number as usize % 4).copied()
 }
 
+fn special(lock: bool) -> Special {
+    if lock {
+        Special::Lock
+    } else {
+        Special::CtrlAltDel
+    }
+}
+
 fn setting(name: &str, default: u64) -> u64 {
     env::var(name).map_or(default, |value| value.parse().expect(name))
 }
@@ -83,7 +91,10 @@ fn control_messages() {
             refresh_hz: random.next() as u16,
         };
         let number = random.next() as u32;
-        let mut data = match random.below(15) {
+        let mut data = match random.below(16) {
+            15 => Message::Special(special(number.is_multiple_of(2)))
+                .to_bytes()
+                .unwrap(),
             14 => Message::Resize { mode }.to_bytes().unwrap(),
             13 => Message::Covered(cover(number.into())).to_bytes().unwrap(),
             12 => Message::Held(number.is_multiple_of(2)).to_bytes().unwrap(),
@@ -176,6 +187,7 @@ fn control_messages() {
                 Message::Pointer(None)
                 | Message::Held(_)
                 | Message::Covered(_)
+                | Message::Special(_)
                 | Message::Ping { .. }
                 | Message::Pong { .. }
                 | Message::Start { .. }
@@ -284,7 +296,8 @@ fn messages_between_the_parts_of_the_host() {
             number: number as u32,
             at: At::Moved { x: -1, y: 1 },
         };
-        let message = match random.below(9) {
+        let message = match random.below(10) {
+            8 => ToScreen::Special(special(odd)),
             0 => ToScreen::Ready,
             1 => ToScreen::Failed(text.clone()),
             2 => ToScreen::Start(Start {

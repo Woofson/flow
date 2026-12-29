@@ -68,6 +68,7 @@ One protocol serves every client. Native clients use raw QUIC and the web client
 
 - **Versioning:** the handshake exchanges major and minor versions plus a capability list. A different major version refuses with a clear message. Unknown message types are skipped.
 - **Size:** the client may ask for another screen size while video runs, if the host says that it can do that. Only the newest wish counts, and the host answers with the size it really has.
+- **Lock and Ctrl+Alt+Del:** the computer in front of the user keeps these keys for itself, so the client asks the host with a message. The host says which of them it can do, and ignores clients that may only watch.
 - **Video packet header:** stream ID, frame number, packet index, packet counts, frame type, capture timestamp and profile flags.
 - **Packet size:** start at 1,100 bytes of payload so packets fit inside NetBird's WireGuard tunnel, then raise it if the path allows.
 - **Loss:** Reed-Solomon error correction first. If a frame is still lost, the client asks for recovery and the host encodes from an older good frame, or sends a keyframe.

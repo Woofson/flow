@@ -6,7 +6,7 @@
 
 use crate::{Error, read::Reader};
 
-pub const VERSION: Version = Version { major: 0, minor: 7 };
+pub const VERSION: Version = Version { major: 0, minor: 8 };
 pub const MAX_BODY: usize = 64 * 1024;
 pub const MAX_CAPABILITIES: usize = 256;
 pub const MAX_TEXT: usize = 1024;
@@ -35,6 +35,8 @@ const HELD: u16 = 13;
 const COVERED: u16 = 14;
 // Since version 0.7.
 const RESIZE: u16 = 15;
+// Since version 0.8.
+const SPECIAL: u16 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {
@@ -65,6 +67,10 @@ impl Capability {
     pub const SOUND: Self = Self(6);
     /// The host can give its screen another size while video runs.
     pub const RESIZE: Self = Self(7);
+    /// The host can lock itself.
+    pub const LOCK: Self = Self(8);
+    /// The host can do what Ctrl+Alt+Del does there.
+    pub const CTRL_ALT_DEL: Self = Self(9);
 }
 
 /// Size and refresh rate of a picture. Any numbers can come from the network, so check
@@ -105,6 +111,39 @@ impl Cover {
             2 => Ok(Some(Self::Locked)),
             3 => Ok(Some(Self::Administrator)),
             _ => Err(Error::Invalid("cover")),
+        }
+    }
+}
+
+/// What the computer in front of the user does itself when its keys are pressed, so that the
+/// host has to be asked for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Special {
+    Lock,
+    CtrlAltDel,
+}
+
+impl Special {
+    /// What a host has to offer for this.
+    pub fn needs(self) -> Capability {
+        match self {
+            Self::Lock => Capability::LOCK,
+            Self::CtrlAltDel => Capability::CTRL_ALT_DEL,
+        }
+    }
+
+    pub(crate) fn to_byte(self) -> u8 {
+        match self {
+            Self::Lock => 1,
+            Self::CtrlAltDel => 2,
+        }
+    }
+
+    pub(crate) fn from_byte(byte: u8) -> Result<Self, Error> {
+        match byte {
+            1 => Ok(Self::Lock),
+            2 => Ok(Self::CtrlAltDel),
+            _ => Err(Error::Invalid("special keys")),
         }
     }
 }
@@ -197,6 +236,9 @@ pub enum Message {
     /// size changes, and may name another size, if the host does not have this one. Nothing
     /// comes if the size stays the same.
     Resize { mode: Mode },
+    /// The client wants this once. Only for hosts with [`Capability::INPUT`] and what
+    /// [`Special::needs`] says. Others ignore it, and nothing comes back.
+    Special(Special),
     /// A type that this version does not know. To be skipped.
     Unknown(u16),
 }
@@ -397,6 +439,10 @@ impl Message {
                 body.extend(mode.to_bytes());
                 RESIZE
             }
+            Self::Special(special) => {
+                body.push(special.to_byte());
+                SPECIAL
+            }
             Self::Unknown(_) => return Err(Error::Invalid("message type")),
         };
         let mut message = Vec::with_capacity(HEADER_LEN + body.len());
@@ -501,6 +547,7 @@ impl Message {
             RESIZE => Self::Resize {
                 mode: Mode::read(&mut body)?,
             },
+            SPECIAL => Self::Special(Special::from_byte(body.u8()?)?),
             other => Self::Unknown(other),
         };
         Ok(Some((message, HEADER_LEN + len)))
