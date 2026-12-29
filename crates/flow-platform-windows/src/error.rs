@@ -21,6 +21,8 @@ pub enum Error {
     Screens(&'static str, u32),
     /// There is no screen with this name.
     NoScreen(String),
+    /// Pictures of this size cannot be sent.
+    Size(u32, u32),
     /// The captured screen is gone.
     Ended,
     /// The captured screen changed its size.
@@ -61,6 +63,11 @@ impl fmt::Display for Error {
             Self::Device(what, code) => write!(f, "cannot {what} the display device: error {code}"),
             Self::Screens(what, code) => write!(f, "cannot {what} the screens: error {code}"),
             Self::NoScreen(name) => write!(f, "there is no screen {name}"),
+            Self::Size(width, height) => write!(
+                f,
+                "the screen has {width}x{height} pixels, and only even numbers from 128 to \
+                 8192 work"
+            ),
             Self::Ended => f.write_str("the captured screen is gone"),
             Self::Changed => f.write_str("the captured screen changed its size"),
             Self::Graphics(what, e) => write!(f, "cannot {what}: {e}"),

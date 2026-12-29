@@ -9,8 +9,8 @@ use std::{env, time::Duration};
 use flow_proto::{
     assemble::{Assembler, MAX_PENDING},
     control::{
-        Capability, HostTimes, MAX_CAPABILITIES, MAX_POINTER, MAX_TEXT, MAX_TIMES, Message, Mode,
-        Numbers, Pointer, VERSION,
+        Capability, Cover, HostTimes, MAX_CAPABILITIES, MAX_POINTER, MAX_TEXT, MAX_TIMES, Message,
+        Mode, Numbers, Pointer, VERSION,
     },
     input::{self, At, Button, Input, Motion},
     link::{self, Frame, MAX_TO_NETWORK, MAX_TO_SCREEN, Start, State, ToNetwork, ToScreen},
@@ -56,6 +56,10 @@ impl Random {
     }
 }
 
+fn cover(number: u64) -> Option<Cover> {
+    [None, Some(Cover::Prompt), Some(Cover::Locked)][number as usize % 3]
+}
+
 fn setting(name: &str, default: u64) -> u64 {
     env::var(name).map_or(default, |value| value.parse().expect(name))
 }
@@ -78,7 +82,8 @@ fn control_messages() {
             refresh_hz: random.next() as u16,
         };
         let number = random.next() as u32;
-        let mut data = match random.below(13) {
+        let mut data = match random.below(14) {
+            13 => Message::Covered(cover(number.into())).to_bytes().unwrap(),
             12 => Message::Held(number.is_multiple_of(2)).to_bytes().unwrap(),
             11 => {
                 let (width, height) = (1 + random.below(127), 1 + random.below(127));
@@ -168,6 +173,7 @@ fn control_messages() {
                 }
                 Message::Pointer(None)
                 | Message::Held(_)
+                | Message::Covered(_)
                 | Message::Ping { .. }
                 | Message::Pong { .. }
                 | Message::Start { .. }
@@ -314,7 +320,13 @@ fn messages_between_the_parts_of_the_host() {
         }
 
         let len = 1 + random.below(300);
-        let message = match random.below(5) {
+        let message = match random.below(7) {
+            5 => ToNetwork::Showing(Mode {
+                width: number as u16,
+                height: 1,
+                refresh_hz: 2,
+            }),
+            6 => ToNetwork::Covered(cover(number)),
             0 => {
                 let time = Duration::from_micros(number);
                 let frame = Frame {

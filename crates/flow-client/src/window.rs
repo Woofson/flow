@@ -21,7 +21,7 @@ use flow_core::{
     view::{Event, Trouble, Wishes, view},
 };
 use flow_decode::{Bar, Method, Pane, Tone, Tool};
-use flow_proto::control::{Capability, Mode, Pointer};
+use flow_proto::control::{Capability, Cover, Mode, Pointer};
 use tokio::{runtime::Runtime, sync::oneshot, task::AbortHandle, time};
 use winit::{
     application::ApplicationHandler,
@@ -336,6 +336,7 @@ impl App {
                 skipping: false,
                 next,
                 trouble: None,
+                cover: None,
                 pictures: false,
                 explain,
                 takes_input,
@@ -647,6 +648,8 @@ struct Receiver {
     /// What we wait for before the first picture: a title and more about it.
     next: (&'static str, String),
     trouble: Option<Trouble>,
+    /// What the host can neither show nor control at the moment.
+    cover: Option<Cover>,
     /// Whether there was a picture already.
     pictures: bool,
     explain: bool,
@@ -655,6 +658,25 @@ struct Receiver {
 }
 
 impl Receiver {
+    /// The picture stands still, and only somebody at the host can go on.
+    fn show_cover(&self, board: &Board) {
+        let (title, text) = match self.cover {
+            None => return,
+            Some(Cover::Prompt) => (
+                "Windows asks for permission",
+                "Somebody has to answer at that computer. Remote can only do it if it is \
+                 installed there",
+            ),
+            Some(Cover::Locked) => (
+                "That computer is locked",
+                "Somebody has to unlock it there. Remote can only do it if it is installed \
+                 there",
+            ),
+        };
+        say(title);
+        board.waiting(title, text, now());
+    }
+
     fn receive(&mut self, event: Event, wishes: &Wishes, board: &Board) {
         match event {
             Event::Started { codec, mode } => {
@@ -663,8 +685,11 @@ impl Receiver {
                 let mode = format!("{}x{}@{}", mode.width, mode.height, mode.refresh_hz);
                 say(&format!("the host sends {mode}"));
                 let text = format!("The host sends {mode} Hz");
-                self.next = ("Waiting for the first picture", text);
-                board.waiting(self.next.0, &self.next.1, now());
+                // Later, only the size is new.
+                if !self.pictures {
+                    self.next = ("Waiting for the first picture", text);
+                    board.waiting(self.next.0, &self.next.1, now());
+                }
             }
             // Goes to the window or the speakers.
             Event::Pointer(_) | Event::Held(_) | Event::Sound(..) => {}
@@ -697,9 +722,19 @@ impl Receiver {
                 };
                 say(text);
                 board.say(Tone::Success, text, now());
+                self.show_cover(board);
             }
             // Without a picture, the window would be black and say nothing.
             Event::Trouble(None) => board.waiting(self.next.0, &self.next.1, now()),
+            Event::Covered(cover) => {
+                if std::mem::replace(&mut self.cover, cover) == cover {
+                    return;
+                }
+                if cover.is_none() && self.pictures && self.trouble.is_none() {
+                    board.clear();
+                }
+                self.show_cover(board);
+            }
             Event::Trouble(Some(trouble)) => {
                 self.trouble = Some(trouble);
                 let (title, text) = match trouble {
@@ -724,6 +759,7 @@ impl Receiver {
                     if self.explain {
                         board.explain();
                     }
+                    self.show_cover(board);
                     if self.takes_input {
                         let text = "gives the mouse and keyboard back";
                         board.say_keys(Tone::Info, RELEASE_KEYS, text, now());
@@ -1001,6 +1037,7 @@ mod tests {
             skipping: false,
             next: ("Preparing", String::new()),
             trouble: None,
+            cover: None,
             pictures: false,
             explain: false,
             takes_input: false,
@@ -1019,6 +1056,35 @@ mod tests {
     }
 
     #[test]
+    fn what_covers_the_desktop_is_told_until_it_is_gone() {
+        let (frames, _waiting) = sync_channel(1);
+        let (wishes, board) = (Wishes::default(), Board::default());
+        let mut receiver = Receiver {
+            frames,
+            pace: Arc::default(),
+            meter: Arc::new(Meter::new(String::new())),
+            load: Arc::default(),
+            skipping: false,
+            next: ("Preparing", String::new()),
+            trouble: None,
+            cover: None,
+            pictures: true,
+            explain: false,
+            takes_input: false,
+        };
+        let mut after = |event| {
+            receiver.receive(event, &wishes, &board);
+            board.notice(now()).card.map(|card| card.title)
+        };
+        let locked = after(Event::Covered(Some(Cover::Locked)));
+        assert!(locked.is_some());
+        assert_ne!(after(Event::Trouble(Some(Trouble::Silent))), locked);
+        assert_eq!(after(Event::Trouble(None)), locked);
+        assert_ne!(after(Event::Covered(Some(Cover::Prompt))), locked);
+        assert_eq!(after(Event::Covered(None)), None);
+    }
+
+    #[test]
     fn after_a_frame_that_did_not_fit_only_a_keyframe_is_passed_on() {
         let (frames, waiting) = sync_channel(1);
         let (wishes, board) = (Wishes::default(), Board::default());
@@ -1030,6 +1096,7 @@ mod tests {
             skipping: false,
             next: Default::default(),
             trouble: None,
+            cover: None,
             pictures: false,
             explain: false,
             takes_input: false,

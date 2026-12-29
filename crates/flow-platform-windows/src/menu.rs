@@ -34,8 +34,8 @@ fn files() -> io::Result<[PathBuf; 2]> {
     Ok([programs.join("Remote Host.lnk"), settings.join("host.ico")])
 }
 
-/// Adds the entry, or replaces it. It runs `program` with `options` and administrator
-/// rights, for which Windows asks the user each time. Returns where it is.
+/// Adds the entry, or replaces it. It runs `program` with `options` and the rights of the
+/// user. Returns where it is.
 pub fn add(program: &Path, options: &[String]) -> io::Result<PathBuf> {
     let [entry, picture] = files()?;
     for path in [&picture, &entry] {
@@ -44,16 +44,18 @@ pub fn add(program: &Path, options: &[String]) -> io::Result<PathBuf> {
         }
     }
     fs::write(&picture, picture_file())?;
-    link(&entry, program, options, &picture)?;
+    link(&entry, program, options, &picture, false)?;
     Ok(entry)
 }
 
-/// Makes an entry that starts `program` with administrator rights.
+/// Makes an entry that starts `program`. With `administrator`, Windows asks for those rights
+/// each time.
 pub(crate) fn link(
     entry: &Path,
     program: &Path,
     options: &[String],
     picture: &Path,
+    administrator: bool,
 ) -> io::Result<()> {
     let options: Vec<_> = options.iter().map(|word| quoted(word)).collect();
     // SAFETY: COM is ready on this thread before it is used, and stays so until the program
@@ -67,8 +69,10 @@ pub(crate) fn link(
         link.SetIconLocation(&HSTRING::from(picture), 0)?;
         // The terminal window is there for a moment, until the host closes it.
         link.SetShowCmd(SW_SHOWMINNOACTIVE)?;
-        let data: IShellLinkDataList = link.cast()?;
-        data.SetFlags(data.GetFlags()? | SLDF_RUNAS_USER.0 as u32)?;
+        if administrator {
+            let data: IShellLinkDataList = link.cast()?;
+            data.SetFlags(data.GetFlags()? | SLDF_RUNAS_USER.0 as u32)?;
+        }
         let file: IPersistFile = link.cast()?;
         file.Save(&HSTRING::from(entry), true)?;
     }

@@ -9,7 +9,7 @@
 //! also replaced when somebody signs in or out, and the client stays connected.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     io::{self, Read, Write},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -21,7 +21,7 @@ use std::{
 };
 
 use flow_proto::{
-    control::Pointer,
+    control::{Cover, Mode, Pointer},
     link::{
         Frame, HEADER_LEN, MAX_TO_NETWORK, MAX_TO_SCREEN, Start, State, ToNetwork, ToScreen, header,
     },
@@ -461,17 +461,27 @@ impl Client {
     }
 }
 
+/// Of the pictures of one session.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Counts {
+    pub sent: u32,
+    pub skipped: u64,
+    pub left_out: u64,
+}
+
 /// A client that wants a picture, as the part with the screen sees it.
 pub struct Show {
     pub mode: DisplayMode,
     /// What the user calls the client.
     pub name: String,
     pub(crate) now: Now,
+    /// Also right after a stream has ended and another one begins.
+    pub(crate) counts: Cell<Counts>,
     sound: bool,
     writer: Writer,
     shared: Arc<Mutex<Shared>>,
     inputs: Option<Inputs>,
-    mouse: MouseNews,
+    said: News,
 }
 
 impl Show {
@@ -501,8 +511,9 @@ impl Show {
             mode,
             name: start.name,
             now,
+            counts: Cell::default(),
             sound: start.sound,
-            mouse: MouseNews {
+            said: News {
                 writer: writer.clone(),
                 last: Arc::default(),
             },
@@ -511,6 +522,21 @@ impl Show {
             inputs: start.input.then_some(inputs),
         };
         (client, show)
+    }
+
+    /// Says that the pictures have this size from now on, and not the one that the client
+    /// wants. The next one has to be a keyframe.
+    pub fn shows(&mut self, mode: DisplayMode) -> io::Result<()> {
+        self.mode = mode;
+        // They fit: none is larger than 8192.
+        let [width, height, refresh_hz] =
+            [mode.width(), mode.height(), mode.refresh_hz()].map(|v| v as u16);
+        let mode = Mode {
+            width,
+            height,
+            refresh_hz,
+        };
+        self.writer.to_network(&ToNetwork::Showing(mode))
     }
 
     /// The bitrate to start the encoder with, in bits per second.
@@ -524,8 +550,8 @@ impl Show {
         self.inputs.take()
     }
 
-    pub fn mouse(&self) -> MouseNews {
-        self.mouse.clone()
+    pub fn news(&self) -> News {
+        self.said.clone()
     }
 
     /// Sends the sound of this computer to the client. `None` if the client plays none.
@@ -558,9 +584,9 @@ impl Show {
     }
 }
 
-/// Tells the client about the mouse on this computer.
+/// Tells the client about the mouse on this computer, and what is in front of the desktop.
 #[derive(Clone)]
-pub struct MouseNews {
+pub struct News {
     writer: Writer,
     last: Arc<Mutex<Last>>,
 }
@@ -569,9 +595,10 @@ pub struct MouseNews {
 struct Last {
     look: Option<Option<Pointer>>,
     held: Option<bool>,
+    cover: Option<Cover>,
 }
 
-impl MouseNews {
+impl News {
     /// What the pointer looks like, or `None` if that is not known.
     pub fn look(&self, pointer: Option<Pointer>) {
         let mut last = lock(&self.last);
@@ -587,6 +614,14 @@ impl MouseNews {
         let mut last = lock(&self.last);
         if last.held.replace(held) != Some(held) {
             let _ = self.writer.to_network(&ToNetwork::Held(held));
+        }
+    }
+
+    /// What there is that this program can neither show nor control.
+    pub fn covered(&self, cover: Option<Cover>) {
+        let mut last = lock(&self.last);
+        if std::mem::replace(&mut last.cover, cover) != cover {
+            let _ = self.writer.to_network(&ToNetwork::Covered(cover));
         }
     }
 }

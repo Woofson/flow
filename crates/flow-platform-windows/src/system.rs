@@ -12,12 +12,20 @@ use windows::Win32::{
         ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
         Threading::GetCurrentProcess,
     },
+    UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
 };
 
 /// Lets this program wait for one millisecond instead of up to 16, until it ends.
 pub fn wait_precisely() {
     // SAFETY: takes no pointers. If Windows refuses it, waits only end later.
     unsafe { timeBeginPeriod(1) };
+}
+
+/// Screens then have their real size for this program, whatever size Windows draws texts in.
+/// To be called before anything looks at a screen.
+pub fn see_real_pixels() {
+    // SAFETY: takes no pointers. It fails if that was chosen already.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 }
 
 /// The current time on the clock that all frame timestamps use. Windows Graphics

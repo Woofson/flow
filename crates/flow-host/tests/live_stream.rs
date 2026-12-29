@@ -142,6 +142,7 @@ async fn client(host: &Running, identity: &Identity, lose_start: bool) -> Client
                     | Event::Rate(_)
                     | Event::Pointer(_)
                     | Event::Held(_)
+                    | Event::Covered(_)
                     | Event::Sound(..) => {}
                     Event::Frame { frame, delay } => {
                         let mut seen = seen.lock().unwrap();

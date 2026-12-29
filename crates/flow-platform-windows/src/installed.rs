@@ -205,6 +205,7 @@ pub fn install(options: Vec<OsString>, version: &str) -> io::Result<()> {
         &program,
         &["start".into(), "--tell".into()],
         &picture,
+        true,
     )?;
 
     let text = |path: &Path| path.to_string_lossy().into_owned();

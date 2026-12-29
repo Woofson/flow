@@ -27,17 +27,19 @@ use flow_encode::nvidia::{NvencEncoder, Wish, ask_driver};
 use flow_platform_windows::{
     awake::Awake,
     capture::{DesktopCapture, ScreenCapture},
-    controls::DesktopControls,
-    desktop::{self, Lock, LockWatch, Watch, session_ends},
+    controls::{DesktopControls, LastMove, ScreenSize},
+    desktop::{self, CoverWatch, Lock, LockWatch, Watch, session_ends},
     duplicate::Duplicate,
     gpu::Gpu,
     layout::use_only_virtual,
+    main_screen,
     manager::{Manager, Question, beat, end_if_it_hangs},
     parts::{Lines, News, given},
     pointer::PointerWatch,
+    rights::is_administrator,
     service,
     sound::HostSound,
-    system::{graphics_memory_mib, normal_memory_kb, wait_precisely},
+    system::{graphics_memory_mib, normal_memory_kb, see_real_pixels, wait_precisely},
     test_picture::TestPicture,
     virtual_screen::{VirtualScreen, VirtualScreenBackend, guard_managed},
 };
@@ -70,7 +72,13 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
             managed: true,
             lock,
             from_afar,
+            ..
         } => return Ok(guard_managed(lock, from_afar)?),
+        HostCommand::Guard {
+            main_screen: true, ..
+        } => return Ok(main_screen::guard()?),
+        // The virtual display needs those rights.
+        HostCommand::Serve(args) if !is_administrator() => return serve_main_screen(&args),
         HostCommand::Protected(args) => return protected(&args),
         HostCommand::SignIn(args) => return sign_in(&args),
         HostCommand::OnlyVirtual { mode } => {
@@ -105,6 +113,159 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
         }
         HostCommand::Guard { .. } => Ok(backend.guard()?),
         _ => unreachable!("main handles the other commands"),
+    }
+}
+
+/// Shows the main screen as it is, with the rights of an ordinary user.
+fn serve_main_screen(args: &ServeArgs) -> Result<(), Box<dyn Error>> {
+    if args.from_menu {
+        tray::leave_terminal();
+    }
+    see_real_pixels();
+    avoid_power_saving(say);
+    main_screen::clean_up();
+    let stopped = display::stop_signal()?;
+    let network = Network::start(now)?;
+    say("without administrator rights, clients see the main screen as it is");
+    say(
+        "they cannot answer prompts for permission, unlock this computer or use programs that \
+         run as administrator; \"remote-host install\" makes that possible",
+    );
+    let options = args.options();
+    serve(&options, network.end(), &stopped, |client, stop| {
+        let _awake = Awake::start().inspect_err(may_fall_asleep);
+        let session = main_screen::Session::start(guard_command(&["--main-screen"])?)?;
+        let sound = sound(args.speakers, client);
+        let covers = client.news();
+        let watch = CoverWatch::start(move |cover| covers.covered(cover))?;
+        let result = show_main_screen(&options, client, stop);
+        drop(watch);
+        if let Some(sound) = sound {
+            say(&format!("sound: {} samples missed", sound.missed()));
+        }
+        drop(session);
+        result
+    })?;
+    Ok(())
+}
+
+/// Starts again whenever the screen changes. The client stays connected.
+fn show_main_screen(
+    options: &serve::Options,
+    client: &mut Show,
+    stop: &mut dyn FnMut() -> bool,
+) -> Result<End, Box<dyn Error>> {
+    let mut hands = Hands::default();
+    let mut has_shown = false;
+    let mut since = Instant::now();
+    loop {
+        let start = Instant::now();
+        let mut shows = false;
+        let error = match main_screen_once(options, client, &mut hands, &mut shows, stop) {
+            Ok(Some(end)) => return Ok(end),
+            Ok(None) => None,
+            Err(error) => Some(error),
+        };
+        has_shown |= shows;
+        if shows && start.elapsed() > HELD_ON {
+            since = Instant::now();
+        }
+        if let Some(error) = error {
+            // Anything can go wrong while the screens change, but not at the start.
+            let hope = has_shown || may_pass(&*error);
+            if !hope || since.elapsed() > SIGNING_IN {
+                return Err(error);
+            }
+        }
+        if let Some(reason) = client.end_reason() {
+            return Ok(End::Gone(reason));
+        }
+        if stop() {
+            return Ok(End::Stopped);
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A screen that was shown for this long has not failed at once.
+const HELD_ON: Duration = Duration::from_secs(2);
+/// How often to look whether the main screen is still the same.
+const SAME: Duration = Duration::from_millis(250);
+
+/// The mouse and keyboard of a client, which stay the same when the screen changes.
+#[derive(Default)]
+struct Hands(Option<(InputThread, ScreenSize, LastMove)>);
+
+/// `None` if the screen has changed.
+fn main_screen_once(
+    options: &serve::Options,
+    client: &mut Show,
+    hands: &mut Hands,
+    shows: &mut bool,
+    stop: &mut dyn FnMut() -> bool,
+) -> Result<Option<End>, Box<dyn Error>> {
+    let gpu = Gpu::of_main_screen()?;
+    let mode = gpu.mode()?;
+    let config = EncoderConfig {
+        mode,
+        bits_per_second: client.bits_per_second(),
+    };
+    let mut encoder = NvencEncoder::new(&gpu, config)?;
+    let mut capture = DesktopCapture::start(&gpu, true)?;
+    client.shows(mode)?;
+    say(&format!("showing the main screen at {mode}"));
+    let picture = if options.test_picture {
+        Some(TestPicture::show(gpu.name()?.as_str(), options.key_test)?)
+    } else {
+        None
+    };
+    if let Hands(None) = hands
+        && !options.view_only
+        && let Some(inputs) = client.take_inputs()
+    {
+        let controls = DesktopControls::new(&gpu);
+        let (size, last_move) = (controls.size(), controls.last_move());
+        let thread = InputThread::start(inputs, controls, input_failed)?;
+        hands.0 = Some((thread, size, last_move));
+    }
+    let _pointer = match &hands.0 {
+        Some((_, size, last_move)) => {
+            size.set(&gpu);
+            let (look, held) = (client.news(), client.news());
+            Some(PointerWatch::start(
+                &gpu,
+                last_move.clone(),
+                move |new| look.look(new),
+                move |new| held.held(new),
+            )?)
+        }
+        None => None,
+    };
+    *shows = true;
+    let mut looked = Instant::now();
+    let mut has_changed = false;
+    let result = stream(client, &mut capture, &mut encoder, || {
+        if looked.elapsed() >= SAME {
+            looked = Instant::now();
+            has_changed = !gpu.is_main();
+        }
+        has_changed || stop()
+    });
+    say(&format!("captured too late: {}", capture.dropped()));
+    if let Some(picture) = picture {
+        picture.finish()?;
+    }
+    match result {
+        _ if has_changed => Ok(None),
+        Err(error)
+            if matches!(
+                error.downcast_ref(),
+                Some(flow_platform_windows::Error::Changed | flow_platform_windows::Error::Ended)
+            ) =>
+        {
+            Ok(None)
+        }
+        result => result.map(Some),
     }
 }
 
@@ -334,8 +495,11 @@ fn serve_with(
                 say(&format!("the client cannot see what Windows asks: {e}"));
             })
         });
+        let covers = manager.is_none() || args.no_prompts;
+        let covers = covers.then(|| client.news());
+        let covers = covers.map(|news| CoverWatch::start(move |cover| news.covered(cover)));
         let result = show(display.name(), &options, client, patience, stop);
-        drop(watch);
+        drop((watch, covers));
         if let Some(sound) = sound {
             say(&format!("sound: {} samples missed", sound.missed()));
         }
@@ -554,7 +718,7 @@ fn control(
         return Ok(None);
     };
     let controls = DesktopControls::new(gpu);
-    let mouse = client.mouse();
+    let mouse = client.news();
     let news = mouse.clone();
     let watch = PointerWatch::start(
         gpu,

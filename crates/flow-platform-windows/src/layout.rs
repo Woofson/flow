@@ -184,6 +184,17 @@ impl Layout {
     }
 }
 
+/// Of the screen that programs know by this name.
+pub(crate) fn refresh_rate(name: &str) -> Result<u32, Error> {
+    let layout = Layout::current()?;
+    for path in &layout.paths {
+        if display_name(path)? == name {
+            return Ok(layout.screen(path)?.refresh_hz);
+        }
+    }
+    Err(Error::NoScreen(name.to_owned()))
+}
+
 /// Makes the virtual display the only screen, for a program that Windows does not let do
 /// that at the moment. Only the one that has the screen may.
 pub fn use_only_virtual(mode: DisplayMode) -> Result<(), Error> {

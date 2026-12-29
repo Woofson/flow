@@ -6,7 +6,7 @@
 
 use crate::{Error, read::Reader};
 
-pub const VERSION: Version = Version { major: 0, minor: 5 };
+pub const VERSION: Version = Version { major: 0, minor: 6 };
 pub const MAX_BODY: usize = 64 * 1024;
 pub const MAX_CAPABILITIES: usize = 256;
 pub const MAX_TEXT: usize = 1024;
@@ -31,6 +31,8 @@ const RATE: u16 = 11;
 // Since version 0.4.
 const POINTER: u16 = 12;
 const HELD: u16 = 13;
+// Since version 0.6.
+const COVERED: u16 = 14;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {
@@ -68,6 +70,34 @@ pub struct Mode {
     pub width: u16,
     pub height: u16,
     pub refresh_hz: u16,
+}
+
+/// What a host that was not installed cannot reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cover {
+    /// Windows asks for permission.
+    Prompt,
+    /// The computer is locked.
+    Locked,
+}
+
+impl Cover {
+    pub(crate) fn to_byte(cover: Option<Self>) -> u8 {
+        match cover {
+            None => 0,
+            Some(Self::Prompt) => 1,
+            Some(Self::Locked) => 2,
+        }
+    }
+
+    pub(crate) fn from_byte(byte: u8) -> Result<Option<Self>, Error> {
+        match byte {
+            0 => Ok(None),
+            1 => Ok(Some(Self::Prompt)),
+            2 => Ok(Some(Self::Locked)),
+            _ => Err(Error::Invalid("cover")),
+        }
+    }
 }
 
 /// How long the host needed for one frame, in microseconds.
@@ -125,7 +155,8 @@ pub enum Message {
     },
     /// A client asks for video.
     Start { mode: Mode },
-    /// The host sends video from now on.
+    /// The host sends video from now on. Comes again if the screen gets another size, and the
+    /// frames go on counting then.
     Started {
         stream: u16,
         codec: Capability,
@@ -150,6 +181,8 @@ pub enum Message {
     /// Whether a program on the host holds the mouse now, as games do to look around. The
     /// client then sends movement instead of places, and shows no pointer.
     Held(bool),
+    /// Windows shows something that the host can neither show nor control, or not any more.
+    Covered(Option<Cover>),
     /// A type that this version does not know. To be skipped.
     Unknown(u16),
 }
@@ -342,6 +375,10 @@ impl Message {
                 body.push((*held).into());
                 HELD
             }
+            Self::Covered(cover) => {
+                body.push(Cover::to_byte(*cover));
+                COVERED
+            }
             Self::Unknown(_) => return Err(Error::Invalid("message type")),
         };
         let mut message = Vec::with_capacity(HEADER_LEN + body.len());
@@ -442,6 +479,7 @@ impl Message {
                 1 => Self::Held(true),
                 _ => return Err(Error::Invalid("state of the mouse")),
             },
+            COVERED => Self::Covered(Cover::from_byte(body.u8()?)?),
             other => Self::Unknown(other),
         };
         Ok(Some((message, HEADER_LEN + len)))

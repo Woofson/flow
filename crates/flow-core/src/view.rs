@@ -7,7 +7,7 @@ use std::{
 
 use flow_proto::{
     assemble::Frame,
-    control::{Capability, Message, Mode, Numbers, Pointer},
+    control::{Capability, Cover, Message, Mode, Numbers, Pointer},
     sound,
 };
 use tokio::{sync::Notify, time};
@@ -58,7 +58,7 @@ impl Wishes {
 }
 
 pub enum Event<'a> {
-    /// Video in this format follows.
+    /// Video in this format follows. Comes again if the size changes.
     Started { codec: Capability, mode: Mode },
     /// A frame that can be decoded.
     Frame {
@@ -79,6 +79,8 @@ pub enum Event<'a> {
     Pointer(Option<Pointer>),
     /// Whether a program on the host holds the mouse now.
     Held(bool),
+    /// Something is there that the host can neither show nor control, or not any more.
+    Covered(Option<Cover>),
     /// Something has been wrong for a while, or not any more.
     Trouble(Option<Trouble>),
 }
@@ -134,7 +136,10 @@ pub async fn view(
               heard = now();
               match message {
                 Ok(Message::Started { stream, codec, mode }) => {
-                    picture = Some((stream, Picture::new(stream)));
+                    // With the same number, only the size is new, and the frames go on.
+                    if picture.as_ref().is_none_or(|(ours, _)| *ours != stream) {
+                        picture = Some((stream, Picture::new(stream)));
+                    }
                     event(Event::Started { codec, mode });
                     Ok(())
                 }
@@ -162,6 +167,10 @@ pub async fn view(
                 }
                 Ok(Message::Held(held)) => {
                     event(Event::Held(held));
+                    Ok(())
+                }
+                Ok(Message::Covered(cover)) => {
+                    event(Event::Covered(cover));
                     Ok(())
                 }
                 Ok(Message::Pointer(pointer)) => {

@@ -147,12 +147,12 @@ async fn run<F: Future<Output = ()>>(
         pixels: vec![255; 4],
     };
     // The first news are the same as what a client believes without any.
-    show.mouse().look(None);
-    show.mouse().held(false);
+    show.news().look(None);
+    show.news().held(false);
     sleep(Duration::from_millis(100)).await;
-    show.mouse().look(Some(arrow));
+    show.news().look(Some(arrow));
     during(hands, desktop.clone(), network.down).await;
-    show.mouse().held(true);
+    show.news().held(true);
     sleep(Duration::from_millis(300)).await;
     show.end("that was all");
     relay.await.unwrap();

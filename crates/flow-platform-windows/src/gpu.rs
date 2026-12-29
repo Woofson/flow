@@ -1,8 +1,9 @@
 //! The graphics card that a screen is on.
 
+use flow_core::display::DisplayMode;
 use windows::{
     Win32::{
-        Foundation::{HMODULE, RECT},
+        Foundation::{HMODULE, POINT, RECT},
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
             Direct3D11::{
@@ -12,13 +13,15 @@ use windows::{
             Dxgi::{
                 CreateDXGIFactory1, DXGI_OUTPUT_DESC, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput,
             },
-            Gdi::HMONITOR,
+            Gdi::{
+                GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+            },
         },
     },
     core::Interface,
 };
 
-use crate::Error;
+use crate::{Error, layout::refresh_rate};
 
 /// A Direct3D device on the card that a screen is on. Capture and encoder have to
 /// share one, because an image can only be read by the device it belongs to.
@@ -46,6 +49,46 @@ impl Gpu {
     pub fn of_desktop() -> Result<Self, Error> {
         Self::find(|about| about.AttachedToDesktop.as_bool())?
             .ok_or_else(|| Error::NoScreen("the desktop".into()))
+    }
+
+    /// The one with the taskbar, where the desktop begins.
+    pub fn of_main_screen() -> Result<Self, Error> {
+        Self::find(|about| {
+            let at = about.DesktopCoordinates;
+            about.AttachedToDesktop.as_bool() && (at.left, at.top) == (0, 0)
+        })?
+        .ok_or_else(|| Error::NoScreen("the main one".into()))
+    }
+
+    /// Whether it still is the main screen, with the same size.
+    pub fn is_main(&self) -> bool {
+        // SAFETY: takes no pointers.
+        let main = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+        let mut about = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `about` knows its size and is valid for writing.
+        let known = unsafe { GetMonitorInfoW(main, &mut about) }.as_bool();
+        main == self.monitor && known && about.rcMonitor == self.area
+    }
+
+    /// The name that Windows gives the screen, such as `\\.\DISPLAY1`.
+    pub fn name(&self) -> Result<String, Error> {
+        // SAFETY: the output is valid.
+        let about = unsafe { self.output.GetDesc() }
+            .map_err(|e| Error::Graphics("look for the screen", e))?;
+        let name = String::from_utf16_lossy(&about.DeviceName);
+        Ok(name.trim_end_matches('\0').to_owned())
+    }
+
+    /// The size and the refresh rate of the screen.
+    pub fn mode(&self) -> Result<DisplayMode, Error> {
+        let (width, height) = self.size();
+        let rate = refresh_rate(&self.name()?)?;
+        // Some screens do not tell.
+        let rate = if rate == 0 { 60 } else { rate.min(500) };
+        DisplayMode::new(width, height, rate).map_err(|_| Error::Size(width, height))
     }
 
     fn find(is_it: impl Fn(&DXGI_OUTPUT_DESC) -> bool) -> Result<Option<Self>, Error> {

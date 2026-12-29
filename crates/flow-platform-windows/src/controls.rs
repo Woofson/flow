@@ -62,12 +62,28 @@ enum Held {
     Button(Button),
 }
 
+/// The size of the main screen, which can change while the mouse is in use.
+#[derive(Clone, Default)]
+pub struct ScreenSize(Arc<AtomicU64>);
+
+impl ScreenSize {
+    pub fn set(&self, gpu: &Gpu) {
+        let (width, height) = gpu.size();
+        let both = u64::from(width) << 32 | u64::from(height);
+        self.0.store(both, Ordering::Relaxed);
+    }
+
+    fn get(&self) -> (u32, u32) {
+        let both = self.0.load(Ordering::Relaxed);
+        ((both >> 32) as u32, both as u32)
+    }
+}
+
 /// The mouse on one screen, and the keyboard.
 pub struct DesktopControls {
     /// The thread that uses this belongs to the right desktop.
     entered: bool,
-    width: u32,
-    height: u32,
+    size: ScreenSize,
     /// Parts of a pixel that the mouse did not move yet.
     rest: (f64, f64),
     /// Windows did not let us release these, for example because the computer was locked.
@@ -79,16 +95,21 @@ pub struct DesktopControls {
 impl DesktopControls {
     /// The screen has to be the main one, which it is if it is the only one.
     pub fn new(gpu: &Gpu) -> Self {
-        let (width, height) = gpu.size();
+        let size = ScreenSize::default();
+        size.set(gpu);
         Self {
             entered: false,
-            width,
-            height,
+            size,
             rest: (0.0, 0.0),
             owed: Vec::new(),
             last_move: LastMove::default(),
             typematic: keyboard_settings(),
         }
+    }
+
+    /// To be set when the screen gets another size.
+    pub fn size(&self) -> ScreenSize {
+        self.size.clone()
     }
 
     pub fn last_move(&self) -> LastMove {
@@ -150,7 +171,8 @@ impl Controls for DesktopControls {
 
     fn move_to(&mut self, x: u16, y: u16) -> Result<(), Infallible> {
         self.rest = (0.0, 0.0);
-        let (x, y) = (absolute(x, self.width), absolute(y, self.height));
+        let (width, height) = self.size.get();
+        let (x, y) = (absolute(x, width), absolute(y, height));
         self.mouse(x, y, MOUSEEVENTF_ABSOLUTE);
         Ok(())
     }

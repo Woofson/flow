@@ -30,6 +30,8 @@ pub mod installed;
 #[cfg(windows)]
 pub mod layout;
 #[cfg(windows)]
+pub mod main_screen;
+#[cfg(windows)]
 pub mod manager;
 #[cfg(windows)]
 pub mod menu;

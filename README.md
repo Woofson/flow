@@ -119,8 +119,23 @@ remote-host add-to-menu --listen 0.0.0.0:47600
 remote-host remove-from-menu
 ```
 
-On Windows, the entry asks for administrator rights each time, because the host needs them. If you
-move the program, add it again. Or install the host there, which asks only once:
+If you move the program, add it again.
+
+### Without installing the host on Windows
+
+`remote-host serve` works with the rights of an ordinary user. Clients then see the main screen as it
+is, in its own size, and so does everybody who sits in front of it. If that screen changes, the
+picture follows. The main screen has to be connected to an NVIDIA graphics card.
+
+- There is no virtual display, so the picture does not have the size of the client's screen.
+- Clients cannot answer prompts for permission, unlock the computer or sign in. They are told what
+  the host waits for. Old clients only see a picture that stands still.
+- They cannot use the mouse and keyboard in programs that run as administrator.
+- The host does not change the firewall. Windows may ask when it starts for the first time, and only
+  an administrator can allow it.
+
+Started as administrator, `serve` makes a virtual display instead, as on Linux. For everything else,
+install the host:
 
 ### Installing the host on Windows
 
@@ -196,8 +211,7 @@ can use them. If you unlock it or sign in that way, it locks itself again when t
 `remote-host install --lock on` makes it do that always, and `--lock off` never.
 
 Every client that you have approved can answer such prompts. `remote-host install --no-prompts`
-switches that off. Clients can use neither then, and see a still picture at most. They cannot
-sign in either.
+switches that off. Clients can use neither then, but are told about it. They cannot sign in either.
 The same goes for a host that is not installed.
 
 ### Sound

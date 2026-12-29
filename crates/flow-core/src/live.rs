@@ -365,7 +365,7 @@ impl Live {
     pub fn relay(mut self, end: &NetworkEnd, name: &str) -> io::Result<(Ended, Report)> {
         let now = self.now;
         let mode = |v: u32| v as u16;
-        let mode = Mode {
+        let mut mode = Mode {
             width: mode(self.mode.width()),
             height: mode(self.mode.height()),
             refresh_hz: mode(self.mode.refresh_hz()),
@@ -377,6 +377,7 @@ impl Live {
         let (mut look, mut held) = (None, false);
         // Its pictures cannot be used before a keyframe.
         let mut stale = false;
+        let mut covered = false;
         let mut bits = self.bitrate.current();
         report.lowest = bits;
         let mut start = Start {
@@ -397,11 +398,7 @@ impl Live {
         }
         // Since when there is no first part.
         let mut alone = screen.is_none().then(now);
-        self.say(Message::Started {
-            stream: STREAM,
-            codec: Capability::HEVC,
-            mode,
-        });
+        self.say(started(mode));
         // It may have come just before that was known. Nobody says it again.
         if screen.is_none() && end.nobody().load(Ordering::Relaxed) {
             self.end(NOBODY);
@@ -447,6 +444,20 @@ impl Live {
                             }
                             held = new;
                         }
+                        ToNetwork::Showing(new) => {
+                            let [width, height, hz] =
+                                [new.width, new.height, new.refresh_hz].map(u32::from);
+                            if new != mode
+                                && let Ok(valid) = DisplayMode::new(width, height, hz)
+                            {
+                                (mode, self.mode) = (new, valid);
+                                self.say(started(mode));
+                            }
+                        }
+                        ToNetwork::Covered(cover) => {
+                            covered = cover.is_some();
+                            self.say(Message::Covered(cover));
+                        }
                         ToNetwork::End(reason) => break reason,
                     }
                 }
@@ -464,6 +475,9 @@ impl Live {
                     } else {
                         screen = None;
                         alone = alone.or_else(|| Some(now()));
+                    }
+                    if std::mem::take(&mut covered) {
+                        self.say(Message::Covered(None));
                     }
                     (look, held) = (None, false);
                     if other.is_none() {
@@ -517,7 +531,8 @@ impl Live {
                             }
                             ToNetwork::Look(look) => put(&self.mouse.look, look),
                             ToNetwork::Held(held) => put(&self.mouse.held, held),
-                            ToNetwork::Sound(_) => {}
+                            ToNetwork::Sound(_) | ToNetwork::Showing(_) | ToNetwork::Covered(_) => {
+                            }
                             ToNetwork::End(_) => left = true,
                         }
                     }
@@ -626,6 +641,14 @@ impl Live {
 impl Drop for Live {
     fn drop(&mut self) {
         self.datagrams.close();
+    }
+}
+
+fn started(mode: Mode) -> Message {
+    Message::Started {
+        stream: STREAM,
+        codec: Capability::HEVC,
+        mode,
     }
 }
 

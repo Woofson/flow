@@ -61,6 +61,10 @@ enum Command {
         /// The manager of the installed host switches the display off.
         #[arg(long)]
         managed: bool,
+        /// The host shows the main screen as it is.
+        #[cfg(windows)]
+        #[arg(long)]
+        main_screen: bool,
         /// As for the installed host.
         #[cfg(windows)]
         #[arg(long, default_value_t)]

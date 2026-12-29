@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use crate::{
     Error,
-    control::{MAX_TEXT, Message, Mode, Pointer},
+    control::{Cover, MAX_TEXT, Message, Mode, Pointer},
     input::{Input, Motion},
     read::Reader,
     video::MAX_FRAME,
@@ -39,6 +39,8 @@ const SOUND: u8 = 2;
 const LOOK: u8 = 3;
 const HELD: u8 = 4;
 const END: u8 = 5;
+const SHOWING: u8 = 6;
+const COVERED: u8 = 7;
 
 /// What the network part says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,6 +100,10 @@ pub enum ToNetwork {
     Look(Option<Pointer>),
     /// Whether a program holds the mouse.
     Held(bool),
+    /// The pictures from now on have this size, and not the one that the client wants.
+    Showing(Mode),
+    /// Something is there that this part can neither show nor control.
+    Covered(Option<Cover>),
     /// The session is over on this side, and why. Always the last word about a client.
     End(String),
 }
@@ -324,6 +330,12 @@ impl ToNetwork {
             Self::Sound(packet) => message(SOUND, packet),
             Self::Look(pointer) => message(LOOK, &Message::Pointer(pointer.clone()).to_bytes()?),
             Self::Held(held) => message(HELD, &[(*held).into()]),
+            Self::Showing(mode) => {
+                let mode = [mode.width, mode.height, mode.refresh_hz];
+                let body: Vec<_> = mode.into_iter().flat_map(u16::to_be_bytes).collect();
+                message(SHOWING, &body)
+            }
+            Self::Covered(cover) => message(COVERED, &[Cover::to_byte(*cover)]),
             Self::End(why) => message(END, text(why)),
         })
     }
@@ -353,6 +365,22 @@ impl ToNetwork {
                 let held = yes(&mut reader)?;
                 empty(&reader)?;
                 Ok(Self::Held(held))
+            }
+            SHOWING => {
+                let mut reader = Reader(&body);
+                let mode = Mode {
+                    width: reader.u16()?,
+                    height: reader.u16()?,
+                    refresh_hz: reader.u16()?,
+                };
+                empty(&reader)?;
+                Ok(Self::Showing(mode))
+            }
+            COVERED => {
+                let mut reader = Reader(&body);
+                let cover = Cover::from_byte(reader.u8()?)?;
+                empty(&reader)?;
+                Ok(Self::Covered(cover))
             }
             END => read_text(&body).map(Self::End),
             _ => Err(Error::Invalid("message type")),

@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use flow_proto::control::Cover;
 use windows::{
     Win32::{
         Foundation::{E_ACCESSDENIED, GENERIC_ALL, HANDLE},
@@ -44,6 +45,8 @@ use crate::{
 const ORDINARY: &str = "Default";
 /// Looking costs a few microseconds.
 const LOOK: Duration = Duration::from_millis(20);
+/// Locking looks like a prompt at first, because Windows says a little later that it is locked.
+const SURE: Duration = Duration::from_millis(250);
 /// How often to ask for the protected part while it is needed. It may have ended.
 const AGAIN: Duration = Duration::from_millis(500);
 
@@ -126,11 +129,70 @@ pub(crate) fn is_out_of_reach() -> bool {
     matches!(Desktop::current(DESKTOP_READOBJECTS), Err(e) if e.code() == E_ACCESSDENIED)
 }
 
-/// Asks the manager for the protected part whenever it is needed, until this is dropped.
-pub struct Watch {
+/// Something that is done again and again in a thread of its own, until this is dropped.
+struct Repeated {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
+
+impl Repeated {
+    fn start(mut work: impl FnMut() + Send + 'static) -> io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = thread::Builder::new().name("desktop".into()).spawn({
+            let stop = Arc::clone(&stop);
+            move || {
+                while !stop.load(Ordering::Relaxed) {
+                    work();
+                    thread::sleep(LOOK);
+                }
+            }
+        })?;
+        Ok(Self {
+            stop,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Repeated {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Watches for what an ordinary program can neither show nor control, until it is dropped.
+pub struct CoverWatch(#[allow(dead_code)] Repeated);
+
+impl CoverWatch {
+    /// `tell` hears it again and again.
+    pub fn start(tell: impl Fn(Option<Cover>) + Send + 'static) -> io::Result<Self> {
+        let mut away: Option<Instant> = None;
+        Repeated::start(move || {
+            if is_out_of_reach() {
+                away.get_or_insert_with(Instant::now);
+            } else {
+                away = None;
+            }
+            // While it is locked, the clock could be seen, but not the field for the password.
+            if is_locked() == Some(true) {
+                tell(Some(Cover::Locked));
+            } else {
+                match away {
+                    None => tell(None),
+                    Some(since) if since.elapsed() >= SURE => tell(Some(Cover::Prompt)),
+                    Some(_) => {}
+                }
+            }
+        })
+        .map(Self)
+    }
+}
+
+/// Asks the manager for the protected part whenever it is needed, until this is dropped.
+pub struct Watch(#[allow(dead_code)] Repeated);
 
 impl Watch {
     /// `failed` hears once why the protected part cannot come.
@@ -148,40 +210,21 @@ impl Watch {
         manager: Manager,
         failed: impl Fn(Error) + Send + 'static,
     ) -> io::Result<Self> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread = thread::Builder::new().name("desktop".into()).spawn({
-            let stop = Arc::clone(&stop);
-            move || {
-                let mut asked: Option<Instant> = None;
-                let mut said = false;
-                while !stop.load(Ordering::Relaxed) {
-                    if !is_needed() {
-                        asked = None;
-                    } else if asked.is_none_or(|at| at.elapsed() >= AGAIN) {
-                        asked = Some(Instant::now());
-                        if let Err(e) = manager.ask(Question::Protected)
-                            && !std::mem::replace(&mut said, true)
-                        {
-                            failed(e);
-                        }
-                    }
-                    thread::sleep(LOOK);
+        let mut asked: Option<Instant> = None;
+        let mut said = false;
+        Repeated::start(move || {
+            if !is_needed() {
+                asked = None;
+            } else if asked.is_none_or(|at| at.elapsed() >= AGAIN) {
+                asked = Some(Instant::now());
+                if let Err(e) = manager.ask(Question::Protected)
+                    && !std::mem::replace(&mut said, true)
+                {
+                    failed(e);
                 }
             }
-        })?;
-        Ok(Self {
-            stop,
-            thread: Some(thread),
         })
-    }
-}
-
-impl Drop for Watch {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        .map(Self)
     }
 }
 

@@ -50,9 +50,10 @@ where
     let now = show.now;
     let one = Duration::from_secs(1) / show.mode.refresh_hz();
     let mut bits = show.bits_per_second();
-    let mut sent: u32 = 0;
+    let mut counts = show.counts.get();
+    // This encoder has a picture that it can repeat.
+    let mut has_one = false;
     let mut last_shown = Duration::ZERO;
-    let (mut skipped, mut left_out) = (0, 0);
     let mut newest: Option<C::Frame> = None;
     loop {
         if stop() {
@@ -69,16 +70,16 @@ where
             && newest.replace(frame).is_some()
         {
             if every > 1 {
-                left_out += 1;
+                counts.left_out += 1;
             } else {
-                skipped += 1;
+                counts.skipped += 1;
             }
         }
         if state.bits != bits {
             bits = state.bits;
             encoder.set_bitrate(bits)?;
         }
-        if state.busy || state.taken != sent {
+        if state.busy || state.taken != counts.sent {
             continue;
         }
         let start = now();
@@ -95,8 +96,8 @@ where
             shown: start,
             ready: start,
             start,
-            skipped,
-            left_out,
+            skipped: counts.skipped,
+            left_out: counts.left_out,
             again: frame.is_none(),
             ..Default::default()
         };
@@ -109,7 +110,7 @@ where
                 encoder.encode(frame.image(), state.key)?
             }
             // The picture is still, but the client has lost it.
-            None if state.key && sent != 0 => encoder.repeat(true)?,
+            None if state.key && has_one => encoder.repeat(true)?,
             None => continue,
         };
         last_shown = times.shown;
@@ -121,7 +122,9 @@ where
             let gone = show.end_reason().map(End::Gone);
             return gone.ok_or_else(|| error.into());
         }
-        sent = sent.wrapping_add(1);
+        has_one = true;
+        counts.sent = counts.sent.wrapping_add(1);
+        show.counts.set(counts);
     }
 }
 

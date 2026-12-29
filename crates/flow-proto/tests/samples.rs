@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use flow_proto::{
     assemble::Assembler,
-    control::{Capability, HostTimes, Message, Mode, Numbers, Pointer, Version},
+    control::{Capability, Cover, HostTimes, Message, Mode, Numbers, Pointer, Version},
     input::{At, Button, Input, Motion},
     sound,
     video::{FrameInfo, Packet, Packetizer, Profile},
@@ -216,6 +216,10 @@ fn pointer_messages() {
             include_str!("samples/pointer-unknown.hex"),
         ),
         (Message::Held(true), include_str!("samples/held.hex")),
+        (
+            Message::Covered(Some(Cover::Locked)),
+            include_str!("samples/covered.hex"),
+        ),
     ] {
         let sample = bytes(sample);
         assert_eq!(message.to_bytes().unwrap(), sample);

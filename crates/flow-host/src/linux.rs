@@ -144,7 +144,7 @@ fn control(
     let Some(inputs) = client.take_inputs() else {
         return Ok(None);
     };
-    let mouse = client.mouse();
+    let mouse = client.news();
     let news = mouse.clone();
     let controls = DesktopControls::new(hyprland, display, move |held| news.held(held))?;
     let input = InputThread::start(inputs, controls, input_failed)?;

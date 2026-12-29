@@ -18,7 +18,7 @@ use flow_core::{
     view::{Event, Wishes, view},
 };
 use flow_proto::{
-    control::{Capability, Mode},
+    control::{Capability, Cover, Mode},
     input::{Button, Input},
     link::{Frame, HEADER_LEN, MAX_TO_SCREEN, Start, State, ToNetwork, ToScreen, header},
 };
@@ -78,6 +78,15 @@ async fn client(
     address: SocketAddr,
     id: &Identity,
 ) -> (Session, JoinHandle<Error>, Hands) {
+    client_that_sees(host, address, id, Seen::default()).await
+}
+
+async fn client_that_sees(
+    host: &Host,
+    address: SocketAddr,
+    id: &Identity,
+    seen: Seen,
+) -> (Session, JoinHandle<Error>, Hands) {
     let host_id = host_key().fingerprint();
     let offer = Offer::new(vec![Capability::HEVC, Capability::INPUT]);
     let (at_host, at_client) = tokio::join!(
@@ -87,8 +96,9 @@ async fn client(
     let at_client = at_client.unwrap();
     let (hands, outbox) = Hands::new();
     tokio::spawn(send(at_client.datagrams.clone(), outbox));
-    let viewing =
-        tokio::spawn(async move { view(at_client, MODE, now, &Wishes::default(), |_| {}).await });
+    let viewing = tokio::spawn(async move {
+        view(at_client, MODE, now, &Wishes::default(), |e| seen.add(&e)).await
+    });
     (at_host.unwrap(), viewing, hands)
 }
 
@@ -188,9 +198,30 @@ impl Seen {
             }
             Event::Pointer(pointer) => format!("pointer {}", pointer.is_some()),
             Event::Held(held) => format!("held {held}"),
+            Event::Covered(cover) => format!("cover {cover:?}"),
+            Event::Started { mode, .. } => {
+                format!("size {}x{}@{}", mode.width, mode.height, mode.refresh_hz)
+            }
             _ => return,
         };
         self.0.lock().unwrap().push(text);
+    }
+
+    /// Waits for both, in any order, and forgets everything.
+    fn wait_for_both(&self, wanted: [&str; 2]) {
+        let start = Instant::now();
+        loop {
+            let mut seen = self.0.lock().unwrap();
+            if wanted
+                .iter()
+                .all(|wanted| seen.iter().any(|text| text == wanted))
+            {
+                return seen.clear();
+            }
+            assert!(start.elapsed() < SOON, "not {wanted:?}, but {seen:?}");
+            drop(seen);
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// Waits for it, and forgets everything up to it.
@@ -519,6 +550,52 @@ async fn a_client_hears_that_nobody_is_signed_in_any_more() {
     let (input, output, _part) = part();
     others.first(input, output).unwrap();
     assert!(!is_nobody());
+}
+
+/// A host that was not installed shows the screen that is there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_sees_the_size_and_what_covers_the_screen() {
+    let (host, address) = host();
+    let id = Identity::generate().unwrap().0;
+    let seen = Seen::default();
+    let (session, viewing, _hands) = client_that_sees(&host, address, &id, seen.clone()).await;
+    let (input, output, mut part) = part();
+    let end = NetworkEnd::new(input, output).unwrap();
+    let live = Live::begin(session, 1_000_000, now, end.nudge());
+    let live = live.await.unwrap();
+    let relay = task::spawn_blocking(move || live.relay(&end, "").map(|(ended, _)| ended));
+    task::spawn_blocking(move || {
+        part.wait_for(|message| matches!(message, ToScreen::Start(_)));
+        let size = |width, height| {
+            ToNetwork::Showing(Mode {
+                width,
+                height,
+                refresh_hz: 75,
+            })
+        };
+        for round in 0..20 {
+            for (width, height) in [(1920, 1200), (1280, 720)] {
+                part.say(&size(width, height));
+                // Sizes that cannot be change nothing.
+                part.say(&size(0, 1));
+                let name = format!("{round} {width}");
+                part.frame(&name, true);
+                part.frame(&format!("{name} more"), false);
+                // They come in different ways, so either can be the first.
+                let size = format!("size {width}x{height}@75");
+                seen.wait_for_both([&size, &format!("{name} more")]);
+            }
+            part.say(&ToNetwork::Covered(Some(Cover::Locked)));
+            seen.wait_for("cover Some(Locked)");
+            part.say(&ToNetwork::Covered(None));
+            seen.wait_for("cover None");
+        }
+        part.say(&ToNetwork::End("enough".into()));
+    })
+    .await
+    .unwrap();
+    assert!(matches!(relay.await.unwrap(), Ok(Ended::Here(why)) if why == "enough"));
+    assert!(matches!(viewing.await.unwrap(), Error::Refused(why) if why == "enough"));
 }
 
 /// It has connected just before that, and is served after it.
