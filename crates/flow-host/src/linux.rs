@@ -118,7 +118,7 @@ fn show(
 ) -> Result<End, Box<dyn Error>> {
     let hyprland = Hyprland::from_env()?;
     let name = display.name().to_owned();
-    let mut encoder = encoder(client.mode, client)?;
+    let mut encoder = NvencEncoder::new(settings(client.mode, client))?;
     let mut picture = test_picture(&hyprland, &name, options)?;
     let mut capture = ScreenCapture::start(&hyprland, &name)?;
     let failed = |e| {
@@ -148,61 +148,59 @@ fn show(
         let start = Instant::now();
         late += capture.dropped();
         drop(capture);
-        // Two of them in one thread would take the graphics card from each other.
-        drop(encoder);
         if let Some(picture) = picture.take() {
             picture.finish()?;
         }
         let stopped = start.elapsed();
-        encoder = match change(display, mode, client) {
-            Ok((new, screen)) => {
-                client.shows(mode)?;
-                let all = start.elapsed();
-                say(&format!(
-                    "changed {name} to {mode} in {} ms: {} to stop, {} for the screen, {} for the encoder",
-                    all.as_millis(),
-                    stopped.as_millis(),
-                    screen.as_millis(),
-                    all.saturating_sub(stopped + screen).as_millis()
-                ));
-                new
-            }
-            Err(e) => {
-                say(&format!("the screen cannot change to {mode}: {e}"));
-                self::encoder(client.mode, client)?
-            }
-        };
+        let screen;
+        (encoder, screen) = change(display, encoder, mode, client)?;
+        if let Some(screen) = screen {
+            client.shows(mode)?;
+            let all = start.elapsed();
+            say(&format!(
+                "changed {name} to {mode} in {} ms: {} to stop, {} for the screen, {} for the encoder",
+                all.as_millis(),
+                stopped.as_millis(),
+                screen.as_millis(),
+                all.saturating_sub(stopped + screen).as_millis()
+            ));
+        }
         picture = test_picture(&hyprland, &name, options)?;
         capture = ScreenCapture::start(&hyprland, &name)?;
         changed = Some(Instant::now());
     }
 }
 
-/// Gives the screen another size, and makes the encoder for that. Also returns how long
-/// the screen took. After an error, the screen has its old size again.
+/// Gives the screen another size, and makes the encoder fit. Also returns how long the
+/// screen took, or nothing if both have their old size because it did not work.
 fn change(
     display: &mut HeadlessDisplay,
+    old: NvencEncoder,
     mode: DisplayMode,
     client: &Show,
-) -> Result<(NvencEncoder, Duration), Box<dyn Error>> {
+) -> Result<(NvencEncoder, Option<Duration>), Box<dyn Error>> {
+    let failed = |e: &dyn Error| say(&format!("the screen cannot change to {mode}: {e}"));
     let start = Instant::now();
-    display.resize(mode)?;
+    if let Err(e) = display.resize(mode) {
+        failed(&e);
+        return Ok((old, None));
+    }
     let screen = start.elapsed();
-    match encoder(mode, client) {
-        Ok(encoder) => Ok((encoder, screen)),
+    match old.resize(settings(mode, client)) {
+        Ok(new) => Ok((new, Some(screen))),
         Err(e) => {
+            failed(&e);
             display.resize(client.mode)?;
-            Err(e)
+            Ok((NvencEncoder::new(settings(client.mode, client))?, None))
         }
     }
 }
 
-fn encoder(mode: DisplayMode, client: &Show) -> Result<NvencEncoder, Box<dyn Error>> {
-    let bits_per_second = client.bits_per_second();
-    Ok(NvencEncoder::new(EncoderConfig {
+fn settings(mode: DisplayMode, client: &Show) -> EncoderConfig {
+    EncoderConfig {
         mode,
-        bits_per_second,
-    })?)
+        bits_per_second: client.bits_per_second(),
+    }
 }
 
 fn test_picture(

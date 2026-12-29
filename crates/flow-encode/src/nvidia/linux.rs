@@ -38,6 +38,34 @@ impl NvencEncoder {
         let size = (config.mode.width(), config.mode.height());
         let (gl, cuda_device) = Gl::new(size)?;
         let cuda = Cuda::new(cuda_device, gl.texture(), size)?;
+        Self::with(gl, cuda, config)
+    }
+
+    /// The same for another size. The graphics card stays open, because opening it again
+    /// takes most of the time. After an error, a new encoder is needed.
+    pub fn resize(self, config: EncoderConfig) -> Result<Self, Error> {
+        let size = (config.mode.width(), config.mode.height());
+        let Self {
+            session,
+            mut cuda,
+            mut gl,
+            ..
+        } = self;
+        // Each part uses the ones after it.
+        drop(session);
+        cuda.release();
+        let result = gl
+            .resize(size)
+            .and_then(|()| cuda.prepare(gl.texture(), size));
+        if let Err(e) = result {
+            drop(cuda);
+            return Err(e);
+        }
+        Self::with(gl, cuda, config)
+    }
+
+    fn with(gl: Gl, cuda: Cuda, config: EncoderConfig) -> Result<Self, Error> {
+        let size = (config.mode.width(), config.mode.height());
         let memory = cuda.memory();
         let input = Input {
             device_type: NV_ENC_DEVICE_TYPE_CUDA,
@@ -53,7 +81,14 @@ impl NvencEncoder {
         };
         // SAFETY: context and memory are valid, and `Self` drops them after the
         // session.
-        let session = unsafe { Session::new(input, config) }?;
+        let session = match unsafe { Session::new(input, config) } {
+            Ok(session) => session,
+            Err(e) => {
+                // It uses the texture of the other one.
+                drop(cuda);
+                return Err(e);
+            }
+        };
         Ok(Self {
             session,
             cuda,

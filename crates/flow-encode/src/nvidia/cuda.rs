@@ -108,12 +108,20 @@ impl Cuda {
             memory: Memory {
                 address: 0,
                 pitch: 0,
-                width: size.0,
-                height: size.1,
+                width: 0,
+                height: 0,
             },
             _library: library,
         };
-        let (api, memory) = (&cuda.api, &mut cuda.memory);
+        cuda.prepare(texture, size)?;
+        Ok(cuda)
+    }
+
+    /// Prepares copies from this texture, for which the same is true as in [`Self::new`],
+    /// after [`Self::release`]. Opening the card again would take 0.1 s.
+    pub fn prepare(&mut self, texture: GLuint, size: (u32, u32)) -> Result<(), Error> {
+        (self.memory.width, self.memory.height) = size;
+        let (api, memory) = (&self.api, &mut self.memory);
         // SAFETY: creating the context made it current on this thread, the pointers
         // are valid, and the caller vouches for the texture.
         unsafe {
@@ -126,11 +134,26 @@ impl Cuda {
             let flags = CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY;
             let result = call!(
                 api,
-                register(&mut cuda.texture, texture, GL_TEXTURE_2D, flags)
+                register(&mut self.texture, texture, GL_TEXTURE_2D, flags)
             );
-            api.check("use the OpenGL texture", result)?;
+            api.check("use the OpenGL texture", result)
         }
-        Ok(cuda)
+    }
+
+    /// Gives the texture and the memory back. No encoder session may use them any more.
+    pub fn release(&mut self) {
+        // SAFETY: both are ours and nothing uses them. Errors change nothing at this
+        // point.
+        unsafe {
+            if !self.texture.is_null() {
+                call!(self.api, unregister(self.texture));
+            }
+            if self.memory.address != 0 {
+                call!(self.api, free(self.memory.address));
+            }
+        }
+        self.texture = ptr::null_mut();
+        self.memory.address = 0;
     }
 
     pub fn context(&self) -> CUcontext {
@@ -184,17 +207,10 @@ impl Cuda {
 
 impl Drop for Cuda {
     fn drop(&mut self) {
-        // SAFETY: everything here is ours, and the encoder session that used it is
-        // already gone. Errors change nothing at this point.
-        unsafe {
-            if !self.texture.is_null() {
-                call!(self.api, unregister(self.texture));
-            }
-            if self.memory.address != 0 {
-                call!(self.api, free(self.memory.address));
-            }
-            call!(self.api, destroy_context(self.context));
-        }
+        self.release();
+        // SAFETY: the context is ours, and the encoder session that used it is already
+        // gone. Errors change nothing at this point.
+        unsafe { call!(self.api, destroy_context(self.context)) };
     }
 }
 

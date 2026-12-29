@@ -190,6 +190,18 @@ impl Gl {
         if !current {
             return Err(self.egl.error("start OpenGL 4.5"));
         }
+        self.create_texture()
+    }
+
+    /// Makes another [`Self::texture`] with this size. Nothing may use the old one.
+    pub fn resize(&mut self, size: (u32, u32)) -> Result<(), Error> {
+        self.forget_imports();
+        self.delete_texture();
+        self.size = (size.0 as GLint, size.1 as GLint);
+        self.create_texture()
+    }
+
+    fn create_texture(&mut self) -> Result<(), Error> {
         // SAFETY: the context is current, and the pointers are valid for one name.
         unsafe {
             call!(
@@ -350,6 +362,16 @@ impl Gl {
         }
     }
 
+    fn delete_texture(&mut self) {
+        // SAFETY: the context is current, the names are ours or zero, and nothing uses
+        // them any more.
+        unsafe {
+            call!(self.api, delete_framebuffers(1, &self.framebuffer));
+            call!(self.api, delete_textures(1, &self.texture));
+        }
+        (self.framebuffer, self.texture) = (0, 0);
+    }
+
     fn forget_imports(&mut self) {
         for import in mem::take(&mut self.imports) {
             self.delete(&import);
@@ -372,10 +394,9 @@ impl Drop for Gl {
         let none = ptr::null_mut();
         if !self.context.is_null() {
             self.forget_imports();
-            // SAFETY: the names are ours or zero, and nothing uses them any more.
+            self.delete_texture();
+            // SAFETY: the context is ours and not used after this.
             unsafe {
-                call!(self.api, delete_framebuffers(1, &self.framebuffer));
-                call!(self.api, delete_textures(1, &self.texture));
                 call!(self.egl, make_current(self.display, none, none, none));
                 call!(self.egl, destroy_context(self.display, self.context));
             }
