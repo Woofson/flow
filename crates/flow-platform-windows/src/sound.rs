@@ -51,7 +51,7 @@ use windows::{
 
 use crate::{
     system::now,
-    volume::{self, Before, Volume},
+    volume::{self, Before, InUse, Unused, Volume},
 };
 
 pub type Failure = Box<dyn Error + Send + Sync>;
@@ -342,6 +342,7 @@ struct Control {
     speakers: IAudioEndpointVolume,
     /// `None` if the speakers play too.
     silent: Option<(Volume, String)>,
+    in_use: Option<InUse>,
     wake: IAudioEndpointVolumeCallback,
 }
 
@@ -356,9 +357,13 @@ impl Control {
             return Ok(Self {
                 speakers: control,
                 silent: None,
+                in_use: None,
                 wake,
             });
         }
+        let memory = Memory::new()?;
+        // First, so that nobody puts the speakers back after we have looked at them.
+        let in_use = memory.in_use()?;
         // SAFETY: the calls take no pointers that have to be valid.
         let (level, muted) = unsafe {
             (
@@ -366,9 +371,8 @@ impl Control {
                 control.GetMute()?.as_bool(),
             )
         };
-        let memory = Memory::new()?;
         let mut all = memory.read()?;
-        // If it is there already, we muted it, and what is written is older and right.
+        // If it is there already, a host muted it, and what is written is older and right.
         if !all.iter().any(|before| before.device == device.id) {
             all.push(Before {
                 level,
@@ -380,6 +384,7 @@ impl Control {
         let silent = Self {
             speakers: control,
             silent: Some((Volume::new(level), device.id.clone())),
+            in_use: Some(in_use),
             wake,
         };
         // SAFETY: takes no pointers that have to be valid.
@@ -419,6 +424,7 @@ impl Drop for Control {
     fn drop(&mut self) {
         // SAFETY: belongs to the call in `new`.
         let _ = unsafe { self.speakers.UnregisterControlChangeNotify(&self.wake) };
+        self.in_use = None;
         if let Some((_, device)) = &self.silent {
             // If this fails, it is tried again when the session ends.
             let _ = Memory::new().and_then(|memory| memory.restore(Some(device)));
@@ -462,9 +468,22 @@ impl Memory {
         fs::rename(&new, &self.0)
     }
 
-    /// Puts back one or all of the speakers. Returns true if none is left. The others are
-    /// not there now and wait for the next time.
+    /// To be held for as long as speakers are silent.
+    fn in_use(&self) -> io::Result<InUse> {
+        InUse::start(&self.lock())
+    }
+
+    fn lock(&self) -> PathBuf {
+        self.0.with_extension("lock")
+    }
+
+    /// Puts back one or all of the speakers. Returns true if there is nothing left to do. The
+    /// others are not there now and wait for the next time. Another host that still keeps
+    /// them silent does this when it ends.
     fn restore(&self, only: Option<&str>) -> io::Result<bool> {
+        let Some(_unused) = Unused::now(&self.lock())? else {
+            return Ok(true);
+        };
         let mut all = self.read()?;
         let count = all.len();
         all.retain(|before| {

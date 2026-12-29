@@ -658,38 +658,57 @@ struct Receiver {
 }
 
 impl Receiver {
-    /// The picture stands still, and only somebody at the host can go on.
-    fn show_cover(&self, board: &Board) {
-        let (title, text) = match self.cover {
-            None => return,
-            Some(Cover::Prompt) => (
+    /// What the user has to know now, with a title. What matters most hides the rest.
+    fn card(&self) -> Option<(&'static str, &str)> {
+        Some(match (self.trouble, self.cover) {
+            (Some(Trouble::Silent), _) => {
+                ("The host does not answer", "Waiting for it to come back")
+            }
+            // The picture stands still, and only somebody at the host can go on.
+            (_, Some(Cover::Prompt)) => (
                 "Windows asks for permission",
                 "Somebody has to answer at that computer. Remote can only do it if it is \
                  installed there",
             ),
-            Some(Cover::Locked) => (
+            (_, Some(Cover::Locked)) => (
                 "That computer is locked",
                 "Somebody has to unlock it there. Remote can only do it if it is installed \
                  there",
             ),
-        };
-        say(title);
-        board.waiting(title, text, now());
+            (Some(Trouble::NoPicture), _) => ("The picture is late", "The network may be slow"),
+            _ if !self.pictures => (self.next.0, &self.next.1),
+            _ => return None,
+        })
     }
 
     fn receive(&mut self, event: Event, wishes: &Wishes, board: &Board) {
+        let before = self.card().map(|(title, text)| (title, text.to_owned()));
+        self.take(event, wishes, board);
+        let after = self.card();
+        if after == before.as_ref().map(|(title, text)| (*title, &**text)) {
+            return;
+        }
+        match after {
+            Some((title, text)) => {
+                say(&format!("{title}. {text}"));
+                board.waiting(title, text, now());
+            }
+            None => board.clear(),
+        }
+    }
+
+    /// Everything but the card.
+    fn take(&mut self, event: Event, wishes: &Wishes, board: &Board) {
         match event {
             Event::Started { codec, mode } => {
                 self.meter.started(codec, mode);
                 self.load.started(mode.refresh_hz, now());
                 let mode = format!("{}x{}@{}", mode.width, mode.height, mode.refresh_hz);
                 say(&format!("the host sends {mode}"));
-                let text = format!("The host sends {mode} Hz");
-                // Later, only the size is new.
-                if !self.pictures {
-                    self.next = ("Waiting for the first picture", text);
-                    board.waiting(self.next.0, &self.next.1, now());
-                }
+                self.next = (
+                    "Waiting for the first picture",
+                    format!("The host sends {mode} Hz"),
+                );
             }
             // Goes to the window or the speakers.
             Event::Pointer(_) | Event::Held(_) | Event::Sound(..) => {}
@@ -713,36 +732,37 @@ impl Receiver {
                 say(&text);
                 board.say(tone, &text, now());
             }
-            Event::Trouble(None) if self.pictures => {
-                board.clear();
-                let text = match self.trouble.take() {
+            Event::Trouble(trouble) => {
+                let was = std::mem::replace(&mut self.trouble, trouble);
+                let text = match was {
                     Some(Trouble::Silent) => "The connection is back",
                     Some(Trouble::NoPicture) => "The picture is back",
                     None => return,
                 };
-                say(text);
-                board.say(Tone::Success, text, now());
-                self.show_cover(board);
+                if trouble.is_none() && self.pictures && self.card().is_none() {
+                    say(text);
+                    board.say(Tone::Success, text, now());
+                }
             }
-            // Without a picture, the window would be black and say nothing.
-            Event::Trouble(None) => board.waiting(self.next.0, &self.next.1, now()),
             Event::Covered(cover) => {
-                if std::mem::replace(&mut self.cover, cover) == cover {
+                let was = std::mem::replace(&mut self.cover, cover);
+                // The picture goes on, so this is no card in front of it.
+                let input = Some(Cover::Administrator);
+                if !self.takes_input || (was == input) == (cover == input) {
                     return;
                 }
-                if cover.is_none() && self.pictures && self.trouble.is_none() {
-                    board.clear();
-                }
-                self.show_cover(board);
-            }
-            Event::Trouble(Some(trouble)) => {
-                self.trouble = Some(trouble);
-                let (title, text) = match trouble {
-                    Trouble::Silent => ("The host does not answer", "Waiting for it to come back"),
-                    Trouble::NoPicture => ("The picture is late", "The network may be slow"),
+                let (tone, text) = if cover == input {
+                    let text = "The mouse and keyboard do not work now: a program that runs as \
+                                administrator is in front. Somebody has to click on another \
+                                window at that computer";
+                    (Tone::Warning, text)
+                } else if cover.is_none() {
+                    (Tone::Success, "The mouse and keyboard work again")
+                } else {
+                    return;
                 };
-                say(&format!("{title}. {text}"));
-                board.waiting(title, text, now());
+                say(text);
+                board.say(tone, text, now());
             }
             Event::Frame { frame, delay } => {
                 self.meter.arrived(&frame, delay, now());
@@ -754,12 +774,12 @@ impl Receiver {
                 }
                 if !self.pictures {
                     self.pictures = true;
+                    // It is not late any more.
+                    self.trouble = self.trouble.filter(|t| *t != Trouble::NoPicture);
                     board.has_video();
-                    board.clear();
                     if self.explain {
                         board.explain();
                     }
-                    self.show_cover(board);
                     if self.takes_input {
                         let text = "gives the mouse and keyboard back";
                         board.say_keys(Tone::Info, RELEASE_KEYS, text, now());
@@ -1076,11 +1096,33 @@ mod tests {
             receiver.receive(event, &wishes, &board);
             board.notice(now()).card.map(|card| card.title)
         };
-        let locked = after(Event::Covered(Some(Cover::Locked)));
+        let lock = || Event::Covered(Some(Cover::Locked));
+        let trouble = |trouble| Event::Trouble(Some(trouble));
+        let locked = after(lock());
         assert!(locked.is_some());
-        assert_ne!(after(Event::Trouble(Some(Trouble::Silent))), locked);
+        // Of course no picture comes then.
+        assert_eq!(after(trouble(Trouble::NoPicture)), locked);
+        let silent = after(trouble(Trouble::Silent));
+        assert!(silent.is_some() && silent != locked);
         assert_eq!(after(Event::Trouble(None)), locked);
-        assert_ne!(after(Event::Covered(Some(Cover::Prompt))), locked);
+        let prompt = after(Event::Covered(Some(Cover::Prompt)));
+        assert!(prompt.is_some() && prompt != locked);
+        assert_eq!(after(Event::Covered(None)), None);
+
+        // Whatever ends first, only what is still true is left.
+        let late = after(trouble(Trouble::NoPicture));
+        assert!(late.is_some() && late != locked);
+        assert_eq!(after(lock()), locked);
+        assert_eq!(after(Event::Covered(None)), late);
+        assert_eq!(after(Event::Trouble(None)), None);
+        assert_eq!(after(trouble(Trouble::Silent)), silent);
+        assert_eq!(after(lock()), silent);
+        assert_eq!(after(Event::Covered(None)), silent);
+        assert_eq!(after(Event::Trouble(None)), None);
+
+        // The picture goes on behind this one, so nothing may be in front of it.
+        assert_eq!(after(Event::Covered(Some(Cover::Administrator))), None);
+        assert_eq!(after(lock()), locked);
         assert_eq!(after(Event::Covered(None)), None);
     }
 

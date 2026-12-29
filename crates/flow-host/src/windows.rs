@@ -137,7 +137,7 @@ fn serve_main_screen(args: &ServeArgs) -> Result<(), Box<dyn Error>> {
         let session = main_screen::Session::start(guard_command(&["--main-screen"])?)?;
         let sound = sound(args.speakers, client);
         let covers = client.news();
-        let watch = CoverWatch::start(move |cover| covers.covered(cover))?;
+        let watch = CoverWatch::start(!options.view_only, move |cover| covers.covered(cover))?;
         let result = show_main_screen(&options, client, stop);
         drop(watch);
         if let Some(sound) = sound {
@@ -171,8 +171,13 @@ fn show_main_screen(
             since = Instant::now();
         }
         if let Some(error) = error {
+            // Another user may have the screen then, for as long as they like.
+            let locked = desktop::is_locked_within(Duration::ZERO);
+            if locked {
+                since = Instant::now();
+            }
             // Anything can go wrong while the screens change, but not at the start.
-            let hope = has_shown || may_pass(&*error);
+            let hope = has_shown || locked || may_pass(&*error);
             if !hope || since.elapsed() > SIGNING_IN {
                 return Err(error);
             }
@@ -183,7 +188,7 @@ fn show_main_screen(
         if stop() {
             return Ok(End::Stopped);
         }
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -496,8 +501,15 @@ fn serve_with(
             })
         });
         let covers = manager.is_none() || args.no_prompts;
-        let covers = covers.then(|| client.news());
-        let covers = covers.map(|news| CoverWatch::start(move |cover| news.covered(cover)));
+        // Its rights reach the programs of administrators.
+        let covers = covers.then(|| {
+            let news = client.news();
+            CoverWatch::start(false, move |cover| news.covered(cover)).inspect_err(|e| {
+                say(&format!(
+                    "the client is not told about prompts and locking: {e}"
+                ));
+            })
+        });
         let result = show(display.name(), &options, client, patience, stop);
         drop((watch, covers));
         if let Some(sound) = sound {

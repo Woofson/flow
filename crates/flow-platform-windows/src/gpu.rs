@@ -47,8 +47,7 @@ impl Gpu {
 
     /// The first screen that shows the desktop. During a session, there is only one.
     pub fn of_desktop() -> Result<Self, Error> {
-        Self::find(|about| about.AttachedToDesktop.as_bool())?
-            .ok_or_else(|| Error::NoScreen("the desktop".into()))
+        Self::find(|about| about.AttachedToDesktop.as_bool())?.ok_or_else(|| Error::NoDesktop)
     }
 
     /// The one with the taskbar, where the desktop begins.
@@ -57,7 +56,7 @@ impl Gpu {
             let at = about.DesktopCoordinates;
             about.AttachedToDesktop.as_bool() && (at.left, at.top) == (0, 0)
         })?
-        .ok_or_else(|| Error::NoScreen("the main one".into()))
+        .ok_or_else(|| Error::NoDesktop)
     }
 
     /// Whether it still is the main screen, with the same size.

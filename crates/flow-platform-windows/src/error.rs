@@ -21,6 +21,8 @@ pub enum Error {
     Screens(&'static str, u32),
     /// There is no screen with this name.
     NoScreen(String),
+    /// The desktop of this user is on no screen.
+    NoDesktop,
     /// Pictures of this size cannot be sent.
     Size(u32, u32),
     /// The captured screen is gone.
@@ -41,7 +43,7 @@ impl Error {
     pub fn may_pass(&self) -> bool {
         matches!(
             self,
-            Self::Screens(..) | Self::Timeout(_) | Self::NoScreen(_)
+            Self::Screens(..) | Self::Timeout(_) | Self::NoScreen(_) | Self::NoDesktop
         )
     }
 }
@@ -63,6 +65,7 @@ impl fmt::Display for Error {
             Self::Device(what, code) => write!(f, "cannot {what} the display device: error {code}"),
             Self::Screens(what, code) => write!(f, "cannot {what} the screens: error {code}"),
             Self::NoScreen(name) => write!(f, "there is no screen {name}"),
+            Self::NoDesktop => f.write_str("no screen shows the desktop of this user"),
             Self::Size(width, height) => write!(
                 f,
                 "the screen has {width}x{height} pixels, and only even numbers from 128 to \

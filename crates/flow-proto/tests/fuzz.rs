@@ -57,7 +57,8 @@ impl Random {
 }
 
 fn cover(number: u64) -> Option<Cover> {
-    [None, Some(Cover::Prompt), Some(Cover::Locked)][number as usize % 3]
+    let covers = [Cover::Prompt, Cover::Locked, Cover::Administrator];
+    covers.get(number as usize % 4).copied()
 }
 
 fn setting(name: &str, default: u64) -> u64 {

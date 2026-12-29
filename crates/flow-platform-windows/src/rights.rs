@@ -1,21 +1,22 @@
-//! Who a part of the installed host runs as, and what it can reach.
+//! Who a part of the host runs as, and what it can reach.
 
 use std::{ffi::c_void, io, mem::transmute};
 
 use windows::{
     Win32::{
-        Foundation::{HANDLE, HLOCAL, LocalFree},
+        Foundation::{E_ACCESSDENIED, HANDLE, HLOCAL, LocalFree},
         Security::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
                 ConvertStringSidToSidW, SDDL_REVISION_1,
             },
-            CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, GetTokenInformation,
-            LOGON32_LOGON_SERVICE, LOGON32_PROVIDER_DEFAULT, PSECURITY_DESCRIPTOR, PSID,
-            SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES, SecurityImpersonation, SetTokenInformation,
-            TOKEN_ALL_ACCESS, TOKEN_ELEVATION, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS,
-            TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenIntegrityLevel,
-            TokenPrimary, TokenSessionId, TokenUIAccess, TokenUser, WRITE_RESTRICTED,
+            CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, GetSidSubAuthority,
+            GetSidSubAuthorityCount, GetTokenInformation, LOGON32_LOGON_SERVICE,
+            LOGON32_PROVIDER_DEFAULT, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+            SID_AND_ATTRIBUTES, SecurityImpersonation, SetTokenInformation, TOKEN_ALL_ACCESS,
+            TOKEN_ELEVATION, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL,
+            TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenIntegrityLevel, TokenPrimary,
+            TokenSessionId, TokenUIAccess, TokenUser, WRITE_RESTRICTED,
         },
         System::{
             LibraryLoader::{GetModuleHandleW, GetProcAddress},
@@ -24,8 +25,11 @@ use windows::{
                 SE_GROUP_ENABLED, SE_GROUP_ENABLED_BY_DEFAULT, SE_GROUP_INTEGRITY,
                 SE_GROUP_MANDATORY,
             },
-            Threading::{GetCurrentProcess, OpenProcessToken},
+            Threading::{
+                GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+            },
         },
+        UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
     },
     core::{BOOL, HSTRING, Owned, PCWSTR, PWSTR, s, w},
 };
@@ -364,6 +368,45 @@ pub fn is_administrator() -> bool {
         let place = Some((&raw mut answer).cast());
         GetTokenInformation(*token, TokenElevation, place, size, &mut size).is_ok()
             && answer.TokenIsElevated != 0
+    }
+}
+
+/// Whether Windows trusts the program with the window in front more than this one, and so
+/// takes no mouse and no keys from this one.
+pub(crate) fn is_above_us_in_front() -> bool {
+    let mut id = 0;
+    // SAFETY: `id` is valid for writing. No window is fine too, and leaves it.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut id)) };
+    if id == 0 {
+        return false;
+    }
+    // SAFETY: takes no pointers. The handle is ours.
+    let theirs = unsafe {
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).map(|process| Owned::new(process))
+    };
+    match theirs.and_then(|process| trust_in(*process)) {
+        // SAFETY: takes no pointers. This handle needs no closing.
+        Ok(theirs) => trust_in(unsafe { GetCurrentProcess() }).is_ok_and(|ours| theirs > ours),
+        // It may also have ended just now.
+        Err(e) => e.code() == E_ACCESSDENIED,
+    }
+}
+
+/// How much Windows trusts a program: 8192 for ordinary ones, 12288 for administrators.
+fn trust_in(process: HANDLE) -> windows::core::Result<u32> {
+    let mut token = HANDLE::default();
+    // SAFETY: `token` is valid for writing, and ours after that.
+    let token = unsafe {
+        OpenProcessToken(process, TOKEN_QUERY, &mut token)?;
+        Token(Owned::new(token))
+    };
+    let label = token.read(TokenIntegrityLevel)?;
+    // SAFETY: Windows gives this structure for this question, and it is still there. Its
+    // name always has one number, and the last one is the level.
+    unsafe {
+        let sid = (*label.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let last = u32::from(*GetSidSubAuthorityCount(sid)).saturating_sub(1);
+        Ok(*GetSidSubAuthority(sid, last))
     }
 }
 

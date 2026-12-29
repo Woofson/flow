@@ -130,7 +130,9 @@ picture follows. The main screen has to be connected to an NVIDIA graphics card.
 - There is no virtual display, so the picture does not have the size of the client's screen.
 - Clients cannot answer prompts for permission, unlock the computer or sign in. They are told what
   the host waits for. Old clients only see a picture that stands still.
-- They cannot use the mouse and keyboard in programs that run as administrator.
+- While a window of a program that runs as administrator is in front, even if it is minimized,
+  Windows takes no mouse and no keys from clients at all, not even to go to another window. Clients
+  are told so. Somebody at the computer has to click on another window.
 - The host does not change the firewall. Windows may ask when it starts for the first time, and only
   an administrator can allow it.
 

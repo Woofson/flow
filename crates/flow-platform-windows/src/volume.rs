@@ -4,7 +4,12 @@
 //! speakers are muted all the time, and the keys still work: Windows changes the volume,
 //! and "louder" and "mute" also switch the speakers on. That is undone at once.
 
-use std::time::Duration;
+use std::{
+    fs::{File, TryLockError},
+    io,
+    path::Path,
+    time::Duration,
+};
 
 /// "Louder" first changes the volume and then switches the speakers on, about 3 ms later.
 const TOGETHER: Duration = Duration::from_millis(100);
@@ -19,6 +24,40 @@ const LONGEST: usize = 512;
 /// The longest useful file with them.
 #[cfg(windows)]
 pub const MAX_FILE: u64 = 16 * 1024;
+
+/// Held while a host keeps speakers silent. Two hosts of one user can do that at the same
+/// time, and only the last one may put them back. Windows lets go of it if a host crashes.
+pub struct InUse(#[allow(dead_code)] File);
+
+impl InUse {
+    /// Waits while somebody is putting the speakers back.
+    pub fn start(path: &Path) -> io::Result<Self> {
+        let file = open(path)?;
+        file.lock_shared()?;
+        Ok(Self(file))
+    }
+}
+
+/// Nobody keeps speakers silent, and nobody can start to until this is dropped.
+pub struct Unused(#[allow(dead_code)] File);
+
+impl Unused {
+    /// `None` if somebody does.
+    pub fn now(path: &Path) -> io::Result<Option<Self>> {
+        let file = open(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self(file))),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(e)) => Err(e),
+        }
+    }
+}
+
+fn open(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true).write(true).create(true).truncate(false);
+    options.open(path)
+}
 
 /// Follows the volume of the speakers.
 pub struct Volume {
@@ -127,6 +166,33 @@ mod tests {
 
     const fn ms(ms: u64) -> Duration {
         Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn only_the_last_host_puts_the_speakers_back() {
+        let name = format!("flow-speakers-{}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let is_unused = || Unused::now(&path).unwrap().is_some();
+        assert!(is_unused());
+        let first = InUse::start(&path).unwrap();
+        let second = InUse::start(&path).unwrap();
+        assert!(!is_unused());
+        drop(first);
+        assert!(!is_unused());
+        drop(second);
+        assert!(is_unused());
+
+        // Nobody starts in the middle of that.
+        let unused = Unused::now(&path).unwrap();
+        std::thread::scope(|threads| {
+            let starting = threads.spawn(|| InUse::start(&path).unwrap());
+            std::thread::sleep(ms(50));
+            assert!(!starting.is_finished());
+            drop(unused);
+            let _started = starting.join().unwrap();
+            assert!(!is_unused());
+        });
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

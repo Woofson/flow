@@ -39,14 +39,15 @@ use windows::{
 use crate::{
     Error,
     manager::{Manager, Question},
+    rights::is_above_us_in_front,
 };
 
 /// The one for ordinary programs.
 const ORDINARY: &str = "Default";
 /// Looking costs a few microseconds.
 const LOOK: Duration = Duration::from_millis(20);
-/// Locking looks like a prompt at first, because Windows says a little later that it is locked.
-const SURE: Duration = Duration::from_millis(250);
+/// Asking whether the computer is locked costs half a millisecond.
+const NOW_AND_THEN: Duration = Duration::from_millis(250);
 /// How often to ask for the protected part while it is needed. It may have ended.
 const AGAIN: Duration = Duration::from_millis(500);
 
@@ -136,14 +137,14 @@ struct Repeated {
 }
 
 impl Repeated {
-    fn start(mut work: impl FnMut() + Send + 'static) -> io::Result<Self> {
+    fn start(every: Duration, mut work: impl FnMut() + Send + 'static) -> io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let thread = thread::Builder::new().name("desktop".into()).spawn({
             let stop = Arc::clone(&stop);
             move || {
                 while !stop.load(Ordering::Relaxed) {
                     work();
-                    thread::sleep(LOOK);
+                    thread::park_timeout(every);
                 }
             }
         })?;
@@ -158,6 +159,7 @@ impl Drop for Repeated {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
             let _ = thread.join();
         }
     }
@@ -167,25 +169,30 @@ impl Drop for Repeated {
 pub struct CoverWatch(#[allow(dead_code)] Repeated);
 
 impl CoverWatch {
-    /// `tell` hears it again and again.
-    pub fn start(tell: impl Fn(Option<Cover>) + Send + 'static) -> io::Result<Self> {
-        let mut away: Option<Instant> = None;
-        Repeated::start(move || {
-            if is_out_of_reach() {
-                away.get_or_insert_with(Instant::now);
-            } else {
-                away = None;
-            }
+    /// `tell` hears it again and again. With `administrators`, also of their programs, for a
+    /// host that uses the mouse and keyboard with ordinary rights.
+    pub fn start(
+        administrators: bool,
+        tell: impl Fn(Option<Cover>) + Send + 'static,
+    ) -> io::Result<Self> {
+        let mut last = None;
+        Repeated::start(NOW_AND_THEN, move || {
             // While it is locked, the clock could be seen, but not the field for the password.
-            if is_locked() == Some(true) {
-                tell(Some(Cover::Locked));
+            let found = if is_locked() == Some(true) {
+                Some(Cover::Locked)
+            } else if is_out_of_reach() {
+                Some(Cover::Prompt)
+            } else if administrators && is_above_us_in_front() {
+                Some(Cover::Administrator)
             } else {
-                match away {
-                    None => tell(None),
-                    Some(since) if since.elapsed() >= SURE => tell(Some(Cover::Prompt)),
-                    Some(_) => {}
-                }
+                None
+            };
+            // Locking looks like a prompt at first, because Windows says a little later that
+            // it is locked. And some windows are in front only for a moment.
+            if matches!(found, None | Some(Cover::Locked)) || found == last {
+                tell(found);
             }
+            last = found;
         })
         .map(Self)
     }
@@ -212,7 +219,7 @@ impl Watch {
     ) -> io::Result<Self> {
         let mut asked: Option<Instant> = None;
         let mut said = false;
-        Repeated::start(move || {
+        Repeated::start(LOOK, move || {
             if !is_needed() {
                 asked = None;
             } else if asked.is_none_or(|at| at.elapsed() >= AGAIN) {

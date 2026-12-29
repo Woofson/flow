@@ -79,6 +79,9 @@ pub enum Cover {
     Prompt,
     /// The computer is locked.
     Locked,
+    /// A program that runs as administrator is in front. It can be seen, but Windows takes no
+    /// mouse and no keys from the host until another one is in front.
+    Administrator,
 }
 
 impl Cover {
@@ -87,6 +90,7 @@ impl Cover {
             None => 0,
             Some(Self::Prompt) => 1,
             Some(Self::Locked) => 2,
+            Some(Self::Administrator) => 3,
         }
     }
 
@@ -95,6 +99,7 @@ impl Cover {
             0 => Ok(None),
             1 => Ok(Some(Self::Prompt)),
             2 => Ok(Some(Self::Locked)),
+            3 => Ok(Some(Self::Administrator)),
             _ => Err(Error::Invalid("cover")),
         }
     }
