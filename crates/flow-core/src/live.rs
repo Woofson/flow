@@ -581,8 +581,9 @@ impl Live {
             if alone.is_some_and(|since| time.saturating_sub(since) > ALONE) {
                 break "nothing shows the screen of that computer any more".into();
             }
-            let new_size = lock(&self.new_size).take();
-            if let Some(wanted) = new_size {
+            // Not while another part has the screen, which would lose it.
+            let new_size = other.is_none().then(|| lock(&self.new_size).take());
+            if let Some(wanted) = new_size.flatten() {
                 // A new first part starts with it.
                 start.mode = wanted;
                 if let Some(side) = &screen {

@@ -214,15 +214,16 @@ impl ServeArgs {
         }
     }
 
-    fn network(&self) -> network::Options {
+    /// `managed` is for the installed host.
+    fn network(&self, managed: bool) -> network::Options {
+        let mut capabilities = system::capabilities(managed);
+        if !self.view_only {
+            capabilities.push(Capability::INPUT);
+        }
         network::Options {
             listen: self.listen,
             max_bits: self.bitrate * 1_000_000,
-            capabilities: if self.view_only {
-                system::CAPABILITIES.to_vec()
-            } else {
-                [system::CAPABILITIES, &[Capability::INPUT]].concat()
-            },
+            capabilities,
             name: system::host_name(),
         }
     }
@@ -300,7 +301,10 @@ fn main() -> ExitCode {
 }
 
 fn run_network(args: NetworkArgs) -> Result<(), Box<dyn Error>> {
-    let options = args.serve.network();
+    #[cfg(windows)]
+    let options = args.serve.network(args.managed);
+    #[cfg(not(windows))]
+    let options = args.serve.network(false);
     let keys = Keys::new(args.serve.keys.settings)?;
     #[cfg(windows)]
     let managed = args.managed.then(system::managed_end).transpose()?;

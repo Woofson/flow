@@ -30,6 +30,9 @@ pub struct Options {
     pub hands_over: fn() -> bool,
 }
 
+/// Each size is shown for this long, even if the client asks for others all the time.
+pub const SHOWN: Duration = Duration::from_millis(300);
+
 /// Serves clients until a stop is requested. `run` sets up a screen for one client,
 /// streams it, and puts everything back. Returns whether the user has stopped the host with
 /// the icon.

@@ -25,7 +25,7 @@ use crate::{
     layout::{self, Layout, Screen},
     manager::{self, Manager, Question},
     power::{Place, Powered},
-    sound,
+    settings, sound,
 };
 
 const DRIVER_NAME: &str = "the virtual display";
@@ -207,6 +207,8 @@ impl DisplayBackend for VirtualScreenBackend {
             before,
             screens_before,
             name: String::new(),
+            mode,
+            offered: settings::offered(mode),
             removed: false,
             guard,
         };
@@ -214,21 +216,7 @@ impl DisplayBackend for VirtualScreenBackend {
             let screens = Layout::current()?.screens()?;
             Ok(screens.iter().any(Screen::is_virtual))
         })?;
-        let (only, name) = Layout::current()?.only_virtual(mode)?;
-        display.name = name;
-        match (only.apply(), &self.power) {
-            // A prompt or the lock screen has the screen.
-            (Err(Error::Screens(_, code)), Power::Manager(manager))
-                if code == ERROR_ACCESS_DENIED.0 =>
-            {
-                manager.ask(Question::Only(mode))?;
-            }
-            (result, _) => result?,
-        }
-        wait_for("the only screen", || {
-            let screens = Layout::current()?.screens()?;
-            Ok(matches!(&screens[..], [s] if s.is_virtual() && s.has_mode(mode)))
-        })?;
+        display.change(mode)?;
         Ok(display)
     }
 }
@@ -240,8 +228,48 @@ pub struct VirtualScreen {
     before: Layout,
     screens_before: Vec<Screen>,
     name: String,
+    mode: DisplayMode,
+    /// The modes that it can change to while it is on.
+    offered: Vec<DisplayMode>,
     removed: bool,
     guard: Option<Guard>,
+}
+
+impl VirtualScreen {
+    /// The mode that it can have and that is most like this one.
+    pub fn nearest(&self, wanted: DisplayMode) -> DisplayMode {
+        settings::nearest(&self.offered, wanted).unwrap_or(self.mode)
+    }
+
+    /// Gives it another mode while it is in use, which has to be from [`Self::nearest`].
+    /// After an error, it has its old mode again, if that is possible.
+    pub fn resize(&mut self, mode: DisplayMode) -> Result<(), Error> {
+        let old = self.mode;
+        self.change(mode).inspect_err(|_| {
+            let _ = self.change(old);
+        })
+    }
+
+    /// Makes it the only screen, in this mode.
+    fn change(&mut self, mode: DisplayMode) -> Result<(), Error> {
+        let (only, name) = Layout::current()?.only_virtual(mode)?;
+        self.name = name;
+        match (only.apply(), &self.switch) {
+            // A prompt or the lock screen has the screen.
+            (Err(Error::Screens(_, code)), Switch::Manager(manager))
+                if code == ERROR_ACCESS_DENIED.0 =>
+            {
+                manager.ask(Question::Only(mode))?;
+            }
+            (result, _) => result?,
+        }
+        wait_for("the only screen", || {
+            let screens = Layout::current()?.screens()?;
+            Ok(matches!(&screens[..], [s] if s.is_virtual() && s.has_mode(mode)))
+        })?;
+        self.mode = mode;
+        Ok(())
+    }
 }
 
 impl VirtualDisplay for VirtualScreen {

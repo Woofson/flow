@@ -124,7 +124,7 @@ fn write_settings(path: &Path, mode: DisplayMode) -> Result<(), Error> {
         return Err(Error::Settings("the end: the file is too long"));
     }
     file.take(settings::MAX_LENGTH).read_to_string(&mut old)?;
-    let new = settings::with_only_mode(&old, mode).map_err(Error::Settings)?;
+    let new = settings::with_modes(&old, &settings::offered(mode)).map_err(Error::Settings)?;
     if new != old {
         // Never leaves a half-written file behind. Always a new one: others may write to
         // this folder, and could have left a link to something that is not theirs.

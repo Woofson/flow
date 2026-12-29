@@ -677,15 +677,22 @@ async fn a_client_gets_another_size_during_the_session() {
         others.add(input, output).unwrap();
         let start = other.wait_for(|m| matches!(m, ToScreen::Start(_)));
         assert!(matches!(start, ToScreen::Start(s) if s.mode == size(1920, 800)));
+        // Another size has to wait until that one is gone.
+        wishes.resize(size(1998, 802));
+        thread::sleep(Duration::from_millis(100));
+        while let Ok(message) = first.heard.try_recv() {
+            assert!(!matches!(message, ToScreen::Resize(_)));
+        }
         other.say(&ToNetwork::End(String::new()));
         other.wait_for_end();
+        assert_eq!(next_size(&first), size(1998, 802));
 
         // A new first part begins with the size that the client wants.
         let (input, output, mut second) = part();
         others.first(input, output).unwrap();
         let start = second.wait_for(|m| matches!(m, ToScreen::Start(_)));
-        assert!(matches!(start, ToScreen::Start(s) if s.mode == size(1998, 800)));
-        seen.wait_for("size 1998x800@60");
+        assert!(matches!(start, ToScreen::Start(s) if s.mode == size(1998, 802)));
+        seen.wait_for("size 1998x802@60");
         second.say(&ToNetwork::End("enough".into()));
     });
     steps.await.unwrap();

@@ -58,11 +58,18 @@ use crate::{
     record::{Memory, Options, System, record},
     recording::Recording,
     say,
-    serve::{self, serve},
+    serve::{self, SHOWN, serve},
 };
 
 /// Besides video, and input unless the user does not want that.
-pub const CAPABILITIES: &[Capability] = &[Capability::SOUND];
+pub fn capabilities(managed: bool) -> Vec<Capability> {
+    let mut all = vec![Capability::SOUND];
+    // The others show the main screen as it is.
+    if managed || is_administrator() {
+        all.push(Capability::RESIZE);
+    }
+    all
+}
 
 pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
     let command = match command {
@@ -201,6 +208,38 @@ const SAME: Duration = Duration::from_millis(250);
 #[derive(Default)]
 struct Hands(Option<(InputThread, ScreenSize, LastMove)>);
 
+impl Hands {
+    /// Lets the client use them on this screen, if it can and may. The pointer is shown
+    /// until the result is dropped.
+    fn on(
+        &mut self,
+        gpu: &Gpu,
+        view_only: bool,
+        client: &mut Show,
+    ) -> Result<Option<PointerWatch>, Box<dyn Error>> {
+        if self.0.is_none()
+            && !view_only
+            && let Some(inputs) = client.take_inputs()
+        {
+            let controls = DesktopControls::new(gpu);
+            let (size, last_move) = (controls.size(), controls.last_move());
+            let thread = InputThread::start(inputs, controls, input_failed)?;
+            self.0 = Some((thread, size, last_move));
+        }
+        let Some((_, size, last_move)) = &self.0 else {
+            return Ok(None);
+        };
+        size.set(gpu);
+        let (look, held) = (client.news(), client.news());
+        Ok(Some(PointerWatch::start(
+            gpu,
+            last_move.clone(),
+            move |new| look.look(new),
+            move |new| held.held(new),
+        )?))
+    }
+}
+
 /// `None` if the screen has changed.
 fn main_screen_once(
     options: &serve::Options,
@@ -224,28 +263,7 @@ fn main_screen_once(
     } else {
         None
     };
-    if let Hands(None) = hands
-        && !options.view_only
-        && let Some(inputs) = client.take_inputs()
-    {
-        let controls = DesktopControls::new(&gpu);
-        let (size, last_move) = (controls.size(), controls.last_move());
-        let thread = InputThread::start(inputs, controls, input_failed)?;
-        hands.0 = Some((thread, size, last_move));
-    }
-    let _pointer = match &hands.0 {
-        Some((_, size, last_move)) => {
-            size.set(&gpu);
-            let (look, held) = (client.news(), client.news());
-            Some(PointerWatch::start(
-                &gpu,
-                last_move.clone(),
-                move |new| look.look(new),
-                move |new| held.held(new),
-            )?)
-        }
-        None => None,
-    };
+    let _pointer = hands.on(&gpu, options.view_only, client)?;
     *shows = true;
     let mut looked = Instant::now();
     let mut has_changed = false;
@@ -262,14 +280,7 @@ fn main_screen_once(
     }
     match result {
         _ if has_changed => Ok(None),
-        Err(error)
-            if matches!(
-                error.downcast_ref(),
-                Some(flow_platform_windows::Error::Changed | flow_platform_windows::Error::Ended)
-            ) =>
-        {
-            Ok(None)
-        }
+        Err(error) if screen_changed(&*error) => Ok(None),
         result => result.map(Some),
     }
 }
@@ -510,7 +521,7 @@ fn serve_with(
                 ));
             })
         });
-        let result = show(display.name(), &options, client, patience, stop);
+        let result = show(&mut display, &options, client, patience, stop);
         drop((watch, covers));
         if let Some(sound) = sound {
             say(&format!("sound: {} samples missed", sound.missed()));
@@ -657,15 +668,104 @@ pub fn avoid_power_saving(say: impl Fn(&str)) {
     }
 }
 
+/// The mouse, the keyboard and the sound go on when the screen gets another size, because
+/// the client wants that, or because a game does.
 fn show(
-    screen: &str,
+    display: &mut VirtualScreen,
     options: &serve::Options,
     client: &mut Show,
     patience: Duration,
     stop: &mut dyn FnMut() -> bool,
 ) -> Result<End, Box<dyn Error>> {
+    let mut hands = Hands::default();
+    let mut patience = patience;
+    let mut late = 0;
+    // When the last change began, and how long the screen took.
+    let mut change: Option<(Instant, Duration)> = None;
+    let mut since = Instant::now();
+    loop {
+        let (gpu, mut capture) = match ready(display.name(), client, patience, stop)? {
+            Ok(both) => both,
+            Err(end) => return Ok(end),
+        };
+        if gpu.size() != (client.mode.width(), client.mode.height()) {
+            client.shows(gpu.mode()?)?;
+        }
+        let config = EncoderConfig {
+            mode: client.mode,
+            bits_per_second: client.bits_per_second(),
+        };
+        let mut encoder = NvencEncoder::new(&gpu, config)?;
+        let picture = if options.test_picture {
+            Some(TestPicture::show(display.name(), options.key_test)?)
+        } else {
+            None
+        };
+        let pointer = hands.on(&gpu, options.view_only, client)?;
+        if let Some((begin, screen)) = change {
+            say(&format!(
+                "changed the screen to {} in {} ms: {} for the screen, the rest for the capture and the encoder",
+                client.mode,
+                begin.elapsed().as_millis(),
+                screen.as_millis()
+            ));
+        }
+        let start = Instant::now();
+        let mut wanted = None;
+        let result = stream(client, &mut capture, &mut encoder, || {
+            if change.is_none() || start.elapsed() > SHOWN {
+                let new = client.new_size().map(|mode| display.nearest(mode));
+                wanted = new.filter(|mode| *mode != client.mode);
+            }
+            wanted.is_some() || stop()
+        });
+        let begin = Instant::now();
+        late += capture.dropped();
+        drop((pointer, capture, encoder));
+        if let Some(picture) = picture {
+            picture.finish()?;
+        }
+        if start.elapsed() > HELD_ON {
+            since = Instant::now();
+        }
+        match (result, wanted) {
+            (Ok(End::Stopped), Some(mode)) => {
+                let screen = Instant::now();
+                if let Err(e) = display.resize(mode) {
+                    say(&format!("the screen cannot change to {mode}: {e}"));
+                }
+                change = Some((begin, screen.elapsed()));
+            }
+            (Err(error), _) if screen_changed(&*error) && since.elapsed() < SIGNING_IN => {
+                change = Some((begin, Duration::ZERO));
+                thread::sleep(Duration::from_millis(50));
+            }
+            (result, _) => {
+                say(&format!("captured too late: {late}"));
+                return result;
+            }
+        }
+        // Windows needs a moment before all of it knows about the change.
+        patience = patience.max(Duration::from_secs(3));
+    }
+}
+
+/// The screen has another size, or was away for a moment.
+fn screen_changed(error: &(dyn Error + 'static)) -> bool {
+    use flow_platform_windows::Error::{Changed, Ended};
+    matches!(error.downcast_ref(), Some(Changed | Ended))
+}
+
+/// Waits until the screen can be captured. The inner error says that the session is over
+/// before that.
+fn ready(
+    screen: &str,
+    client: &Show,
+    patience: Duration,
+    stop: &mut dyn FnMut() -> bool,
+) -> Result<Result<(Gpu, DesktopCapture), End>, Box<dyn Error>> {
     let begin = Instant::now();
-    let (gpu, mut capture) = loop {
+    let both = loop {
         // Both again: the screens may change while somebody signs in.
         let result = Gpu::of_screen(screen).and_then(|gpu| {
             let capture = DesktopCapture::start(&gpu, patience > Duration::ZERO)?;
@@ -677,10 +777,10 @@ fn show(
             Err(_) => {}
         }
         if let Some(reason) = client.end_reason() {
-            return Ok(End::Gone(reason));
+            return Ok(Err(End::Gone(reason)));
         }
         if stop() {
-            return Ok(End::Stopped);
+            return Ok(Err(End::Stopped));
         }
         thread::sleep(Duration::from_millis(50));
     };
@@ -688,23 +788,7 @@ fn show(
         let waited = begin.elapsed().as_secs_f64();
         say(&format!("the desktop was ready after {waited:.1} s"));
     }
-    let config = EncoderConfig {
-        mode: client.mode,
-        bits_per_second: client.bits_per_second(),
-    };
-    let mut encoder = NvencEncoder::new(&gpu, config)?;
-    let picture = if options.test_picture {
-        Some(TestPicture::show(screen, options.key_test)?)
-    } else {
-        None
-    };
-    let _control = control(&gpu, options.view_only, client, |look| look)?;
-    let end = stream(client, &mut capture, &mut encoder, stop)?;
-    say(&format!("captured too late: {}", capture.dropped()));
-    if let Some(picture) = picture {
-        picture.finish()?;
-    }
-    Ok(end)
+    Ok(Ok(both))
 }
 
 /// Sends the sound to the client, if it plays any, until the result is dropped.

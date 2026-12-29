@@ -43,11 +43,13 @@ use crate::{
     record::{Memory, Options, System, record},
     recording::Recording,
     say,
-    serve::{self, serve},
+    serve::{self, SHOWN, serve},
 };
 
 /// Besides video, and input unless the user does not want that.
-pub const CAPABILITIES: &[Capability] = &[Capability::SOUND, Capability::RESIZE];
+pub fn capabilities(_managed: bool) -> Vec<Capability> {
+    vec![Capability::SOUND, Capability::RESIZE]
+}
 
 pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
     let backend = HeadlessBackend::from_env()?;
@@ -106,9 +108,6 @@ fn locked_again(result: Result<bool, impl std::fmt::Display>) {
         Err(e) => say(&format!("THIS COMPUTER MAY NOT BE LOCKED: {e}")),
     }
 }
-
-/// Each size is shown for this long, even if the client asks for others all the time.
-const SHOWN: Duration = Duration::from_millis(300);
 
 /// The mouse, the keyboard and the sound go on when the screen gets another size.
 fn show(
