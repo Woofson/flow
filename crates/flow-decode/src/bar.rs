@@ -34,6 +34,8 @@ pub enum Tool {
     /// On while this computer has the mouse and keyboard.
     Release,
     GameMouse,
+    /// Opens the menu with keys that do not reach the host in the usual way.
+    Keys,
     /// On while the sound is off, like the others when something is not as usual.
     Mute,
     Stats,
@@ -94,8 +96,10 @@ pub struct Bar {
     pub visible: f32,
     /// The user moves it.
     pub dragged: bool,
-    /// The open menu of [`Tool::Size`], or empty.
+    /// The open menu, or empty.
     pub menu: Vec<Item>,
+    /// The button that the menu belongs to.
+    pub opened: Tool,
 }
 
 impl Face {
@@ -198,7 +202,7 @@ impl Bar {
     /// Where the open menu is, in pixels, and the pixels for each of its units: below its
     /// button, or above it if there is more room.
     pub(crate) fn menu_place(&self, window: (u32, u32), scale: f32) -> Option<(Place, f32)> {
-        let shown = |(tool, ..): &(Tool, bool, f32)| *tool == Tool::Size;
+        let shown = |(tool, ..): &(Tool, bool, f32)| *tool == self.opened;
         let (.., button) = self.face.places().find(shown)?;
         if self.menu.is_empty() || self.face.small {
             return None;
@@ -248,6 +252,7 @@ impl Bar {
                 (Tool::Release, true) => ("Use the host's mouse and keyboard", ""),
                 (Tool::GameMouse, false) => ("Game mouse", "Ctrl+Alt+Shift+M"),
                 (Tool::GameMouse, true) => ("Normal mouse", "Ctrl+Alt+Shift+M"),
+                (Tool::Keys, _) => ("Lock, Ctrl+Alt+Del and more", ""),
                 (Tool::Mute, false) => ("Sound off", ""),
                 (Tool::Mute, true) => ("Sound on", ""),
                 (Tool::Stats, _) => ("Metrics", "Ctrl+Alt+Shift+S"),
@@ -324,6 +329,17 @@ impl Tool {
                 Line([6.0, 12.0, 2.0, 12.0]),
                 Line([12.0, 6.0, 12.0, 2.0]),
                 Line([12.0, 22.0, 12.0, 18.0]),
+            ],
+            // keyboard
+            (Self::Keys, _) => &[
+                Line([2.0, 5.0, 22.0, 5.0]),
+                Line([22.0, 5.0, 22.0, 19.0]),
+                Line([22.0, 19.0, 2.0, 19.0]),
+                Line([2.0, 19.0, 2.0, 5.0]),
+                Line([6.5, 10.0, 7.0, 10.0]),
+                Line([11.75, 10.0, 12.25, 10.0]),
+                Line([17.0, 10.0, 17.5, 10.0]),
+                Line([7.5, 14.5, 16.5, 14.5]),
             ],
             // volume-2
             (Self::Mute, false) => &[
@@ -575,6 +591,7 @@ mod tests {
             visible: 1.0,
             dragged: false,
             menu: Vec::new(),
+            opened: Tool::Size,
         }
     }
 

@@ -179,7 +179,8 @@ parts show the sign-in screen.
 ### Toolbar
 
 The toolbar at the top of the window has buttons for the mouse and keyboard, the game mouse,
-the sound, the metrics, full screen and for disconnecting. Move the mouse onto a button to
+keys that do not reach the host in the usual way, the sound, the metrics, the size of the host's
+screen, full screen and for disconnecting. Move the mouse onto a button to
 read what it does. What you click there never reaches the host.
 
 - Drag it by the dots to move it. The client remembers the place. A middle click on the dots
@@ -198,8 +199,11 @@ Ctrl+Alt+Del on Windows. The keyboard layout is the one of the host.
 Windows also keeps Windows+L, which locks the computer in front of you, and Windows+G, which
 opens the Xbox Game Bar unless you remove that. Flow cannot catch these two.
 
-- **Ctrl+Alt+Shift+L** sends Windows+L to the host. That locks a Linux host, if its
-  desktop uses this shortcut. Windows hosts ignore it.
+- The keyboard button in the toolbar locks the host, and sends Ctrl+Alt+Del and Ctrl+Shift+Esc to
+  it. It shows only what the host can do: Ctrl+Alt+Del needs an installed host on Windows, and
+  locking needs hyprlock on Linux.
+- **Ctrl+Alt+Shift+L** locks the host too. Hosts that cannot do that get Windows+L instead, which
+  only locks a Linux desktop that uses this shortcut.
 - **Ctrl+Alt+Shift+Z** gives the mouse and keyboard back to your own computer. Click in the
   window to use the host again.
 - **Ctrl+Alt+Shift+M** switches the game mouse on or off. Flow notices by itself when a game

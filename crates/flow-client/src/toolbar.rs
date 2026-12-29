@@ -33,8 +33,8 @@ pub enum Press {
     /// The toolbar has done what there was to do.
     Done,
     Use(Tool),
-    /// The user has chosen this line of the menu, counted from the top.
-    Pick(usize),
+    /// The user has chosen this line of the menu of this button, counted from the top.
+    Pick(Tool, usize),
 }
 
 /// What the toolbar has to know about the rest.
@@ -46,8 +46,8 @@ pub struct Status {
     pub free: bool,
     /// The mouse is held for a game, so it cannot get to the toolbar.
     pub locked: bool,
-    /// What the menu says when it is open.
-    pub menu: Vec<Item>,
+    /// The buttons that open a menu, and what it says.
+    pub menus: Vec<(Tool, Vec<Item>)>,
 }
 
 /// What the left button holds.
@@ -68,8 +68,8 @@ pub struct Toolbar {
     hidden: bool,
     /// Visible for now although it is hidden.
     called: bool,
-    /// The menu is open.
-    open: bool,
+    /// The menu of this button is open.
+    open: Option<Tool>,
     status: Status,
     /// Where the mouse is, if it is in the window.
     mouse: Option<(f32, f32)>,
@@ -101,10 +101,11 @@ impl Toolbar {
                 visible: 1.0,
                 dragged: false,
                 menu: Vec::new(),
+                opened: Tool::Size,
             },
             hidden,
             called: false,
-            open: false,
+            open: None,
             status: Status::default(),
             mouse: None,
             grab: None,
@@ -127,7 +128,7 @@ impl Toolbar {
     /// What to draw now.
     pub fn bar(&self) -> Option<Bar> {
         self.is_there().then(|| Bar {
-            visible: if self.has_mouse() || self.open || self.status.free {
+            visible: if self.has_mouse() || self.open.is_some() || self.status.free {
                 1.0
             } else if self.bar.face.small {
                 FAINT_SMALL
@@ -150,12 +151,23 @@ impl Toolbar {
         self.look(room);
     }
 
+    /// What the menu of this button says, if it has one.
+    fn menu(&self, tool: Tool) -> Option<&Vec<Item>> {
+        let mut menus = self.status.menus.iter();
+        let (_, menu) = menus.find(|(its, _)| *its == tool)?;
+        Some(menu).filter(|menu| !menu.is_empty())
+    }
+
     /// Finds out what the mouse is on.
     fn look(&mut self, (window, scale): Room) {
-        self.open &= self.is_there() && !self.bar.face.small && !self.status.menu.is_empty();
+        let has_room = self.is_there() && !self.bar.face.small;
+        self.open = self
+            .open
+            .filter(|tool| has_room && self.menu(*tool).is_some());
         self.bar.menu.clear();
-        if self.open {
-            self.bar.menu.clone_from(&self.status.menu);
+        if let Some(tool) = self.open {
+            self.bar.menu = self.menu(tool).cloned().unwrap_or_default();
+            self.bar.opened = tool;
         }
         let free = self.is_there() && self.others.is_empty();
         let mouse = self.mouse.filter(|_| free);
@@ -216,7 +228,7 @@ impl Toolbar {
     pub fn lost_focus(&mut self, room: Room) {
         self.others.clear();
         self.at_edge = None;
-        self.open = false;
+        self.open = None;
         self.let_go();
         self.look(room);
     }
@@ -242,11 +254,14 @@ impl Toolbar {
         {
             return Press::Done;
         }
-        let was_open = self.open;
-        self.open &= matches!(
-            self.bar.face.over,
-            Some(Spot::Item(_) | Spot::Menu | Spot::Tool(Tool::Size))
-        );
+        let was_open = self.open.is_some();
+        let stays = match self.bar.face.over {
+            Some(Spot::Item(_) | Spot::Menu) => true,
+            // Letting go closes it, or opens the other one.
+            Some(Spot::Tool(tool)) => self.menu(tool).is_some(),
+            _ => false,
+        };
+        self.open = self.open.filter(|_| stays);
         let (Some(spot), Some(mouse)) = (self.bar.face.over, self.mouse) else {
             // This click only closes the menu.
             if was_open || self.grab.is_some() {
@@ -306,8 +321,8 @@ impl Toolbar {
             // Whoever moves away before letting go does not want it.
             Grab::Tool(tool) if self.bar.face.over == Some(Spot::Tool(tool)) => match tool {
                 Tool::Shrink => self.shrink(true, now),
-                Tool::Size => {
-                    self.open = !self.open;
+                tool if self.menu(tool).is_some() => {
+                    self.open = (self.open != Some(tool)).then_some(tool);
                     self.has_used(now);
                 }
                 // Clicked several times on purpose.
@@ -319,9 +334,10 @@ impl Toolbar {
             },
             Grab::Tool(_) => {}
             Grab::Menu(Spot::Item(line)) if self.bar.face.over == Some(Spot::Item(line)) => {
-                self.open = false;
                 self.has_used(now);
-                return Press::Pick(line);
+                if let Some(tool) = self.open.take() {
+                    return Press::Pick(tool, line);
+                }
             }
             Grab::Menu(_) => {}
         }
@@ -410,12 +426,16 @@ mod tests {
         Status {
             tools: vec![
                 (Tool::Release, free),
+                (Tool::Keys, false),
                 (Tool::Size, false),
                 (Tool::Shrink, false),
             ],
             free,
             locked,
-            menu: ["one", "two", "three"].map(item).to_vec(),
+            menus: vec![
+                (Tool::Keys, ["lock", "delete"].map(item).to_vec()),
+                (Tool::Size, ["one", "two", "three"].map(item).to_vec()),
+            ],
         }
     }
 
@@ -531,7 +551,7 @@ mod tests {
         open(&mut toolbar, 0);
         toolbar.moved(line(&toolbar, 1), ROOM, ms(100));
         assert!(toolbar.has_mouse());
-        assert_eq!(click(&mut toolbar, 101), Press::Pick(1));
+        assert_eq!(click(&mut toolbar, 101), Press::Pick(Tool::Size, 1));
         assert!(!is_open(&toolbar));
 
         // Its button closes it too.
@@ -557,7 +577,7 @@ mod tests {
 
         // The host cannot change its size any more, or a game takes the mouse.
         let mut without = status(false, false);
-        without.menu.clear();
+        without.menus.pop();
         toolbar.update(without, ROOM);
         assert!(!is_open(&toolbar));
         toolbar.update(status(false, false), ROOM);
@@ -566,6 +586,34 @@ mod tests {
         toolbar.update(status(false, true), ROOM);
         toolbar.update(status(false, false), ROOM);
         assert!(!is_open(&toolbar));
+    }
+
+    #[test]
+    fn one_menu_takes_the_place_of_the_other() {
+        let mut toolbar = toolbar();
+        let texts = |toolbar: &Toolbar| {
+            let bar = toolbar.bar().unwrap();
+            let first = bar.menu.first().map(|item| item.text.clone());
+            (first.unwrap_or_default(), bar.opened)
+        };
+        for (i, (tool, first)) in [
+            (Tool::Size, "one"),
+            (Tool::Keys, "lock"),
+            (Tool::Size, "one"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let now = 1000 * i as u64;
+            toolbar.moved(find(&toolbar, Spot::Tool(tool)), ROOM, ms(now));
+            assert_eq!(click(&mut toolbar, now + 1), Press::Done);
+            assert_eq!(texts(&toolbar), (first.to_owned(), tool));
+        }
+        // The one of a button that is gone closes, and the other one does not open.
+        let mut without = status(false, false);
+        without.menus.pop();
+        toolbar.update(without, ROOM);
+        assert_eq!(texts(&toolbar).0, "");
     }
 
     #[test]

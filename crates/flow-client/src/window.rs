@@ -21,7 +21,7 @@ use flow_core::{
     view::{Event, Trouble, Wishes, view},
 };
 use flow_decode::{Bar, Method, Pane, Tone, Tool};
-use flow_proto::control::{Capability, Cover, Mode, Pointer};
+use flow_proto::control::{Capability, Cover, Mode, Pointer, Special};
 use tokio::{runtime::Runtime, sync::oneshot, task::AbortHandle, time};
 use winit::{
     application::ApplicationHandler,
@@ -44,6 +44,7 @@ use crate::{
     say,
     show::{Arrived, MOST, Pace, Shared, Size, show},
     size::{Choice, Line, Sizes},
+    special::{Specials, Way},
     system::{self, Speaker, now},
     toolbar::{Press, Status, Toolbar},
 };
@@ -68,8 +69,8 @@ enum News {
     Lost(String),
     /// Nothing can be shown any more.
     Blind(String),
-    /// The host takes input, and its picture has this size.
-    Hands(Hands, (u32, u32)),
+    /// The host takes input, and its picture has this size. It can do this on request.
+    Hands(Hands, (u32, u32), Specials),
     /// The host can change the size of its screen, and was asked for this one.
     Sizes(DisplayMode),
     /// The host's picture has this size from now on.
@@ -116,6 +117,7 @@ pub fn open(host: Option<(SocketAddr, HostKey)>, args: Options) -> Result<(), Bo
     let mut app = App {
         sizes: Sizes::new(only, folder.join("size")),
         wishes: Arc::default(),
+        specials: Specials::default(),
         monitor: None,
         on: None,
         connected: host.is_some(),
@@ -194,6 +196,7 @@ type HostKey = flow_core::identity::Fingerprint;
 struct App {
     sizes: Sizes,
     wishes: Arc<Wishes>,
+    specials: Specials,
     /// The size of the monitor that the window is on, as far as it is known.
     monitor: Option<DisplayMode>,
     /// The monitor that the window was on the last time.
@@ -334,7 +337,9 @@ impl App {
             let takes_input = session.peer.capabilities.contains(&Capability::INPUT);
             if takes_input {
                 let (hands, outbox) = Hands::new();
-                let _ = quit.send_event(News::Hands(hands, (wanted.width(), wanted.height())));
+                let size = (wanted.width(), wanted.height());
+                let specials = Specials::new(&session.peer.capabilities);
+                let _ = quit.send_event(News::Hands(hands, size, specials));
                 let datagrams = session.datagrams.clone();
                 tokio::spawn(async move {
                     // It ends with the connection, and `view` says why that ended.
@@ -425,6 +430,7 @@ impl App {
         self.connected = false;
         self.screen = None;
         self.sizes.end();
+        self.specials = Specials::default();
         if let Some(control) = &mut self.control {
             control.end();
         }
@@ -505,6 +511,8 @@ impl App {
         let monitor = self.monitor();
         let menu = self.sizes.menu(self.size.get(), monitor);
         let menu: Vec<_> = menu.into_iter().map(|(_, item)| item).collect();
+        let keys = self.specials.menu();
+        let keys: Vec<_> = keys.into_iter().map(|(.., item)| item).collect();
         let mut status = Status {
             free: true,
             ..Status::default()
@@ -517,6 +525,9 @@ impl App {
             if control.has_host() {
                 add(Tool::Release, free);
                 add(Tool::GameMouse, control.is_game_mouse());
+                if !keys.is_empty() {
+                    add(Tool::Keys, false);
+                }
             }
         }
         if let Some(player) = self.sound() {
@@ -538,7 +549,8 @@ impl App {
         for tool in [Tool::Shrink, Tool::Hide, last] {
             add(tool, false);
         }
-        (status.free, status.locked, status.menu) = (free, locked, menu);
+        (status.free, status.locked) = (free, locked);
+        status.menus = vec![(Tool::Keys, keys), (Tool::Size, menu)];
         let room = self.room();
         if let Some(toolbar) = &mut self.toolbar {
             toolbar.update(status, room);
@@ -601,12 +613,37 @@ impl App {
             Tool::Disconnect => self.disconnect(),
             Tool::Quit => events.exit(),
             // The toolbar does these itself.
-            Tool::Shrink | Tool::Size => {}
+            Tool::Shrink | Tool::Size | Tool::Keys => {}
         }
     }
 
-    /// The user has chosen this line of the menu.
-    fn pick(&mut self, line: usize) {
+    /// The user has chosen this line of the menu with the keys.
+    fn pick_keys(&self, line: usize) {
+        if let Some((way, told, _)) = self.specials.menu().get(line) {
+            self.send(*way, told);
+        }
+    }
+
+    /// Sends what does not reach the host in the usual way, and tells the user so.
+    fn send(&self, way: Way, told: &str) {
+        let Some(control) = &self.control else { return };
+        // What is held would count too.
+        control.release();
+        let sent = match way {
+            Way::Ask(special) => {
+                self.wishes.special(special);
+                true
+            }
+            Way::Press(keys) => control.press(keys),
+        };
+        if sent {
+            say(told);
+            self.board.say(Tone::Info, told, now());
+        }
+    }
+
+    /// The user has chosen this line of the menu with the sizes.
+    fn pick_size(&mut self, line: usize) {
         let monitor = self.monitor();
         let menu = self.sizes.menu(self.size.get(), monitor);
         match (menu.get(line), &self.window) {
@@ -639,10 +676,11 @@ impl App {
             }
             KeyCode::KeyS => self.meter.switch(),
             KeyCode::KeyL => {
-                let sent = self.control.as_ref().is_some_and(|c| c.press(LOCK));
-                if sent {
-                    self.board
-                        .say(Tone::Info, "Windows+L was sent to the host", now());
+                if self.specials.can(Special::Lock) {
+                    self.pick_keys(0);
+                } else {
+                    // An old host, or one that does not know how to lock itself.
+                    self.send(Way::Press(LOCK), "Windows+L was sent to the host");
                 }
             }
             // In a game, the mouse cannot get to the toolbar before it is given back.
@@ -955,7 +993,8 @@ impl ApplicationHandler<News> for App {
                 self.end = Some(why);
                 self.has_ended();
             }
-            News::Hands(hands, picture) => {
+            News::Hands(hands, picture, specials) => {
+                self.specials = specials;
                 let hands = Arc::new(hands);
                 if let Some(test) = self.key_test.clone() {
                     let (hands, quit) = (hands.clone(), self.quit.clone());
@@ -1066,7 +1105,8 @@ impl ApplicationHandler<News> for App {
                 });
                 match press {
                     Press::Use(tool) => self.use_tool(tool, events),
-                    Press::Pick(line) => self.pick(line),
+                    Press::Pick(Tool::Keys, line) => self.pick_keys(line),
+                    Press::Pick(_, line) => self.pick_size(line),
                     Press::Done => {}
                     Press::Other => {
                         if let Some(control) = &mut self.control {

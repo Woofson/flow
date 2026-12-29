@@ -20,6 +20,7 @@ mod load;
 mod meter;
 mod show;
 mod size;
+mod special;
 mod toolbar;
 mod window;
 #[cfg(windows)]
