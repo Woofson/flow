@@ -120,6 +120,10 @@ struct NetworkArgs {
     #[cfg(windows)]
     #[arg(long)]
     managed: bool,
+    /// The manager can do what Ctrl+Alt+Del does.
+    #[cfg(windows)]
+    #[arg(long)]
+    ctrl_alt_del: bool,
     #[command(flatten)]
     serve: ServeArgs,
 }
@@ -214,9 +218,8 @@ impl ServeArgs {
         }
     }
 
-    /// `managed` is for the installed host.
-    fn network(&self, managed: bool) -> network::Options {
-        let mut capabilities = system::capabilities(managed);
+    /// `capabilities` are those of this computer.
+    fn network(&self, mut capabilities: Vec<Capability>) -> network::Options {
         if self.view_only {
             let hands = [Capability::LOCK, Capability::CTRL_ALT_DEL];
             capabilities.retain(|one| !hands.contains(one));
@@ -305,9 +308,10 @@ fn main() -> ExitCode {
 
 fn run_network(args: NetworkArgs) -> Result<(), Box<dyn Error>> {
     #[cfg(windows)]
-    let options = args.serve.network(args.managed);
+    let capabilities = system::capabilities(args.managed, args.ctrl_alt_del);
     #[cfg(not(windows))]
-    let options = args.serve.network(false);
+    let capabilities = system::capabilities();
+    let options = args.serve.network(capabilities);
     let keys = Keys::new(args.serve.keys.settings)?;
     #[cfg(windows)]
     let managed = args.managed.then(system::managed_end).transpose()?;

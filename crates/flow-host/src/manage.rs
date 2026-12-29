@@ -18,7 +18,7 @@ use std::{
 
 use flow_core::display::DisplayMode;
 use flow_platform_windows::{
-    Error,
+    Error, ctrl_alt_del,
     installed::{self, Log},
     manager::{Question, answer},
     parts::{Doors, News, Part},
@@ -27,7 +27,7 @@ use flow_platform_windows::{
     service::Event,
 };
 
-use crate::setup::NO_PROMPTS;
+use crate::setup::{NO_PROMPTS, VIEW_ONLY};
 
 /// How often to look whether everything is as it should be.
 const LOOK: Duration = Duration::from_millis(250);
@@ -254,6 +254,11 @@ fn words<const N: usize>(first: [&str; N], options: &[OsString]) -> Vec<OsString
     first.chain(options.iter().cloned()).collect()
 }
 
+/// Without the protected part, the client could not see what it brings up.
+fn may_ctrl_alt_del(options: &[OsString]) -> bool {
+    !options.iter().any(|o| o == NO_PROMPTS || o == VIEW_ONLY)
+}
+
 /// Runs only the network part, which tells clients that nobody is here.
 fn without_screen(network: &Network, events: &Receiver<Event>, log: &Arc<Log>) -> io::Result<End> {
     log.say("nobody is signed in at the screen, and clients may not do that");
@@ -415,7 +420,10 @@ impl Network {
         let (theirs, news) = io::pipe()?;
         // It says nothing there.
         let (_silent, output) = io::pipe()?;
-        let options = words(["network", "--managed"], options);
+        let mut options = words(["network", "--managed"], options);
+        if may_ctrl_alt_del(&options) && ctrl_alt_del::is_allowed() {
+            options.push("--ctrl-alt-del".into());
+        }
         let part = Part::network(&options, [&theirs.into(), &output.into(), &errors.into()])
             .map_err(during("start the network part"))?;
         let news = Mutex::new(Some(news));
@@ -549,6 +557,7 @@ fn answers(
     let (place, log, heard) = (place.clone(), helper.log.clone(), heard.clone());
     // Whatever the desktop part says.
     let prompts = !helper.options.iter().any(|o| o == NO_PROMPTS);
+    let may_ctrl_alt_del = may_ctrl_alt_del(&helper.options);
     thread::Builder::new().name("screen".into()).spawn(move || {
         let mut screen: Option<Powered> = None;
         let mut work = |question| {
@@ -577,6 +586,13 @@ fn answers(
                 Question::Only(mode) => helper.only_virtual(mode)?,
                 Question::Protected if prompts => helper.protected()?,
                 Question::Protected => {
+                    return Err(Error::Manager("that was switched off".into()));
+                }
+                Question::CtrlAltDel if may_ctrl_alt_del => {
+                    ctrl_alt_del::press()?;
+                    log.say("pressed Ctrl+Alt+Del for the client");
+                }
+                Question::CtrlAltDel => {
                     return Err(Error::Manager("that was switched off".into()));
                 }
                 Question::Locked => heard.locked.store(true, Ordering::Relaxed),

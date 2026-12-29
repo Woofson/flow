@@ -40,7 +40,7 @@ use windows::{
 use windows_registry::LOCAL_MACHINE;
 
 use crate::{
-    menu, parts,
+    ctrl_alt_del, menu, parts,
     quote::quoted,
     rights::{self, Access, NETWORK, SYSTEM},
     service,
@@ -177,8 +177,9 @@ fn owner(name: &HSTRING) -> io::Result<String> {
 }
 
 /// Copies this program to its place, and makes it start with Windows. `options` are for the
-/// manager. The folders and the key are there already.
-pub fn install(options: Vec<OsString>, version: &str) -> io::Result<()> {
+/// manager. The folders and the key are there already. `allow` says whether clients should be
+/// able to use Ctrl+Alt+Del.
+pub fn install(options: Vec<OsString>, version: &str, allow: bool) -> io::Result<()> {
     let folder = program_folder()?;
     fs::create_dir_all(&folder)?;
     let program = folder.join(PROGRAM);
@@ -223,7 +224,7 @@ pub fn install(options: Vec<OsString>, version: &str) -> io::Result<()> {
     list.set_u32("EstimatedSize", u32::try_from(size).unwrap_or(u32::MAX))?;
     list.set_u32("NoModify", 1)?;
     list.set_u32("NoRepair", 1)?;
-    Ok(())
+    ctrl_alt_del::settle(&list, allow)
 }
 
 /// Takes everything away again, as far as it is there. The key and the clients stay,
@@ -234,7 +235,8 @@ pub fn uninstall(forget: bool) -> io::Result<()> {
     gone(fs::remove_file(
         known(&FOLDERID_CommonPrograms)?.join(ENTRY),
     ))?;
-    if LOCAL_MACHINE.open(LISTED).is_ok() {
+    if let Ok(list) = LOCAL_MACHINE.options().read().write().open(LISTED) {
+        ctrl_alt_del::settle(&list, false)?;
         LOCAL_MACHINE.remove_tree(LISTED)?;
     }
     let data = data_folder()?;

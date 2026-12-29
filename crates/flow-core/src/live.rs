@@ -582,6 +582,18 @@ impl Live {
                 }
                 put(&self.mouse.held, held);
             }
+            // The first part does it, whoever has the screen. If that is not there, nobody
+            // does it later, when the client does not expect it any more. This comes before the
+            // end: some lock the computer and leave at once.
+            let specials = std::mem::take(&mut *lock(&self.specials));
+            if let Some(side) = &screen {
+                for special in specials {
+                    let told = side.writer.to_screen(&ToScreen::Special(special));
+                    if !end.is_changing() {
+                        told?;
+                    }
+                }
+            }
             if let Some(reason) = end_reason {
                 let told = screen
                     .as_ref()
@@ -604,17 +616,6 @@ impl Live {
                 start.mode = wanted;
                 if let Some(side) = &screen {
                     let told = side.writer.to_screen(&ToScreen::Resize(wanted));
-                    if !end.is_changing() {
-                        told?;
-                    }
-                }
-            }
-            // The first part does it, whoever has the screen. If that is not there, nobody
-            // does it later, when the client does not expect it any more.
-            let specials = std::mem::take(&mut *lock(&self.specials));
-            if let Some(side) = &screen {
-                for special in specials {
-                    let told = side.writer.to_screen(&ToScreen::Special(special));
                     if !end.is_changing() {
                         told?;
                     }

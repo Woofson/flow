@@ -162,6 +162,9 @@ that should connect. `remote-host install --help` shows the options. To change t
 - Clients can use the mouse and keyboard in windows of administrators too.
 - Nobody has to be signed in. Clients can sign in themselves, also after a restart, and can
   unlock a locked computer.
+- Windows ignores Ctrl+Alt+Del from other programs, so the installer allows it for services
+  (`SoftwareSASGeneration`), and uninstalling puts that back. If you or your organization have set
+  it already, it stays as it is. With `--view-only` or `--no-prompts`, the installer leaves it alone.
 - `C:\ProgramData\Remote Host\host.log` says what happened. Only administrators can read it.
 - Uninstalling, here or in the settings of Windows, keeps the key and the clients unless you want them
   deleted.

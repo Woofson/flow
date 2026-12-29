@@ -32,6 +32,8 @@ pub enum Question {
     /// Somebody signed in from far away, and now the computer is locked, so that nobody has
     /// to do that any more.
     Locked,
+    /// Do what Ctrl+Alt+Del does.
+    CtrlAltDel,
     /// The user wants the host to stop.
     Stop,
     /// Nothing. It only shows that the desktop part still works.
@@ -46,6 +48,7 @@ impl Question {
             Self::Only(mode) => format!("only {mode}"),
             Self::Protected => "protected".into(),
             Self::Locked => "locked".into(),
+            Self::CtrlAltDel => "ctrl-alt-del".into(),
             Self::Stop => "stop".into(),
             Self::Alive => "alive".into(),
         }
@@ -58,6 +61,7 @@ impl Question {
             "alive" => Some(Self::Alive),
             "protected" => Some(Self::Protected),
             "locked" => Some(Self::Locked),
+            "ctrl-alt-del" => Some(Self::CtrlAltDel),
             _ => {
                 let (what, mode) = line.split_once(' ')?;
                 match what {
@@ -239,6 +243,7 @@ mod tests {
             Question::Only(mode),
             Question::Protected,
             Question::Locked,
+            Question::CtrlAltDel,
             Question::Stop,
             Question::Alive,
         ] {

@@ -11,6 +11,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 /// The manager looks for it too.
 pub const NO_PROMPTS: &str = "--no-prompts";
+pub const VIEW_ONLY: &str = "--view-only";
 
 #[derive(Args)]
 pub struct InstallArgs {
@@ -93,7 +94,7 @@ impl InstallArgs {
             keys.into(),
         ];
         for (wanted, name) in [
-            (self.view_only, "--view-only"),
+            (self.view_only, VIEW_ONLY),
             (self.speakers, "--speakers"),
             (self.no_prompts, NO_PROMPTS),
             (self.no_icon, "--no-icon"),
@@ -164,7 +165,8 @@ fn replace(args: &InstallArgs) -> Result<String> {
     let keys = Keys::new(Some(folder.clone()))?;
     let key = keys.identity()?.fingerprint();
     let clients = keys.clients()?.len();
-    installed::install(args.options(folder), env!("CARGO_PKG_VERSION"))?;
+    let allow = !args.view_only && !args.no_prompts;
+    installed::install(args.options(folder), env!("CARGO_PKG_VERSION"), allow)?;
     service::start()?;
     Ok(format!(
         "Remote Host is installed, and starts with Windows.\n\

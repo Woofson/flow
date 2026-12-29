@@ -11,6 +11,8 @@ pub mod capture;
 mod codes;
 #[cfg(windows)]
 pub mod controls;
+#[cfg(any(windows, test))]
+pub mod ctrl_alt_del;
 #[cfg(windows)]
 pub mod desktop;
 #[cfg(windows)]

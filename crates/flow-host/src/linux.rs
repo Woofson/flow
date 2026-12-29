@@ -50,7 +50,7 @@ use crate::{
 const CTRL_ALT_DEL: [u16; 3] = [29, 56, 111];
 
 /// Besides video, and input unless the user does not want that.
-pub fn capabilities(_managed: bool) -> Vec<Capability> {
+pub fn capabilities() -> Vec<Capability> {
     let mut all = vec![
         Capability::SOUND,
         Capability::RESIZE,

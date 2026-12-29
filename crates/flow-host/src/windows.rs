@@ -49,7 +49,7 @@ pub use flow_platform_windows::{
     system::{host_name, now},
     tray,
 };
-use flow_proto::control::{Capability, Pointer};
+use flow_proto::control::{Capability, Pointer, Special};
 
 use crate::{
     Command as HostCommand, LinkArgs, ServeArgs, display, input_failed, manage, may_fall_asleep,
@@ -62,13 +62,39 @@ use crate::{
 };
 
 /// Besides video, and input unless the user does not want that.
-pub fn capabilities(managed: bool) -> Vec<Capability> {
-    let mut all = vec![Capability::SOUND];
+/// `managed` is for the installed host, and only that can press Ctrl+Alt+Del.
+pub fn capabilities(managed: bool, ctrl_alt_del: bool) -> Vec<Capability> {
+    let mut all = vec![Capability::SOUND, Capability::LOCK];
+    if ctrl_alt_del {
+        all.push(Capability::CTRL_ALT_DEL);
+    }
     // The others show the main screen as it is.
     if managed || is_administrator() {
         all.push(Capability::RESIZE);
     }
     all
+}
+
+/// Does what the client has asked for, whatever has the screen now. `manager` is the one of
+/// the installed host.
+fn act(client: &Show, options: &serve::Options, manager: Option<&Manager>) {
+    for special in client.specials() {
+        let result = match (special, manager) {
+            // The network part should not have passed it on.
+            _ if options.view_only => return,
+            (Special::Lock, _) => desktop::lock().map_err(|e| e.to_string()),
+            (Special::CtrlAltDel, Some(manager)) => {
+                manager.ask(Question::CtrlAltDel).map_err(|e| e.to_string())
+            }
+            (Special::CtrlAltDel, None) => continue,
+        };
+        match (result, special) {
+            (Err(e), Special::Lock) => say(&format!("this computer could not be locked: {e}")),
+            (Err(e), _) => say(&format!("Ctrl+Alt+Del did not work: {e}")),
+            (Ok(()), Special::Lock) => say("locks this computer for the client"),
+            (Ok(()), _) => {}
+        }
+    }
 }
 
 pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
@@ -189,6 +215,7 @@ fn show_main_screen(
                 return Err(error);
             }
         }
+        act(client, options, None);
         if let Some(reason) = client.end_reason() {
             return Ok(End::Gone(reason));
         }
@@ -272,6 +299,7 @@ fn main_screen_once(
             looked = Instant::now();
             has_changed = !gpu.is_main();
         }
+        act(client, options, None);
         has_changed || stop()
     });
     say(&format!("captured too late: {}", capture.dropped()));
@@ -372,6 +400,7 @@ fn sign_in(args: &LinkArgs) -> Result<(), Box<dyn Error>> {
             say(&format!("the client cannot see the sign-in screen: {e}"));
         })?;
         let end = loop {
+            act(client, &options, Some(&manager));
             if stop() {
                 break End::Stopped;
             }
@@ -521,7 +550,7 @@ fn serve_with(
                 ));
             })
         });
-        let result = show(&mut display, &options, client, patience, stop);
+        let result = show(&mut display, &options, client, (manager, patience), stop);
         drop((watch, covers));
         if let Some(sound) = sound {
             say(&format!("sound: {} samples missed", sound.missed()));
@@ -674,17 +703,19 @@ fn show(
     display: &mut VirtualScreen,
     options: &serve::Options,
     client: &mut Show,
-    patience: Duration,
+    (manager, mut patience): (Option<&Manager>, Duration),
     stop: &mut dyn FnMut() -> bool,
 ) -> Result<End, Box<dyn Error>> {
     let mut hands = Hands::default();
-    let mut patience = patience;
     let mut late = 0;
     // When the last change began, and how long the screen took.
     let mut change: Option<(Instant, Duration)> = None;
     let mut since = Instant::now();
     loop {
-        let (gpu, mut capture) = match ready(display.name(), client, patience, stop)? {
+        let (gpu, mut capture) = match ready(display.name(), client, patience, &mut || {
+            act(client, options, manager);
+            stop()
+        })? {
             Ok(both) => both,
             Err(end) => return Ok(end),
         };
@@ -713,6 +744,7 @@ fn show(
         let start = Instant::now();
         let mut wanted = None;
         let result = stream(client, &mut capture, &mut encoder, || {
+            act(client, options, manager);
             if change.is_none() || start.elapsed() > SHOWN {
                 let new = client.new_size().map(|mode| display.nearest(mode));
                 wanted = new.filter(|mode| *mode != client.mode);
