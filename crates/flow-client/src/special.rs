@@ -48,11 +48,11 @@ impl Specials {
         };
         let mut menu = Vec::new();
         if self.can(Special::Lock) {
-            // Hosts that show the client their lock screen can nearly always do both.
+            // Hosts that do both can be unlocked from here. Of the others, only some can.
             let aside = if self.can(Special::CtrlAltDel) {
                 "Ctrl+Alt+Shift+L"
             } else {
-                "To unlock, go there"
+                "You may have to go there"
             };
             menu.push((
                 Way::Ask(Special::Lock),
