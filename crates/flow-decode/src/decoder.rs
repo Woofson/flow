@@ -628,8 +628,9 @@ impl Decoder {
         if pool.sw_format != ff::AVPixelFormat::AV_PIX_FMT_NV12 {
             return Err(Error::Missing(ONLY));
         }
+        let pool = (pool.width.max(1) as u32, pool.height.max(1) as u32);
         Ok(Picture {
-            stored: (pool.width.max(1) as u32, pool.height.max(1) as u32),
+            stored: stored(self.method(), size, pool),
             frame,
             size,
             standard,
@@ -672,6 +673,17 @@ impl Decoder {
             check("sharing a frame with Vulkan", code)?;
             Ok(frame)
         }
+    }
+}
+
+/// The size of the images of a picture on the graphics chip. `pool` is what the decoder
+/// asked for, which is rounded up to whole blocks.
+fn stored(method: Method, size: (u32, u32), pool: (u32, u32)) -> (u32, u32) {
+    match method {
+        // FFmpeg makes the shared images as large as the picture
+        // (`vulkan_map_from_drm_frame_desc` in its `hwcontext_vulkan.c`).
+        Method::Vaapi => size,
+        Method::Vulkan | Method::Software => pool,
     }
 }
 
@@ -728,4 +740,17 @@ unsafe fn choose(
         }
     }
     ff::AVPixelFormat::AV_PIX_FMT_NONE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shared_picture_has_no_lines_to_leave_out() {
+        // 1200 lines are 75 blocks of 16, but the decoder may ask for whole blocks of 64.
+        let (size, pool) = ((1920, 1200), (1920, 1216));
+        assert_eq!(stored(Method::Vaapi, size, pool), size);
+        assert_eq!(stored(Method::Vulkan, size, pool), pool);
+    }
 }
