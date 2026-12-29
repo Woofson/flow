@@ -25,6 +25,7 @@ use flow_platform_linux::{
     guard::Guard,
     headless::HeadlessBackend,
     hyprland::Hyprland,
+    lock::LockWatch,
     main_screen::MainScreen,
     pointer::PointerWatch,
     sound::{HostSound, restore_leftovers},
@@ -57,7 +58,7 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
     let stopped = display::stop_signal()?;
     let mut guard = Command::new(std::env::current_exe()?);
     guard.arg("guard");
-    let _guard = Guard::start(guard)?;
+    let guard = Guard::start(guard)?;
     match command {
         HostCommand::Serve(args) => {
             let options = args.options();
@@ -67,6 +68,13 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
                     .map_err(Into::into)
                     .and_then(|hyprland| Awake::start(&hyprland))
                     .inspect_err(may_fall_asleep);
+                // Before the display, so that it is dropped after it in any case.
+                let _lock = LockWatch::start(
+                    &Hyprland::from_env()?,
+                    !args.view_only,
+                    guard.line()?,
+                    locked_again,
+                )?;
                 let mut display = display::create(&backend, client.mode)?;
                 let sound = sound(args.speakers, client);
                 let result = show(display.name(), &options, client, stop);
@@ -87,6 +95,14 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
             result
         }
         _ => unreachable!("main handles the other commands"),
+    }
+}
+
+fn locked_again(result: Result<bool, impl std::fmt::Display>) {
+    match result {
+        Ok(true) => say("locked this computer again"),
+        Ok(false) => {}
+        Err(e) => say(&format!("THIS COMPUTER MAY NOT BE LOCKED: {e}")),
     }
 }
 

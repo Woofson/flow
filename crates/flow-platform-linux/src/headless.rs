@@ -16,6 +16,7 @@ use flow_core::display::{DisplayBackend, DisplayMode, VirtualDisplay};
 use crate::{
     guard,
     hyprland::{Error, Hyprland, Monitor, Point, runtime_dir},
+    lock,
 };
 
 const PREFIX: &str = "FLOW-";
@@ -39,18 +40,20 @@ impl HeadlessBackend {
     }
 
     /// Runs in the helper process of [`guard::Guard`]: waits until the host that started
-    /// it is gone, and removes what it left behind.
+    /// it is gone, removes what it left behind, and locks the desktop if that is still due.
     pub fn guard(&self) -> Result<(), Error> {
-        guard::wait_for_host();
+        let lock_again = guard::wait_for_host();
         // The kernel can take a moment to release the lock.
         let start = Instant::now();
-        loop {
+        let removed = loop {
             let result = self.remove_leftovers();
             if start.elapsed() > WAIT {
-                return result.map(|_| ());
+                break result;
             }
             thread::sleep(Duration::from_millis(50));
-        }
+        };
+        lock::settle(&self.hyprland, lock_again)?;
+        removed.map(|_| ())
     }
 
     /// Takes the lock for a name, or returns `None` if a running program has it.

@@ -8,6 +8,7 @@ mod grip;
 pub mod guard;
 pub mod headless;
 pub mod hyprland;
+pub mod lock;
 pub mod main_screen;
 pub mod menu;
 pub mod pointer;

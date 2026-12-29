@@ -31,6 +31,8 @@ pub enum Error {
     DisplayTimeout(&'static str),
     /// Every display name is in use by a running program.
     NoFreeName,
+    /// The lock screen does not start, or does not lock the desktop.
+    NotLocked,
 }
 
 impl fmt::Display for Error {
@@ -45,6 +47,7 @@ impl fmt::Display for Error {
             }
             Self::DisplayTimeout(what) => write!(f, "the virtual display was not {what} in time"),
             Self::NoFreeName => f.write_str("too many virtual displays are in use"),
+            Self::NotLocked => f.write_str("hyprlock does not lock the desktop"),
         }
     }
 }
@@ -180,6 +183,31 @@ impl Hyprland {
         self.query("monitors all")
     }
 
+    /// Whether the desktop is locked, and not just about to be.
+    pub fn is_locked(&self) -> Result<bool, Error> {
+        #[derive(Deserialize)]
+        struct Answer {
+            locked: bool,
+        }
+        self.query("locked").map(|a: Answer| a.locked)
+    }
+
+    /// Whether a program with this environment, as in `/proc`, belongs to this instance.
+    pub(crate) fn is_named_in(&self, environment: &[u8]) -> bool {
+        let Some(signature) = self.socket.parent().and_then(Path::file_name) else {
+            return false;
+        };
+        environment
+            .split(|b| *b == 0)
+            .filter_map(|v| v.strip_prefix(b"HYPRLAND_INSTANCE_SIGNATURE="))
+            .any(|v| v == signature.as_encoded_bytes())
+    }
+
+    /// Starts a program that does not depend on this one. `name` must not contain quotes.
+    pub(crate) fn start_program(&self, name: &str) -> Result<(), Error> {
+        self.command(&format!("eval hl.exec_cmd(\"{name}\")"))
+    }
+
     pub fn cursor(&self) -> Result<Point, Error> {
         self.query("cursorpos")
     }
@@ -230,6 +258,15 @@ mod tests {
         assert!(m.contains(Point { x: -100, y: 0 }));
         assert!(m.contains(Point { x: 5019, y: 1439 }));
         assert!(!m.contains(Point { x: 5020, y: 0 }));
+    }
+
+    #[test]
+    fn programs_of_other_desktops_are_not_ours() {
+        let hyprland = Hyprland::at(Path::new("/run/user/1/hypr/abc_1/.socket.sock"));
+        assert!(hyprland.is_named_in(b"A=b\0HYPRLAND_INSTANCE_SIGNATURE=abc_1\0C=d\0"));
+        assert!(!hyprland.is_named_in(b"HYPRLAND_INSTANCE_SIGNATURE=abc_12\0"));
+        assert!(!hyprland.is_named_in(b"X=abc_1\0"));
+        assert!(!hyprland.is_named_in(b""));
     }
 
     #[test]

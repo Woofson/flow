@@ -212,6 +212,9 @@ A Windows host that is installed also shows prompts for permission and the lock 
 can use them. If you unlock it or sign in that way, it locks itself again when the connection ends.
 `remote-host install --lock on` makes it do that always, and `--lock off` never.
 
+A Linux host with hyprlock also locks itself again if it was locked at any time during the
+session, unless clients can only watch.
+
 Every client that you have approved can answer such prompts. `remote-host install --no-prompts`
 switches that off. Clients can use neither then, but are told about it. They cannot sign in either.
 The same goes for a host that is not installed.
