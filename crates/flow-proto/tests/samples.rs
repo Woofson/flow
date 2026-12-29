@@ -151,12 +151,16 @@ fn stream_messages() {
         stream: 1,
         every: 2,
     };
+    let resize = Message::Resize {
+        mode: mode(1280, 720, 60),
+    };
     for (message, sample) in [
         (start, include_str!("samples/start.hex")),
         (started, include_str!("samples/started.hex")),
         (newest, include_str!("samples/newest.hex")),
         (recover, include_str!("samples/recover.hex")),
         (rate, include_str!("samples/rate.hex")),
+        (resize, include_str!("samples/resize.hex")),
     ] {
         let sample = bytes(sample);
         assert_eq!(message.to_bytes().unwrap(), sample);

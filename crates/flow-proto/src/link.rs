@@ -33,6 +33,7 @@ const INPUT: u8 = 5;
 const MOTION: u8 = 6;
 const HEARD: u8 = 7;
 const GONE: u8 = 8;
+const RESIZE: u8 = 9;
 
 const FRAME: u8 = 1;
 const SOUND: u8 = 2;
@@ -59,6 +60,9 @@ pub enum ToScreen {
     Heard(Duration),
     /// The client is gone, and why. `End` still has to follow.
     Gone(String),
+    /// The client wants the screen in this size from now on. If the pictures get another size
+    /// than before, `Showing` says which.
+    Resize(Mode),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,7 +104,7 @@ pub enum ToNetwork {
     Look(Option<Pointer>),
     /// Whether a program holds the mouse.
     Held(bool),
-    /// The pictures from now on have this size, and not the one that the client wants.
+    /// The pictures from now on have this size, and not the one from before.
     Showing(Mode),
     /// Something is there that this part can neither show nor control.
     Covered(Option<Cover>),
@@ -223,6 +227,7 @@ impl ToScreen {
             Self::Motion(motion) => message(MOTION, &motion.to_datagram()),
             Self::Heard(when) => message(HEARD, &micros(*when).to_be_bytes()),
             Self::Gone(why) => message(GONE, text(why)),
+            Self::Resize(mode) => message(RESIZE, &mode.to_bytes().collect::<Vec<_>>()),
         })
     }
 
@@ -263,6 +268,7 @@ impl ToScreen {
             }
             MOTION => return Motion::from_datagram(body).map(Self::Motion),
             HEARD => Self::Heard(Duration::from_micros(reader.u64()?)),
+            RESIZE => Self::Resize(Mode::read(&mut reader)?),
             _ => return Err(Error::Invalid("message type")),
         };
         empty(&reader)?;

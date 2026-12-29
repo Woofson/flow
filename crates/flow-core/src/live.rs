@@ -4,7 +4,7 @@
 use std::{
     io,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU16, AtomicU64, Ordering},
         mpsc::{RecvTimeoutError, sync_channel},
     },
@@ -85,6 +85,8 @@ pub struct Live {
     asked: Arc<AtomicU64>,
     /// The client wants one of this many pictures.
     every: Arc<AtomicU16>,
+    /// The size that the client wants now, until it was passed on.
+    new_size: NewSize,
     packetizer: Packetizer,
     next: u32,
     last_key: Option<u32>,
@@ -99,6 +101,8 @@ pub struct Live {
     inputs: Option<Inputs>,
     mouse: MouseNews,
 }
+
+type NewSize = Arc<Mutex<Option<Mode>>>;
 
 /// The newest news of one kind. `None` until there is any.
 type News<T> = Arc<watch::Sender<Option<T>>>;
@@ -148,8 +152,7 @@ impl Live {
         let wanted = timeout(START_LIMIT, start)
             .await
             .unwrap_or(Err(Error::TimedOut))?;
-        let [width, height, hz] = [wanted.width, wanted.height, wanted.refresh_hz].map(u32::from);
-        let mode = match DisplayMode::new(width, height, hz) {
+        let mode = match DisplayMode::try_from(wanted) {
             Ok(mode) => mode,
             Err(why) => {
                 session.refuse(&why.to_string()).await;
@@ -164,6 +167,7 @@ impl Live {
         } = session;
         let asked = Arc::new(AtomicU64::new(NOTHING));
         let every = Arc::new(AtomicU16::new(1));
+        let new_size = NewSize::default();
         let (orders, inbox) = mpsc::channel(8);
         let (look, looks) = watch::channel(None);
         let (held, holds) = watch::channel(None);
@@ -197,6 +201,7 @@ impl Live {
             Told {
                 asked: asked.clone(),
                 every: every.clone(),
+                new_size: new_size.clone(),
                 heard,
                 nudge,
             },
@@ -212,6 +217,7 @@ impl Live {
             now,
             asked,
             every,
+            new_size,
             packetizer: Packetizer::default(),
             next: 0,
             last_key: None,
@@ -445,14 +451,7 @@ impl Live {
                             held = new;
                         }
                         ToNetwork::Showing(new) => {
-                            let [width, height, hz] =
-                                [new.width, new.height, new.refresh_hz].map(u32::from);
-                            if new != mode
-                                && let Ok(valid) = DisplayMode::new(width, height, hz)
-                            {
-                                (mode, self.mode) = (new, valid);
-                                self.say(started(mode));
-                            }
+                            self.shows(new, &mut mode);
                         }
                         ToNetwork::Covered(cover) => {
                             covered = cover.is_some();
@@ -472,6 +471,7 @@ impl Live {
                     if came && writer.to_screen(&ToScreen::Start(start.clone())).is_ok() {
                         screen = Some(Side::new(writer.clone(), start.bits));
                         alone = None;
+                        self.shows(start.mode, &mut mode);
                     } else {
                         screen = None;
                         alone = alone.or_else(|| Some(now()));
@@ -509,9 +509,15 @@ impl Live {
                     start.bits = self.bitrate.current();
                     // It always comes from the first part.
                     start.sound = false;
-                    if writer.to_screen(&ToScreen::Start(start.clone())).is_ok() {
+                    // The screen has this size, whatever the client would like.
+                    let start = Start {
+                        mode,
+                        ..start.clone()
+                    };
+                    let bits = start.bits;
+                    if writer.to_screen(&ToScreen::Start(start)).is_ok() {
                         route.lead_to(writer.clone());
-                        let new = Side::new(writer, start.bits);
+                        let new = Side::new(writer, bits);
                         if let Some((_, old)) = other.replace((id, new)) {
                             old.writer.close();
                         }
@@ -575,6 +581,17 @@ impl Live {
             if alone.is_some_and(|since| time.saturating_sub(since) > ALONE) {
                 break "nothing shows the screen of that computer any more".into();
             }
+            let new_size = lock(&self.new_size).take();
+            if let Some(wanted) = new_size {
+                // A new first part starts with it.
+                start.mode = wanted;
+                if let Some(side) = &screen {
+                    let told = side.writer.to_screen(&ToScreen::Resize(wanted));
+                    if !end.is_changing() {
+                        told?;
+                    }
+                }
+            }
             busy = self.is_busy(time);
             bits = self.new_bitrate(time).unwrap_or(bits);
             let new = State {
@@ -619,6 +636,16 @@ impl Live {
         Ok((gone.map_or(Ended::Here(reason), Ended::Gone), report))
     }
 
+    /// Tells the client if the pictures get another size than the `old` one.
+    fn shows(&mut self, new: Mode, old: &mut Mode) {
+        if new != *old
+            && let Ok(valid) = DisplayMode::try_from(new)
+        {
+            (*old, self.mode) = (new, valid);
+            self.say(started(new));
+        }
+    }
+
     /// Sends a picture, or ends the connection if that is not possible.
     fn show(&mut self, frame: &Frame, data: &[u8], report: &mut Report) {
         if self.frame(frame, data, report).is_err() && self.end_reason().is_none() {
@@ -652,6 +679,10 @@ fn started(mode: Mode) -> Message {
     }
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn micros(time: Duration) -> u64 {
     time.as_micros() as u64
 }
@@ -675,6 +706,7 @@ type Mouse = (
 struct Told {
     asked: Arc<AtomicU64>,
     every: Arc<AtomicU16>,
+    new_size: NewSize,
     heard: Heard,
     nudge: Nudge,
 }
@@ -706,6 +738,14 @@ async fn control(
                     told.every.store(wanted, Ordering::Relaxed);
                     told.nudge.wake();
                     sender.send(&Message::Rate { stream: STREAM, every: wanted }).await
+                }
+                Ok(Message::Resize { mode }) => {
+                    // An impossible size changes nothing.
+                    if DisplayMode::try_from(mode).is_ok() {
+                        *lock(&told.new_size) = Some(mode);
+                        told.nudge.wake();
+                    }
+                    Ok(())
                 }
                 Ok(_) => Ok(()),
                 Err(error) => Err(error),
@@ -790,14 +830,14 @@ struct Route(Arc<Mutex<Writer>>);
 impl Route {
     /// Nothing stays held in the part that had them before.
     fn lead_to(&self, writer: Writer) {
-        let mut to = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut to = lock(&self.0);
         let _ = to.to_screen(&ToScreen::Input(Input::ReleaseAll));
         *to = writer;
     }
 
     /// If this fails, that part is gone, and whoever watches it knows what to do.
     fn send(&self, message: &ToScreen) {
-        let to = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let to = lock(&self.0);
         let _ = to.to_screen(message);
     }
 }

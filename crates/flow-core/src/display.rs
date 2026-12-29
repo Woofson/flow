@@ -2,6 +2,8 @@
 
 use std::{fmt, str::FromStr};
 
+use flow_proto::control::Mode;
+
 /// Size and refresh rate of a display.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DisplayMode {
@@ -59,6 +61,15 @@ impl DisplayMode {
 
     pub fn refresh_hz(self) -> u32 {
         self.refresh_hz
+    }
+}
+
+impl TryFrom<Mode> for DisplayMode {
+    type Error = ModeError;
+
+    fn try_from(mode: Mode) -> Result<Self, ModeError> {
+        let [width, height, hz] = [mode.width, mode.height, mode.refresh_hz].map(u32::from);
+        Self::new(width, height, hz)
     }
 }
 

@@ -83,7 +83,8 @@ fn control_messages() {
             refresh_hz: random.next() as u16,
         };
         let number = random.next() as u32;
-        let mut data = match random.below(14) {
+        let mut data = match random.below(15) {
+            14 => Message::Resize { mode }.to_bytes().unwrap(),
             13 => Message::Covered(cover(number.into())).to_bytes().unwrap(),
             12 => Message::Held(number.is_multiple_of(2)).to_bytes().unwrap(),
             11 => {
@@ -178,6 +179,7 @@ fn control_messages() {
                 | Message::Ping { .. }
                 | Message::Pong { .. }
                 | Message::Start { .. }
+                | Message::Resize { .. }
                 | Message::Started { .. }
                 | Message::Newest { .. }
                 | Message::Recover { .. }
@@ -282,7 +284,7 @@ fn messages_between_the_parts_of_the_host() {
             number: number as u32,
             at: At::Moved { x: -1, y: 1 },
         };
-        let message = match random.below(8) {
+        let message = match random.below(9) {
             0 => ToScreen::Ready,
             1 => ToScreen::Failed(text.clone()),
             2 => ToScreen::Start(Start {
@@ -309,6 +311,11 @@ fn messages_between_the_parts_of_the_host() {
                 motion,
             }),
             5 => ToScreen::Motion(motion),
+            7 => ToScreen::Resize(Mode {
+                width: number as u16,
+                height: 1,
+                refresh_hz: 2,
+            }),
             6 => ToScreen::Heard(Duration::from_micros(number)),
             _ => ToScreen::Gone(text.clone()),
         };

@@ -1,7 +1,10 @@
 //! The client's side of a session: asks for video, receives it, and keeps it going.
 
 use std::{
-    sync::atomic::{AtomicU16, Ordering},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU16, Ordering},
+    },
     time::Duration,
 };
 
@@ -40,6 +43,8 @@ pub struct Wishes {
     keyframe: Notify,
     rate: Notify,
     every: AtomicU16,
+    resize: Notify,
+    size: Mutex<Option<Mode>>,
 }
 
 impl Wishes {
@@ -54,6 +59,13 @@ impl Wishes {
     pub fn one_of(&self, every: u16) {
         self.every.store(every, Ordering::Relaxed);
         self.rate.notify_one();
+    }
+
+    /// The screen should have this size from now on. A host with [`Capability::RESIZE`]
+    /// answers with [`Event::Started`] if the size changes, and others never hear of it.
+    pub fn resize(&self, mode: Mode) {
+        *self.size.lock().unwrap_or_else(PoisonError::into_inner) = Some(mode);
+        self.resize.notify_one();
     }
 }
 
@@ -94,6 +106,7 @@ pub async fn view(
     wishes: &Wishes,
     mut event: impl FnMut(Event),
 ) -> Error {
+    let can_resize = session.peer.capabilities.contains(&Capability::RESIZE);
     let Session {
         mut sender,
         mut receiver,
@@ -214,6 +227,13 @@ pub async fn view(
                 }
                 None => Ok(()),
             },
+            () = wishes.resize.notified() => {
+                let size = wishes.size.lock().unwrap_or_else(PoisonError::into_inner).take();
+                match size {
+                    Some(mode) if can_resize => sender.send(&Message::Resize { mode }).await,
+                    _ => Ok(()),
+                }
+            }
             () = wishes.keyframe.notified() => {
                 if let Some((_, picture)) = &mut picture {
                     picture.damaged();

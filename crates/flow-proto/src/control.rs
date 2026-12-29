@@ -6,7 +6,7 @@
 
 use crate::{Error, read::Reader};
 
-pub const VERSION: Version = Version { major: 0, minor: 6 };
+pub const VERSION: Version = Version { major: 0, minor: 7 };
 pub const MAX_BODY: usize = 64 * 1024;
 pub const MAX_CAPABILITIES: usize = 256;
 pub const MAX_TEXT: usize = 1024;
@@ -33,6 +33,8 @@ const POINTER: u16 = 12;
 const HELD: u16 = 13;
 // Since version 0.6.
 const COVERED: u16 = 14;
+// Since version 0.7.
+const RESIZE: u16 = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {
@@ -61,6 +63,8 @@ impl Capability {
     pub const INPUT: Self = Self(5);
     /// The host sends its sound, and the client plays it.
     pub const SOUND: Self = Self(6);
+    /// The host can give its screen another size while video runs.
+    pub const RESIZE: Self = Self(7);
 }
 
 /// Size and refresh rate of a picture. Any numbers can come from the network, so check
@@ -188,18 +192,23 @@ pub enum Message {
     Held(bool),
     /// Windows shows something that the host can neither show nor control, or not any more.
     Covered(Option<Cover>),
+    /// The client wants the screen in another size from now on. Only for hosts with
+    /// [`Capability::RESIZE`], and only the newest one counts. `Started` comes again when the
+    /// size changes, and may name another size, if the host does not have this one. Nothing
+    /// comes if the size stays the same.
+    Resize { mode: Mode },
     /// A type that this version does not know. To be skipped.
     Unknown(u16),
 }
 
 impl Mode {
-    fn to_bytes(self) -> impl Iterator<Item = u8> {
+    pub(crate) fn to_bytes(self) -> impl Iterator<Item = u8> {
         [self.width, self.height, self.refresh_hz]
             .into_iter()
             .flat_map(u16::to_be_bytes)
     }
 
-    fn read(body: &mut Reader<'_>) -> Result<Self, Error> {
+    pub(crate) fn read(body: &mut Reader<'_>) -> Result<Self, Error> {
         Ok(Self {
             width: body.u16()?,
             height: body.u16()?,
@@ -384,6 +393,10 @@ impl Message {
                 body.push(Cover::to_byte(*cover));
                 COVERED
             }
+            Self::Resize { mode } => {
+                body.extend(mode.to_bytes());
+                RESIZE
+            }
             Self::Unknown(_) => return Err(Error::Invalid("message type")),
         };
         let mut message = Vec::with_capacity(HEADER_LEN + body.len());
@@ -485,6 +498,9 @@ impl Message {
                 _ => return Err(Error::Invalid("state of the mouse")),
             },
             COVERED => Self::Covered(Cover::from_byte(body.u8()?)?),
+            RESIZE => Self::Resize {
+                mode: Mode::read(&mut body)?,
+            },
             other => Self::Unknown(other),
         };
         Ok(Some((message, HEADER_LEN + len)))

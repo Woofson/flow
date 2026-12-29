@@ -11,6 +11,7 @@ use std::{
 
 use flow_core::{
     connection::{Error, Host, Offer, Session, connect},
+    display::DisplayMode,
     identity::Identity,
     input::{Controls, Hands, send},
     link::{NetworkEnd, ScreenEnd},
@@ -87,6 +88,16 @@ async fn client_that_sees(
     id: &Identity,
     seen: Seen,
 ) -> (Session, JoinHandle<Error>, Hands) {
+    client_with_wishes(host, address, id, seen, Arc::default()).await
+}
+
+async fn client_with_wishes(
+    host: &Host,
+    address: SocketAddr,
+    id: &Identity,
+    seen: Seen,
+    wishes: Arc<Wishes>,
+) -> (Session, JoinHandle<Error>, Hands) {
     let host_id = host_key().fingerprint();
     let offer = Offer::new(vec![Capability::HEVC, Capability::INPUT]);
     let (at_host, at_client) = tokio::join!(
@@ -96,9 +107,8 @@ async fn client_that_sees(
     let at_client = at_client.unwrap();
     let (hands, outbox) = Hands::new();
     tokio::spawn(send(at_client.datagrams.clone(), outbox));
-    let viewing = tokio::spawn(async move {
-        view(at_client, MODE, now, &Wishes::default(), |e| seen.add(&e)).await
-    });
+    let viewing =
+        tokio::spawn(async move { view(at_client, MODE, now, &wishes, |e| seen.add(&e)).await });
     (at_host.unwrap(), viewing, hands)
 }
 
@@ -108,8 +118,12 @@ fn host_key() -> Identity {
 }
 
 fn host() -> (Host, SocketAddr) {
+    host_that_can(&[])
+}
+
+fn host_that_can(more: &[Capability]) -> (Host, SocketAddr) {
     let local = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
-    let offer = Offer::new(vec![Capability::HEVC, Capability::INPUT]);
+    let offer = Offer::new([&[Capability::HEVC, Capability::INPUT], more].concat());
     let host = Host::listen(local, host_key(), offer, |_| true).unwrap();
     let address = host.address().unwrap();
     (host, address)
@@ -596,6 +610,133 @@ async fn a_client_sees_the_size_and_what_covers_the_screen() {
     .unwrap();
     assert!(matches!(relay.await.unwrap(), Ok(Ended::Here(why)) if why == "enough"));
     assert!(matches!(viewing.await.unwrap(), Error::Refused(why) if why == "enough"));
+}
+
+fn size(width: u16, height: u16) -> Mode {
+    Mode {
+        width,
+        height,
+        ..MODE
+    }
+}
+
+/// Waits for the next size that the part with the screen hears of.
+fn next_size(part: &Part) -> Mode {
+    match part.wait_for(|m| matches!(m, ToScreen::Resize(_))) {
+        ToScreen::Resize(mode) => mode,
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_gets_another_size_during_the_session() {
+    let (host, address) = host_that_can(&[Capability::RESIZE]);
+    let id = Identity::generate().unwrap().0;
+    let (seen, wishes) = (Seen::default(), Arc::new(Wishes::default()));
+    let connected = client_with_wishes(&host, address, &id, seen.clone(), wishes.clone());
+    let (session, _viewing, hands) = connected.await;
+    let end = NetworkEnd::changing();
+    let others = end.others();
+    let (input, output, mut first) = part();
+    others.first(input, output).unwrap();
+    let live = Live::begin(session, 1_000_000, now, end.nudge());
+    let live = live.await.unwrap();
+    let relay = task::spawn_blocking(move || live.relay(&end, "me").unwrap().0);
+    let steps = task::spawn_blocking(move || {
+        first.wait_for(|m| matches!(m, ToScreen::Start(_)));
+        first.frame("old", true);
+        seen.wait_for("old key");
+
+        // Impossible sizes go nowhere, and the session goes on.
+        for (width, height) in [(0, 0), (1281, 720), (u16::MAX, u16::MAX)] {
+            wishes.resize(size(width, height));
+            thread::sleep(Duration::from_millis(20));
+        }
+        wishes.resize(size(1280, 720));
+        assert_eq!(next_size(&first), size(1280, 720));
+        first.say(&ToNetwork::Showing(size(1280, 720)));
+        first.frame("new", true);
+        seen.wait_for_both(["size 1280x720@60", "new key"]);
+        hands.key(30, true);
+        first.wait_for(|m| is_key(m, 30));
+
+        // However many come, the last one arrives.
+        for step in 0..500 {
+            wishes.resize(size(1000 + 2 * step, 800));
+        }
+        let mut sizes = 1;
+        while next_size(&first) != size(1998, 800) {
+            sizes += 1;
+        }
+        assert!(sizes <= 500);
+
+        // This host only has a similar size, and so does whoever takes the screen.
+        first.say(&ToNetwork::Showing(size(1920, 800)));
+        seen.wait_for("size 1920x800@60");
+        let (input, output, mut other) = part();
+        others.add(input, output).unwrap();
+        let start = other.wait_for(|m| matches!(m, ToScreen::Start(_)));
+        assert!(matches!(start, ToScreen::Start(s) if s.mode == size(1920, 800)));
+        other.say(&ToNetwork::End(String::new()));
+        other.wait_for_end();
+
+        // A new first part begins with the size that the client wants.
+        let (input, output, mut second) = part();
+        others.first(input, output).unwrap();
+        let start = second.wait_for(|m| matches!(m, ToScreen::Start(_)));
+        assert!(matches!(start, ToScreen::Start(s) if s.mode == size(1998, 800)));
+        seen.wait_for("size 1998x800@60");
+        second.say(&ToNetwork::End("enough".into()));
+    });
+    steps.await.unwrap();
+    assert!(matches!(relay.await.unwrap(), Ended::Here(why) if why == "enough"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_cannot_change_the_size_is_not_asked() {
+    let (host, address) = host();
+    let id = Identity::generate().unwrap().0;
+    let wishes = Arc::new(Wishes::default());
+    let connected = client_with_wishes(&host, address, &id, Seen::default(), wishes.clone());
+    let (session, _viewing, hands) = connected.await;
+    let (input, output, mut first) = part();
+    let end = NetworkEnd::new(input, output).unwrap();
+    let live = Live::begin(session, 1_000_000, now, end.nudge());
+    let live = live.await.unwrap();
+    let relay = task::spawn_blocking(move || live.relay(&end, "me").unwrap().0);
+    let steps = task::spawn_blocking(move || {
+        first.wait_for(|m| matches!(m, ToScreen::Start(_)));
+        wishes.resize(size(1280, 720));
+        thread::sleep(Duration::from_millis(200));
+        hands.key(30, true);
+        let next = first.wait_for(|m| matches!(m, ToScreen::Resize(_)) || is_key(m, 30));
+        assert!(is_key(&next, 30));
+        first.say(&ToNetwork::End("enough".into()));
+    });
+    steps.await.unwrap();
+    relay.await.unwrap();
+}
+
+#[test]
+fn only_the_newest_size_counts_and_a_wrong_one_ends_the_link() {
+    let (mut network, end, _other) = raw();
+    network.write_all(&start()).unwrap();
+    let show = end.next(SOON).unwrap().unwrap();
+    assert_eq!(show.new_size(), None);
+    let resize = |mode| ToScreen::Resize(mode).to_bytes().unwrap();
+    let both = [resize(size(1280, 720)), resize(size(800, 600)), key(true)];
+    network.write_all(&both.concat()).unwrap();
+    let begin = Instant::now();
+    let mut last = None;
+    while last.is_none_or(|mode: DisplayMode| mode.width() != 800) {
+        assert!(begin.elapsed() < SOON);
+        last = show.new_size().or(last);
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(show.new_size(), None);
+    network.write_all(&resize(size(1, 1))).unwrap();
+    assert!(end.next(SOON).is_err());
+    assert!(show.end_reason().is_some());
 }
 
 /// It has connected just before that, and is served after it.

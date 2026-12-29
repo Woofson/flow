@@ -402,6 +402,8 @@ struct Client {
 
 struct Shared {
     state: State,
+    /// The newest one that nobody has looked at.
+    new_size: Option<DisplayMode>,
     gone: Option<String>,
 }
 
@@ -416,9 +418,7 @@ fn arrived(
         (ToScreen::Ready, _) => drop(news.send(Ok(None))),
         (ToScreen::Failed(why), _) => return Err(why),
         (ToScreen::Start(start), client) => {
-            let [width, height, hz] =
-                [start.mode.width, start.mode.height, start.mode.refresh_hz].map(u32::from);
-            let mode = DisplayMode::new(width, height, hz).map_err(|e| e.to_string())?;
+            let mode = DisplayMode::try_from(start.mode).map_err(|e| e.to_string())?;
             let (new, show) = Show::new(start, mode, writer.clone(), now);
             *client = Some(new);
             drop(news.send(Ok(Some(show))));
@@ -435,6 +435,10 @@ fn arrived(
         (ToScreen::Heard(when), Some(client)) => {
             // Not later than now, or a client that is silent would not count as one.
             client.heard.set(when.min(now()));
+        }
+        (ToScreen::Resize(mode), Some(client)) => {
+            let mode = DisplayMode::try_from(mode).map_err(|e| e.to_string())?;
+            lock(&client.state).new_size = Some(mode);
         }
         (ToScreen::Input(input), Some(client)) => client.pass(Arrived::Input(input)),
         (ToScreen::Motion(motion), Some(client)) => client.pass(Arrived::Motion(motion)),
@@ -493,7 +497,11 @@ impl Show {
             key: false,
             busy: false,
         };
-        let shared = Arc::new(Mutex::new(Shared { state, gone: None }));
+        let shared = Arc::new(Mutex::new(Shared {
+            state,
+            new_size: None,
+            gone: None,
+        }));
         let heard = Heard::default();
         heard.set(now());
         let (sender, arrived) = sync_channel(input::MAX_WAITING);
@@ -560,6 +568,12 @@ impl Show {
         // This fails only if the network part is gone.
         let send = move |packet| drop(writer.to_network(&ToNetwork::Sound(packet)));
         self.sound.then(|| SoundSender::new(send))
+    }
+
+    /// The size that the client wants the screen in now, once for each wish. Of several,
+    /// only the newest one counts.
+    pub fn new_size(&self) -> Option<DisplayMode> {
+        lock(&self.shared).new_size.take()
     }
 
     /// Why the client is gone, if it is.
