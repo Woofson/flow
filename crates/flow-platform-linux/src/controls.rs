@@ -180,8 +180,18 @@ impl DesktopControls {
         }
     }
 
+    /// The screen can get another size at any time.
+    fn look_at_screen(&mut self) -> Result<(), Error> {
+        let monitors = self.hyprland.monitors()?;
+        if let Some(now) = monitors.into_iter().find(|m| m.name == self.monitor.name) {
+            self.monitor = now;
+        }
+        Ok(())
+    }
+
     /// Asks for a place close by. The pointer only goes there if no program holds the mouse.
     fn check_held(&mut self) -> Result<(), Error> {
+        self.look_at_screen()?;
         let (width, height) = self.monitor.logical_size();
         let middle = Point {
             x: self.monitor.x + width / 2,
@@ -295,6 +305,9 @@ impl Controls for DesktopControls {
         self.jump(x, y)?;
         if self.is_time(CHECK) {
             let seen = self.seen()?;
+            if !grip::near(self.point(x, y), seen) {
+                self.look_at_screen()?;
+            }
             let news = self.grip.look(self.point(x, y), seen);
             self.tell(news);
         }
@@ -313,7 +326,10 @@ impl Controls for DesktopControls {
             // The user has chosen movement, but nothing keeps the pointer from leaving.
             let seen = self.seen()?;
             if !self.monitor.contains(seen) {
-                self.jump(u16::MAX / 2, u16::MAX / 2)?;
+                self.look_at_screen()?;
+                if !self.monitor.contains(seen) {
+                    self.jump(u16::MAX / 2, u16::MAX / 2)?;
+                }
             }
         }
         Ok(())

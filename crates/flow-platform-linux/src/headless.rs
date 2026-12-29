@@ -104,16 +104,12 @@ impl DisplayBackend for HeadlessBackend {
             let display = HeadlessDisplay {
                 hyprland: self.hyprland.clone(),
                 name,
+                mode,
                 removed: false,
                 _lock: lock,
             };
             display.hyprland.create_headless(&display.name)?;
-            wait_for("ready", || {
-                let monitors = display.hyprland.monitors()?;
-                Ok(monitors
-                    .iter()
-                    .any(|m| m.name == display.name && has_mode(m, mode)))
-            })?;
+            display.wait_until_it_has(mode)?;
             return Ok(display);
         }
         Err(Error::NoFreeName)
@@ -124,9 +120,79 @@ impl DisplayBackend for HeadlessBackend {
 pub struct HeadlessDisplay {
     hyprland: Hyprland,
     name: String,
+    mode: DisplayMode,
     removed: bool,
     // Held until after the output is gone.
     _lock: File,
+}
+
+impl HeadlessDisplay {
+    /// Gives the display another size while it is in use. After an error, it has its old
+    /// size again, if that is possible.
+    pub fn resize(&mut self, mode: DisplayMode) -> Result<(), Error> {
+        let pointer = self.pointer_on_it()?;
+        let mut result = self.change(mode);
+        if result.is_ok() {
+            self.mode = mode;
+        } else {
+            let _ = self.change(self.mode);
+        }
+        if let Some(place) = pointer {
+            result = result.and(self.keep_pointer(place));
+        }
+        result
+    }
+
+    fn change(&self, mode: DisplayMode) -> Result<(), Error> {
+        // A larger one must not cover a screen to its right.
+        let mut others = self.hyprland.monitors()?;
+        others.retain(|m| m.name != self.name);
+        let at = free_position(&others);
+        self.hyprland
+            .set_monitor_rule(&self.name, &mode.to_string(), at)?;
+        self.wait_until_it_has(mode)
+    }
+
+    fn wait_until_it_has(&self, mode: DisplayMode) -> Result<(), Error> {
+        wait_for("ready", || {
+            let monitors = self.hyprland.monitors()?;
+            Ok(monitors
+                .iter()
+                .any(|m| m.name == self.name && has_mode(m, mode)))
+        })
+    }
+
+    fn monitor(&self) -> Result<Option<Monitor>, Error> {
+        let monitors = self.hyprland.monitors()?;
+        Ok(monitors.into_iter().find(|m| m.name == self.name))
+    }
+
+    /// Where the pointer is on this display, as parts of its width and height.
+    fn pointer_on_it(&self) -> Result<Option<(f64, f64)>, Error> {
+        let pointer = self.hyprland.cursor()?;
+        Ok(self.monitor()?.filter(|m| m.contains(pointer)).map(|m| {
+            let (width, height) = m.logical_size();
+            let part = |v: i32, len: i32| f64::from(v) / f64::from(len);
+            (part(pointer.x - m.x, width), part(pointer.y - m.y, height))
+        }))
+    }
+
+    /// A pointer that is left outside would bring the keys of the client to a window on
+    /// another screen.
+    fn keep_pointer(&self, (x, y): (f64, f64)) -> Result<(), Error> {
+        let Some(monitor) = self.monitor()? else {
+            return Ok(());
+        };
+        if monitor.contains(self.hyprland.cursor()?) {
+            return Ok(());
+        }
+        let (width, height) = monitor.logical_size();
+        let place = |part: f64, len: i32| (part * f64::from(len)) as i32;
+        self.hyprland.move_cursor(Point {
+            x: monitor.x + place(x, width),
+            y: monitor.y + place(y, height),
+        })
+    }
 }
 
 impl VirtualDisplay for HeadlessDisplay {
@@ -223,6 +289,8 @@ mod tests {
         outputs: Vec<String>,
         cursor: (i32, i32),
         refuse_mode: bool,
+        /// Of our output, once it was set.
+        size: Option<(u32, u32)>,
     }
 
     fn json(name: &str, x: i32, width: u32, height: u32) -> String {
@@ -234,9 +302,10 @@ mod tests {
     impl Fake {
         fn answer(&mut self, request: &str) -> String {
             if request == "j/monitors all" {
-                let width = if self.refuse_mode { 1280 } else { 1920 };
+                let (width, height) = self.size.unwrap_or((1920, 1080));
+                let width = if self.refuse_mode { 1280 } else { width };
                 let mut all = vec![json("DP-1", 0, 5120, 1440)];
-                all.extend(self.outputs.iter().map(|n| json(n, 5120, width, 1080)));
+                all.extend(self.outputs.iter().map(|n| json(n, 5120, width, height)));
                 return format!("[{}]", all.join(","));
             }
             if request == "j/cursorpos" {
@@ -253,7 +322,13 @@ mod tests {
                     .filter_map(|t| t.parse().ok())
                     .collect();
                 self.cursor = (numbers[0], numbers[1]);
-            } else if !request.starts_with("/eval hl.monitor(") {
+            } else if let Some(rest) = request.strip_prefix("/eval hl.monitor(") {
+                let mode = rest.split('"').nth(3).unwrap();
+                let mode: DisplayMode = mode.parse().unwrap();
+                if mode.width() != 666 {
+                    self.size = Some((mode.width(), mode.height()));
+                }
+            } else {
                 return "unknown request".into();
             }
             "ok".into()
@@ -300,6 +375,37 @@ mod tests {
         drop(display);
         assert!(fake.lock().unwrap().outputs.is_empty());
         assert_eq!(fake.lock().unwrap().cursor, (10, 20));
+    }
+
+    #[test]
+    fn a_pointer_stays_on_a_display_that_becomes_smaller() {
+        let (backend, fake) = start("smaller", Fake::default());
+        let mut display = backend.create(mode()).unwrap();
+        let resize = |display: &mut HeadlessDisplay, mode: &str, cursor| {
+            fake.lock().unwrap().cursor = cursor;
+            display.resize(mode.parse().unwrap()).unwrap();
+            fake.lock().unwrap().cursor
+        };
+        // On it and still on it, on it and then outside, and somewhere else.
+        let (inside, outside) = ((5130, 20), (5120 + 1440, 810));
+        assert_eq!(resize(&mut display, "1280x720@120", inside), inside);
+        assert_eq!(resize(&mut display, "1920x1080@120", inside), inside);
+        assert_eq!(
+            resize(&mut display, "1280x720@120", outside),
+            (5120 + 960, 540)
+        );
+        assert_eq!(resize(&mut display, "800x600@120", (10, 20)), (10, 20));
+    }
+
+    #[test]
+    fn a_display_that_cannot_change_keeps_its_size() {
+        let (backend, fake) = start("keep", Fake::default());
+        let mut display = backend.create(mode()).unwrap();
+        let refused = display.resize("666x600@120".parse().unwrap());
+        assert!(matches!(refused, Err(Error::DisplayTimeout("ready"))));
+        assert_eq!(fake.lock().unwrap().size, Some((1920, 1080)));
+        display.resize("1280x720@120".parse().unwrap()).unwrap();
+        assert_eq!(fake.lock().unwrap().size, Some((1280, 720)));
     }
 
     #[test]

@@ -7,11 +7,12 @@ use std::{
     os::fd::AsFd,
     process::Command,
     sync::mpsc::Receiver,
+    time::{Duration, Instant},
 };
 
 use flow_core::{
     capture::Capture,
-    display::VirtualDisplay,
+    display::{DisplayMode, VirtualDisplay},
     encode::EncoderConfig,
     input::InputThread,
     link::Show,
@@ -23,7 +24,7 @@ use flow_platform_linux::{
     capture::ScreenCapture,
     controls::DesktopControls,
     guard::Guard,
-    headless::HeadlessBackend,
+    headless::{HeadlessBackend, HeadlessDisplay},
     hyprland::Hyprland,
     lock::LockWatch,
     main_screen::MainScreen,
@@ -46,7 +47,7 @@ use crate::{
 };
 
 /// Besides video, and input unless the user does not want that.
-pub const CAPABILITIES: &[Capability] = &[Capability::SOUND];
+pub const CAPABILITIES: &[Capability] = &[Capability::SOUND, Capability::RESIZE];
 
 pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
     let backend = HeadlessBackend::from_env()?;
@@ -77,7 +78,7 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
                 )?;
                 let mut display = display::create(&backend, client.mode)?;
                 let sound = sound(args.speakers, client);
-                let result = show(display.name(), &options, client, stop);
+                let result = show(&mut display, &options, client, stop);
                 if let Some(sound) = sound {
                     say(&format!("sound: {} samples missed", sound.missed()));
                 }
@@ -106,36 +107,101 @@ fn locked_again(result: Result<bool, impl std::fmt::Display>) {
     }
 }
 
+/// Each size is shown for this long, even if the client asks for others all the time.
+const SHOWN: Duration = Duration::from_millis(300);
+
+/// The mouse, the keyboard and the sound go on when the screen gets another size.
 fn show(
-    display: &str,
+    display: &mut HeadlessDisplay,
     options: &serve::Options,
     client: &mut Show,
     stop: &mut dyn FnMut() -> bool,
 ) -> Result<End, Box<dyn Error>> {
     let hyprland = Hyprland::from_env()?;
-    let mut encoder = NvencEncoder::new(EncoderConfig {
-        mode: client.mode,
-        bits_per_second: client.bits_per_second(),
-    })?;
-    let picture = if options.test_picture {
-        Some(TestPicture::show(&hyprland, display, options.key_test)?)
-    } else {
-        None
-    };
-    let mut capture = ScreenCapture::start(&hyprland, display)?;
+    let name = display.name().to_owned();
+    let mut encoder = encoder(client.mode, client)?;
+    let mut picture = test_picture(&hyprland, &name, options)?;
+    let mut capture = ScreenCapture::start(&hyprland, &name)?;
     let failed = |e| {
         say(&format!(
             "games may choose the size of another screen, because this one cannot be the main one: {e}"
         ));
     };
-    let _main = MainScreen::mark(display, failed)?;
-    let _control = control(&hyprland, display, options, client)?;
-    let end = stream(client, &mut capture, &mut encoder, stop)?;
-    say(&format!("captured too late: {}", capture.dropped()));
-    if let Some(picture) = picture {
-        picture.finish()?;
+    let _main = MainScreen::mark(&name, failed)?;
+    let _control = control(&hyprland, &name, options, client)?;
+    let mut late = 0;
+    let mut changed: Option<Instant> = None;
+    loop {
+        let mut wanted = None;
+        let end = stream(client, &mut capture, &mut encoder, || {
+            if changed.is_none_or(|at| at.elapsed() > SHOWN) {
+                wanted = client.new_size().filter(|mode| *mode != client.mode);
+            }
+            wanted.is_some() || stop()
+        })?;
+        let (End::Stopped, Some(mode)) = (&end, wanted) else {
+            say(&format!("captured too late: {}", late + capture.dropped()));
+            if let Some(picture) = picture {
+                picture.finish()?;
+            }
+            return Ok(end);
+        };
+        late += capture.dropped();
+        drop(capture);
+        // Two of them in one thread would take the graphics card from each other.
+        drop(encoder);
+        if let Some(picture) = picture.take() {
+            picture.finish()?;
+        }
+        encoder = match change(display, mode, client) {
+            Ok(new) => {
+                client.shows(mode)?;
+                say(&format!("changed {name} to {mode}"));
+                new
+            }
+            Err(e) => {
+                say(&format!("the screen cannot change to {mode}: {e}"));
+                self::encoder(client.mode, client)?
+            }
+        };
+        picture = test_picture(&hyprland, &name, options)?;
+        capture = ScreenCapture::start(&hyprland, &name)?;
+        changed = Some(Instant::now());
     }
-    Ok(end)
+}
+
+/// Gives the screen another size, and makes the encoder for that. After an error, the
+/// screen has its old size again.
+fn change(
+    display: &mut HeadlessDisplay,
+    mode: DisplayMode,
+    client: &Show,
+) -> Result<NvencEncoder, Box<dyn Error>> {
+    display.resize(mode)?;
+    match encoder(mode, client) {
+        Ok(encoder) => Ok(encoder),
+        Err(e) => {
+            display.resize(client.mode)?;
+            Err(e)
+        }
+    }
+}
+
+fn encoder(mode: DisplayMode, client: &Show) -> Result<NvencEncoder, Box<dyn Error>> {
+    let bits_per_second = client.bits_per_second();
+    Ok(NvencEncoder::new(EncoderConfig {
+        mode,
+        bits_per_second,
+    })?)
+}
+
+fn test_picture(
+    hyprland: &Hyprland,
+    display: &str,
+    options: &serve::Options,
+) -> Result<Option<TestPicture>, Box<dyn Error>> {
+    let picture = || TestPicture::show(hyprland, display, options.key_test);
+    Ok(options.test_picture.then(picture).transpose()?)
 }
 
 /// Sends the sound to the client, if it plays any, until the result is dropped.

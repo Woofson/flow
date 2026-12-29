@@ -72,7 +72,7 @@ pub fn nudge(from: Point, middle: Point) -> Point {
     }
 }
 
-fn near(a: Point, b: Point) -> bool {
+pub fn near(a: Point, b: Point) -> bool {
     (a.x - b.x).abs() <= NEAR && (a.y - b.y).abs() <= NEAR
 }
 
