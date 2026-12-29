@@ -43,6 +43,7 @@ use crate::{
     meter::Meter,
     say,
     show::{Arrived, MOST, Pace, Shared, Size, show},
+    size::{Choice, Sizes},
     system::{self, Speaker, now},
     toolbar::{Press, Status, Toolbar},
 };
@@ -69,6 +70,10 @@ enum News {
     Blind(String),
     /// The host takes input, and its picture has this size.
     Hands(Hands, (u32, u32)),
+    /// The host can change the size of its screen, and was asked for this one.
+    Sizes(DisplayMode),
+    /// The host's picture has this size from now on.
+    Shows((u32, u32)),
     /// The host's pointer looks different now.
     Pointer(Option<Pointer>),
     /// Whether a program on the host holds the mouse.
@@ -102,7 +107,16 @@ pub fn open(host: Option<(SocketAddr, HostKey)>, args: Options) -> Result<(), Bo
             let _ = quit.send_event(News::Wanted);
         });
     }
+    // A measurement stays as it began.
+    let only = match (args.mode, args.key_test) {
+        (Some(mode), _) => Some(Choice::Given(mode)),
+        (None, Some(_)) => Some(Choice::Monitor),
+        (None, None) => None,
+    };
     let mut app = App {
+        sizes: Sizes::new(only, folder.join("size")),
+        wishes: Arc::default(),
+        monitor: None,
         connected: host.is_some(),
         host,
         title: title.unwrap_or_else(|| NAME.into()),
@@ -177,6 +191,10 @@ pub fn open(host: Option<(SocketAddr, HostKey)>, args: Options) -> Result<(), Bo
 type HostKey = flow_core::identity::Fingerprint;
 
 struct App {
+    sizes: Sizes,
+    wishes: Arc<Wishes>,
+    /// The size of the monitor that the window is on, as far as it is known.
+    monitor: Option<DisplayMode>,
     /// Taken when the connection starts.
     host: Option<(SocketAddr, HostKey, Identity)>,
     /// There is a connection, or there will be one soon.
@@ -206,7 +224,7 @@ struct App {
     window: Option<Arc<Window>>,
     opened: Instant,
     /// Waits for the size that the host's screen should have.
-    screen: Option<oneshot::Sender<DisplayMode>>,
+    screen: Option<oneshot::Sender<(DisplayMode, Choice)>>,
     keys: ModifiersState,
     /// Keeps the player going when the connection has ended.
     frames: Option<SyncSender<Arrived>>,
@@ -243,7 +261,7 @@ impl App {
 
         let (frames, waiting) = sync_channel(MOST);
         self.frames = Some(frames.clone());
-        let wishes = Arc::new(Wishes::default());
+        let wishes = self.wishes.clone();
         let load = Arc::new(Load::default());
         let pace = Arc::new(Pace::default());
         let (ready, started) = oneshot::channel();
@@ -279,9 +297,10 @@ impl App {
         let (quit, link) = (self.quit.clone(), self.link.clone());
         let (explain, measures) = (self.fullscreen, self.key_test.is_some());
         let (meter, sound) = (self.meter.clone(), self.sound.clone());
+        let window = self.size.clone();
         let task = self.runtime.spawn(async move {
             // Frames that come before the decoder is open would only be thrown away.
-            let (Ok(()), Ok(wanted)) = (started.await, wanted.await) else {
+            let (Ok(()), Ok((usual, choice))) = (started.await, wanted.await) else {
                 return;
             };
             let mut offer = vec![Capability::HEVC, Capability::INPUT];
@@ -296,18 +315,19 @@ impl App {
             };
             say(&format!("connected to {address}"));
             let _ = link.set(session.datagrams.clone());
+            // The window has found its place by now.
+            let resizes = session.peer.capabilities.contains(&Capability::RESIZE);
+            let chosen = choice.mode(window.get(), usual).filter(|_| resizes);
+            let wanted = chosen.unwrap_or(usual);
+            if resizes {
+                let _ = quit.send_event(News::Sizes(wanted));
+            }
             let next = (
                 "Preparing the screen",
                 format!("Connected. The host makes a screen with {wanted} Hz"),
             );
             board.waiting(next.0, &next.1, now());
-            // The limits of `DisplayMode` are far below these.
-            let small = |n: u32| u16::try_from(n).unwrap_or(u16::MAX);
-            let mode = Mode {
-                width: small(wanted.width()),
-                height: small(wanted.height()),
-                refresh_hz: small(wanted.refresh_hz()),
-            };
+            let mode = to_mode(wanted);
             let takes_input = session.peer.capabilities.contains(&Capability::INPUT);
             if takes_input {
                 let (hands, outbox) = Hands::new();
@@ -360,7 +380,13 @@ impl App {
                         player.add(&packet, began);
                     }
                 }
-                event => receiver.receive(event, &wishes, &board),
+                event => {
+                    if let Event::Started { mode, .. } = &event {
+                        let size = (mode.width.into(), mode.height.into());
+                        let _ = quit.send_event(News::Shows(size));
+                    }
+                    receiver.receive(event, &wishes, &board);
+                }
             });
             let end = end.await;
             if let Some(player) = &player {
@@ -395,6 +421,7 @@ impl App {
     fn has_ended(&mut self) {
         self.connected = false;
         self.screen = None;
+        self.sizes.end();
         if let Some(control) = &mut self.control {
             control.end();
         }
@@ -411,25 +438,43 @@ impl App {
         let Some(window) = self.window.as_ref().filter(|_| self.screen.is_some()) else {
             return events.set_control_flow(ControlFlow::Wait);
         };
-        let own = |monitor: MonitorHandle| {
-            let size = monitor.size();
-            screen_mode(size.into(), monitor.refresh_rate_millihertz())
-        };
         let late = self.opened.elapsed() >= FIND_SCREEN;
-        let found = self.mode.or_else(|| window.current_monitor().and_then(own));
+        let found = self
+            .mode
+            .or_else(|| window.current_monitor().and_then(monitor_mode));
         let found = found.or_else(|| {
-            let any = || window.available_monitors().find_map(own);
+            let any = || window.available_monitors().find_map(monitor_mode);
             late.then(any).flatten()
         });
         let usual = || DisplayMode::new(1920, 1080, 60).ok().filter(|_| late);
         match found.or_else(usual) {
             Some(mode) => {
                 if let Some(screen) = self.screen.take() {
-                    let _ = screen.send(mode);
+                    let _ = screen.send((mode, self.sizes.choice()));
                 }
                 events.set_control_flow(ControlFlow::Wait);
             }
             None => events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + LOOK_AGAIN)),
+        }
+    }
+
+    /// The monitor that the window is on now.
+    fn monitor(&mut self) -> DisplayMode {
+        let now = self.window.as_ref().and_then(|w| w.current_monitor());
+        self.monitor = now.and_then(monitor_mode).or(self.monitor);
+        let usual = || DisplayMode::new(1920, 1080, 60).expect("it is within the limits");
+        self.monitor.unwrap_or_else(usual)
+    }
+
+    /// Asks the host for the size that its screen should have now.
+    fn follow_size(&mut self) {
+        if self.sizes.due().is_none_or(|due| now() < due) {
+            return;
+        }
+        let (window, monitor) = (self.size.get(), self.monitor());
+        if let Some(mode) = self.sizes.next(window, monitor, now()) {
+            say(&format!("asking the host for {mode}"));
+            self.wishes.resize(to_mode(mode));
         }
     }
 
@@ -445,6 +490,9 @@ impl App {
 
     /// Tells the toolbar what has changed.
     fn refresh_toolbar(&mut self) {
+        let monitor = self.monitor();
+        let menu = self.sizes.menu(self.size.get(), monitor);
+        let menu: Vec<_> = menu.into_iter().map(|(_, item)| item).collect();
         let mut status = Status {
             free: true,
             ..Status::default()
@@ -466,6 +514,9 @@ impl App {
         if self.connected {
             add(Tool::Stats, self.meter.size() > 0);
         }
+        if !menu.is_empty() {
+            add(Tool::Size, false);
+        }
         add(Tool::FullScreen, full.is_some());
         let last = if self.connected {
             Tool::Disconnect
@@ -475,7 +526,7 @@ impl App {
         for tool in [Tool::Shrink, Tool::Hide, last] {
             add(tool, false);
         }
-        (status.free, status.locked) = (free, locked);
+        (status.free, status.locked, status.menu) = (free, locked, menu);
         let room = self.room();
         if let Some(toolbar) = &mut self.toolbar {
             toolbar.update(status, room);
@@ -537,8 +588,17 @@ impl App {
             Tool::Hide => self.hide_toolbar(true),
             Tool::Disconnect => self.disconnect(),
             Tool::Quit => events.exit(),
-            // The toolbar does this one itself.
-            Tool::Shrink => {}
+            // The toolbar does these itself.
+            Tool::Shrink | Tool::Size => {}
+        }
+    }
+
+    /// The user has chosen this line of the menu.
+    fn pick(&mut self, line: usize) {
+        let monitor = self.monitor();
+        let menu = self.sizes.menu(self.size.get(), monitor);
+        if let Some((choice, _)) = menu.get(line) {
+            self.sizes.pick(*choice, now());
         }
     }
 
@@ -600,6 +660,20 @@ impl App {
 impl Board {
     fn explain(&self) {
         self.say_keys(Tone::Info, FULLSCREEN_KEYS, "leaves full screen", now());
+    }
+}
+
+fn monitor_mode(monitor: MonitorHandle) -> Option<DisplayMode> {
+    screen_mode(monitor.size().into(), monitor.refresh_rate_millihertz())
+}
+
+fn to_mode(mode: DisplayMode) -> Mode {
+    // The limits of `DisplayMode` are far below these.
+    let small = |n: u32| u16::try_from(n).unwrap_or(u16::MAX);
+    Mode {
+        width: small(mode.width()),
+        height: small(mode.height()),
+        refresh_hz: small(mode.refresh_hz()),
     }
 }
 
@@ -829,14 +903,18 @@ impl ApplicationHandler<News> for App {
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         self.find_screen(events);
-        let Some(due) = self.toolbar.as_ref().and_then(Toolbar::due) else {
+        self.follow_size();
+        let edge = self.toolbar.as_ref().and_then(Toolbar::due);
+        if edge.is_some_and(|due| now() >= due) {
+            self.hide_toolbar(false);
+            self.refresh_toolbar();
+        }
+        let edge = self.toolbar.as_ref().and_then(Toolbar::due);
+        let Some(due) = edge.into_iter().chain(self.sizes.due()).min() else {
             return;
         };
         let left = due.saturating_sub(now());
-        if left.is_zero() {
-            self.hide_toolbar(false);
-            self.refresh_toolbar();
-        } else if events.control_flow() == ControlFlow::Wait {
+        if events.control_flow() == ControlFlow::Wait {
             events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + left));
         }
     }
@@ -844,7 +922,13 @@ impl ApplicationHandler<News> for App {
     fn user_event(&mut self, events: &ActiveEventLoop, news: News) {
         match news {
             // This was on its way when the user disconnected.
-            News::Lost(_) | News::Hands(..) | News::Held(_) | News::Pointer(_) | News::Sound
+            News::Lost(_)
+            | News::Hands(..)
+            | News::Sizes(_)
+            | News::Shows(_)
+            | News::Held(_)
+            | News::Pointer(_)
+            | News::Sound
                 if !self.connected => {}
             News::Wanted => events.exit(),
             News::Lost(why) => {
@@ -867,6 +951,16 @@ impl ApplicationHandler<News> for App {
                 }
                 if let Some(control) = &mut self.control {
                     control.begin(hands, picture);
+                }
+            }
+            News::Sizes(first) => self.sizes.begin(first, now()),
+            News::Shows(size) => {
+                if let Some(control) = &mut self.control {
+                    control.picture(size);
+                }
+                if self.sizes.shown() {
+                    let text = format!("The host's screen is {} x {} now", size.0, size.1);
+                    self.board.say(Tone::Success, &text, now());
                 }
             }
             News::Held(held) => {
@@ -892,7 +986,10 @@ impl ApplicationHandler<News> for App {
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => events.exit(),
-            WindowEvent::Resized(size) => self.size.set(size.into()),
+            WindowEvent::Resized(size) => {
+                self.size.set(size.into());
+                self.sizes.window_changed(now());
+            }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.size.set_scale(scale_factor);
             }
@@ -952,6 +1049,7 @@ impl ApplicationHandler<News> for App {
                 });
                 match press {
                     Press::Use(tool) => self.use_tool(tool, events),
+                    Press::Pick(line) => self.pick(line),
                     Press::Done => {}
                     Press::Other => {
                         if let Some(control) = &mut self.control {

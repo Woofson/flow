@@ -89,8 +89,10 @@ remote-host serve --listen 0.0.0.0:47600        # on the host
 remote-client connect HOST_ADDRESS:47600 --key HOST_KEY
 ```
 
-The host makes a screen of the same size as yours, unless you add something like
-`--mode 1920x1080@60`. Start with `--fullscreen`, or press Ctrl+Alt+Shift+F to switch. The
+The host's screen gets the size of your window, and follows when you change that. The button with
+the screen in the toolbar opens a menu with other choices: the size of your monitor, or a fixed one.
+The client remembers it. A host on Windows has a list of sizes and takes the nearest one. For one
+session, `--mode 1920x1080@60` sets the size too. Start with `--fullscreen`, or press Ctrl+Alt+Shift+F to switch. The
 window says what it is waiting for when something takes long. Ctrl+Alt+Shift+S shows how the
 stream is doing: first small, then with all numbers, then not at all.
 

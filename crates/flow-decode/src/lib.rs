@@ -13,7 +13,7 @@ mod player;
 mod screen;
 mod upload;
 
-pub use bar::{Bar, Face, Spot, Tool};
+pub use bar::{Bar, Face, Item, Spot, Tool};
 pub use colour::fit;
 pub use decoder::{Fed, Feeder, Method, Picture};
 pub use error::Error;

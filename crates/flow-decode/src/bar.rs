@@ -23,6 +23,11 @@ const EDGE: f32 = 8.0;
 const TIP_GAP: f32 = 6.0;
 const TIP_HEIGHT: f32 = 26.0;
 
+/// The menu of a button.
+const MENU: f32 = 230.0;
+const LINE: f32 = 24.0;
+const MENU_EDGE: f32 = 5.0;
+
 /// The buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -32,6 +37,8 @@ pub enum Tool {
     /// On while the sound is off, like the others when something is not as usual.
     Mute,
     Stats,
+    /// Opens the menu with the sizes of the host's screen.
+    Size,
     FullScreen,
     Shrink,
     Hide,
@@ -48,6 +55,22 @@ pub enum Spot {
     Tool(Tool),
     /// All of the round button.
     Logo,
+    /// A line of the open menu, counted from the top.
+    Item(usize),
+    /// The menu where no line is.
+    Menu,
+}
+
+/// A line of a menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub text: String,
+    /// Smaller, at the right.
+    pub aside: String,
+    /// This one counts now.
+    pub on: bool,
+    /// Separated from the lines above.
+    pub line: bool,
 }
 
 /// What the toolbar looks like, wherever it is.
@@ -71,6 +94,8 @@ pub struct Bar {
     pub visible: f32,
     /// The user moves it.
     pub dragged: bool,
+    /// The open menu of [`Tool::Size`], or empty.
+    pub menu: Vec<Item>,
 }
 
 impl Face {
@@ -141,6 +166,18 @@ impl Bar {
 
     /// What is at this pixel of the window.
     pub fn spot(&self, (x, y): (f32, f32), window: (u32, u32), scale: f32) -> Option<Spot> {
+        if let Some(([left, top, width, height], unit)) = self.menu_place(window, scale) {
+            let (x, y) = (x - left, y - top);
+            if (0.0..width).contains(&x) && (0.0..height).contains(&y) {
+                let line = ((y / unit - MENU_EDGE) / LINE).floor();
+                let known = (0.0..self.menu.len() as f32).contains(&line);
+                return Some(if known {
+                    Spot::Item(line as usize)
+                } else {
+                    Spot::Menu
+                });
+            }
+        }
         let [left, top, width, height] = self.place(window, scale);
         let (x, y) = (x - left, y - top);
         if !(0.0..width).contains(&x) || !(0.0..height).contains(&y) {
@@ -158,9 +195,43 @@ impl Bar {
         Some(tool.map_or(Spot::Grip, |(tool, ..)| Spot::Tool(tool)))
     }
 
+    /// Where the open menu is, in pixels, and the pixels for each of its units: below its
+    /// button, or above it if there is more room.
+    pub(crate) fn menu_place(&self, window: (u32, u32), scale: f32) -> Option<(Place, f32)> {
+        let shown = |(tool, ..): &(Tool, bool, f32)| *tool == Tool::Size;
+        let (.., button) = self.face.places().find(shown)?;
+        if self.menu.is_empty() || self.face.small {
+            return None;
+        }
+        let [left, top, _, height] = self.place(window, scale);
+        let unit = self.unit(window, scale);
+        let middle = left + (button + BUTTON / 2.0) * unit;
+        let lines = self.menu.len() as f32 * LINE + 2.0 * MENU_EDGE;
+        let fits = |all: u32, length: f32| all as f32 / (length + 2.0 * EDGE);
+        let unit = unit.min(fits(window.0, MENU)).min(fits(window.1, lines));
+        let unit = unit.max(0.1);
+        let (wide, high) = ((MENU * unit).ceil(), (lines * unit).ceil());
+        let (edge, gap) = (EDGE * unit, TIP_GAP * unit);
+        let inside = |at: f32, all: u32, length: f32| {
+            let most = (all as f32 - length - edge).max(0.0);
+            at.min(most).max(edge.min(most)).floor()
+        };
+        let below = top + height + gap;
+        let above = top - gap - high;
+        let fits_below = below + high + edge <= window.1 as f32;
+        let y = if fits_below || above < edge {
+            below
+        } else {
+            above
+        };
+        let x = inside(middle - wide / 2.0, window.0, wide);
+        Some(([x, inside(y, window.1, high), wide, high], unit))
+    }
+
     /// What to say about the part with the mouse.
     pub(crate) fn tip(&self) -> Option<Tip> {
-        let spot = self.face.over.filter(|_| !self.dragged)?;
+        let quiet = self.dragged || !self.menu.is_empty();
+        let spot = self.face.over.filter(|_| !quiet)?;
         let on = |tool| self.face.tools.contains(&(tool, true));
         let (text, keys) = match spot {
             Spot::Grip => (
@@ -171,6 +242,7 @@ impl Bar {
                 "Click for the toolbar, drag to move, middle-click to centre",
                 "",
             ),
+            Spot::Item(_) | Spot::Menu => return None,
             Spot::Tool(tool) => match (tool, on(tool)) {
                 (Tool::Release, false) => ("Give the mouse and keyboard back", "Ctrl+Alt+Shift+Z"),
                 (Tool::Release, true) => ("Use the host's mouse and keyboard", ""),
@@ -179,6 +251,7 @@ impl Bar {
                 (Tool::Mute, false) => ("Sound off", ""),
                 (Tool::Mute, true) => ("Sound on", ""),
                 (Tool::Stats, _) => ("Metrics", "Ctrl+Alt+Shift+S"),
+                (Tool::Size, _) => ("Size of the host's screen", ""),
                 (Tool::FullScreen, false) => ("Full screen", "Ctrl+Alt+Shift+F"),
                 (Tool::FullScreen, true) => ("Leave full screen", "Ctrl+Alt+Shift+F"),
                 (Tool::Shrink, _) => ("Shrink to a button", ""),
@@ -284,6 +357,15 @@ impl Tool {
                 Line([15.0, 21.0, 9.0, 3.0]),
                 Line([9.0, 3.0, 6.0, 12.0]),
                 Line([6.0, 12.0, 2.0, 12.0]),
+            ],
+            // monitor
+            (Self::Size, _) => &[
+                Line([3.0, 3.0, 21.0, 3.0]),
+                Line([21.0, 3.0, 21.0, 17.0]),
+                Line([21.0, 17.0, 3.0, 17.0]),
+                Line([3.0, 17.0, 3.0, 3.0]),
+                Line([8.0, 21.0, 16.0, 21.0]),
+                Line([12.0, 17.0, 12.0, 21.0]),
             ],
             // maximize
             (Self::FullScreen, false) => &[
@@ -402,6 +484,53 @@ pub(crate) fn draw_bar(face: &Face, s: f32) -> Canvas {
     canvas
 }
 
+/// `over` is the line with the mouse.
+pub(crate) fn draw_menu(items: &[Item], over: Option<usize>, s: f32, fonts: &Fonts) -> Canvas {
+    const SIZE: f32 = 12.0;
+    const ASIDE: f32 = 10.5;
+    /// For the mark of what counts now.
+    const MARK: f32 = 26.0;
+    const PADDING: f32 = 10.0;
+
+    let (mut canvas, area) = start(s, MENU, items.len() as f32 * LINE + 2.0 * MENU_EDGE);
+    let radius = 8.0 * s;
+    canvas.shadow(area, radius, (8.0 * s, 24.0 * s), BLACK, 0.6);
+    canvas.fill(area, radius, |_, _| (PANEL, 1.0));
+    canvas.border(area, radius, s.max(1.0), BORDER, 1.0);
+    let at = |x: f32, y: f32| (area.left + x * s, area.top + y * s);
+    for (i, item) in items.iter().enumerate() {
+        let top = MENU_EDGE + i as f32 * LINE;
+        if over == Some(i) {
+            let (left, top) = at(MENU_EDGE, top);
+            let width = (MENU - 2.0 * MENU_EDGE) * s;
+            let line = Area::new(left, top, width, LINE * s);
+            canvas.fill(line, 5.0 * s, |_, _| (ACTIVE, 1.0));
+        }
+        if item.line {
+            let (left, top) = at(PADDING, top);
+            let thick = s.max(1.0).round();
+            let line = Area::new(left, top.round(), (MENU - 2.0 * PADDING) * s, thick);
+            canvas.fill(line, 0.0, |_, _| (BORDER, 1.0));
+        }
+        let colour = if item.on { AMBER } else { TEXT };
+        if item.on {
+            let check = [
+                Stroke::Line([5.0, 12.5, 10.0, 17.5]),
+                Stroke::Line([10.0, 17.5, 19.0, 7.0]),
+            ];
+            let place = at(PADDING, top + (LINE - 12.0) / 2.0);
+            let strokes = check.iter().map(|stroke| (*stroke, 1.0));
+            canvas.icon(place, 12.0 * s, 2.6, AMBER, strokes);
+        }
+        let words = fonts.words(SIZE * s);
+        canvas.write(words, &item.text, at(MARK, top), LINE * s, colour);
+        let small = fonts.words(ASIDE * s);
+        let left = MENU - PADDING - small.width(&item.aside) / s;
+        canvas.write(small, &item.aside, at(left, top), LINE * s, MUTED);
+    }
+    canvas
+}
+
 pub(crate) fn draw_tip(tip: Tip, s: f32, fonts: &Fonts) -> Canvas {
     const SIZE: f32 = 12.0;
     const KEYS: f32 = 11.0;
@@ -445,6 +574,60 @@ mod tests {
             at,
             visible: 1.0,
             dragged: false,
+            menu: Vec::new(),
+        }
+    }
+
+    fn with_menu(at: [f32; 2], lines: usize) -> Bar {
+        let mut bar = bar(false, at);
+        bar.face.tools.insert(1, (Tool::Size, false));
+        let item = |i| Item {
+            text: format!("Line {i}"),
+            aside: "1920 x 1080".into(),
+            on: i == 1,
+            line: i == 2,
+        };
+        bar.menu = (0..lines).map(item).collect();
+        bar
+    }
+
+    #[test]
+    fn the_menu_is_inside_of_every_window() {
+        for at in [[0.0, 0.0], [1.0, 1.0], [0.5, 0.5]] {
+            for window in [WINDOW, (100, 60), (300, 2000), (5120, 1440)] {
+                for scale in [0.5, 1.0, 1.75] {
+                    let bar = with_menu(at, 10);
+                    let ([x, y, width, height], _) = bar.menu_place(window, scale).unwrap();
+                    assert!(x >= 0.0 && y >= 0.0);
+                    assert!(x + width <= window.0 as f32, "{window:?} {scale}");
+                    assert!(y + height <= window.1 as f32, "{window:?} {scale}");
+                }
+            }
+        }
+        with_menu([0.5, 0.0], 10).menu_place((0, 0), 1.0);
+        // It needs its button.
+        let mut bar = with_menu([0.5, 0.0], 3);
+        bar.face.tools.remove(1);
+        assert_eq!(bar.menu_place(WINDOW, 1.0), None);
+        assert_eq!(with_menu([0.5, 0.0], 0).menu_place(WINDOW, 1.0), None);
+    }
+
+    #[test]
+    fn every_line_of_the_menu_is_where_it_is_drawn() {
+        for at in [[0.3, 0.0], [0.3, 1.0]] {
+            for scale in [1.0, 1.5] {
+                let mut bar = with_menu(at, 9);
+                let ([left, top, _, height], unit) = bar.menu_place(WINDOW, scale).unwrap();
+                let spot = |y: f32| bar.spot((left + 40.0, y), WINDOW, scale);
+                for line in 0..9 {
+                    let y = top + (MENU_EDGE + (line as f32 + 0.5) * LINE) * unit;
+                    assert_eq!(spot(y), Some(Spot::Item(line)));
+                }
+                assert_eq!(spot(top + 1.0), Some(Spot::Menu));
+                assert_eq!(spot(top + height - 1.0), Some(Spot::Menu));
+                bar.face.over = Some(Spot::Tool(Tool::Size));
+                assert_eq!(bar.tip(), None);
+            }
         }
     }
 
@@ -522,6 +705,8 @@ mod tests {
                 let (width, height) = draw_bar(&bar(small, [0.0; 2]).face, scale).size();
                 assert!(width > 0 && height > 0);
             }
+            let menu = with_menu([0.0; 2], 9).menu;
+            draw_menu(&menu, Some(3), scale, &Fonts::new().unwrap());
         }
     }
 }

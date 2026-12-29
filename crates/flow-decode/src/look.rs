@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::{
-    bar::{Bar, Face, Tip, draw_bar, draw_tip},
+    bar::{Bar, Face, Item, Spot, Tip, draw_bar, draw_menu, draw_tip},
     canvas::{Area, Canvas, Colour, Fonts, Letters, Stroke},
     error::Error,
 };
@@ -137,6 +137,8 @@ enum Piece {
     Card(Card),
     Bar(Face),
     Tip(Tip),
+    /// With the line that has the mouse.
+    Menu(Vec<Item>, Option<usize>),
     Logo {
         /// Whether there is something to read below it.
         words: bool,
@@ -355,6 +357,25 @@ impl Artist {
                 visible: bar.visible.clamp(0.0, 1.0),
                 moving: bar.dragged,
             });
+            if let Some(([left, top, ..], unit)) = bar.menu_place(window, scale) {
+                let over = match bar.face.over {
+                    Some(Spot::Item(line)) => Some(line),
+                    _ => None,
+                };
+                let room = Room {
+                    scale: unit,
+                    width: 0.0,
+                };
+                let drawing = make(Piece::Menu(bar.menu.clone(), over), room);
+                let margin = self::margin(unit);
+                let (width, height) = drawing.size;
+                layers.push(Layer {
+                    place: [left - margin, top - margin, width as f32, height as f32],
+                    drawing,
+                    visible: 1.0,
+                    moving: false,
+                });
+            }
             if let Some(tip) = bar.tip() {
                 let drawing = make(Piece::Tip(tip), room);
                 layers.push(Layer {
@@ -386,6 +407,7 @@ fn draw(piece: &Piece, room: Room, fonts: &Fonts) -> Canvas {
         Piece::Stats(stats) => draw_stats(stats, room, fonts),
         Piece::Bar(face) => draw_bar(face, room.scale),
         Piece::Tip(tip) => draw_tip(*tip, room.scale, fonts),
+        Piece::Menu(items, over) => draw_menu(items, *over, room.scale, fonts),
         Piece::Logo { words } => draw_start(*words, room.scale, fonts),
     }
 }

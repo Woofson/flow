@@ -42,7 +42,14 @@ pub fn rows(standard: Standard, full_range: bool) -> [[f32; 4]; 3] {
 /// width and height.
 pub fn fit(picture: (u32, u32), screen: (u32, u32)) -> [f32; 4] {
     let (width, height) = (screen.0 as f32, screen.1 as f32);
-    let scale = (width / picture.0.max(1) as f32).min(height / picture.1.max(1) as f32);
+    // Pictures have an even size and windows do not. Making a picture larger by one pixel
+    // would only blur it.
+    let nearly = |a: u32, b: u32| b.checked_sub(a).is_some_and(|more| more <= 1);
+    let scale = if nearly(picture.0, screen.0) && nearly(picture.1, screen.1) {
+        1.0
+    } else {
+        (width / picture.0.max(1) as f32).min(height / picture.1.max(1) as f32)
+    };
     // Whole pixels, so that a picture of the screen's size stays sharp.
     let (w, h) = (
         (picture.0 as f32 * scale).round(),
@@ -59,6 +66,14 @@ pub fn fit(picture: (u32, u32), screen: (u32, u32)) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_that_nearly_fit_stay_sharp() {
+        assert_eq!(fit((1000, 700), (1001, 701)), [0.0, 0.0, 1000.0, 700.0]);
+        assert_eq!(fit((1000, 700), (1000, 700)), [0.0, 0.0, 1000.0, 700.0]);
+        assert_eq!(fit((1000, 700), (999, 701))[2], 999.0);
+        assert_eq!(fit((1000, 700), (2000, 1400)), [0.0, 0.0, 2000.0, 1400.0]);
+    }
 
     fn rgb(standard: Standard, full: bool, ycc: [f32; 3]) -> [i32; 3] {
         let [y, b, r] = ycc.map(|v| v / 255.0);

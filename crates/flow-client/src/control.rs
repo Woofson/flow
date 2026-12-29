@@ -65,6 +65,11 @@ impl Control {
         self.apply();
     }
 
+    /// The host's picture has this size from now on.
+    pub fn picture(&mut self, size: (u32, u32)) {
+        self.picture = size;
+    }
+
     /// The connection has ended.
     pub fn end(&mut self) {
         self.shortcuts.go_to(None);

@@ -19,6 +19,7 @@ mod linux;
 mod load;
 mod meter;
 mod show;
+mod size;
 mod toolbar;
 mod window;
 #[cfg(windows)]
@@ -81,7 +82,8 @@ struct ConnectArgs {
 #[derive(Args, Default)]
 struct Options {
     /// Size and refresh rate of the screen that the host makes, as WIDTHxHEIGHT@HZ.
-    /// Normally the same as the screen that the window is on.
+    /// Normally the size of the window, or what was chosen in the toolbar, and that of the
+    /// screen that the window is on if the host cannot change its size.
     #[arg(long)]
     mode: Option<DisplayMode>,
     /// Start in full screen. Ctrl+Alt+Shift+F switches it on and off.
