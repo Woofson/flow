@@ -89,14 +89,11 @@ impl Part {
     }
 
     /// The part with very few rights. It cannot start programs, and has these files as its
-    /// input, its output and its messages for people. The last one is for [`Self::give`],
-    /// and its number follows the options.
-    pub fn network(options: &[OsString], files: [&OwnedHandle; 4]) -> io::Result<Self> {
+    /// input, which tells it the [`News`], its output and its messages for people.
+    pub fn network(options: &[OsString], files: [&OwnedHandle; 3]) -> io::Result<Self> {
         let token = Token::network().map_err(during("limit its rights"))?;
         let files = files.map(|file| HANDLE(file.as_raw_handle()));
-        let mut options = options.to_vec();
-        options.push((files[3].0 as usize).to_string().into());
-        start(&token, &options, None, &files, Some(true))
+        start(&token, options, None, &files, Some(true))
     }
 
     /// The part with all rights, for what Windows shows only to the system itself. It
@@ -149,6 +146,38 @@ impl Part {
     }
 }
 
+/// What the manager tells the network part. The numbers are for [`given`]: what a part says,
+/// and what it hears.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum News {
+    /// The part that has the screen from now on.
+    First(usize, usize),
+    /// One that has it for a while.
+    Other(usize, usize),
+    /// Nobody is signed in, and clients may not do that.
+    Nobody,
+}
+
+impl News {
+    pub fn to_line(self) -> String {
+        match self {
+            Self::First(input, output) => format!("first {input} {output}"),
+            Self::Other(input, output) => format!("other {input} {output}"),
+            Self::Nobody => "nobody".into(),
+        }
+    }
+
+    pub fn from_line(line: &str) -> Option<Self> {
+        let words: Vec<_> = line.split(' ').collect();
+        match words[..] {
+            ["first", a, b] => Some(Self::First(a.parse().ok()?, b.parse().ok()?)),
+            ["other", a, b] => Some(Self::Other(a.parse().ok()?, b.parse().ok()?)),
+            ["nobody"] => Some(Self::Nobody),
+            _ => None,
+        }
+    }
+}
+
 /// A file that the manager has given to this program. Every number only once.
 pub fn given(number: usize) -> File {
     // SAFETY: the manager opened it for this program and nobody else has it. A number that
@@ -185,7 +214,7 @@ fn start(
     let mut flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT;
     // Only these are handed over, whatever else could be.
     let mut list = Handles::default();
-    if let [input, output, errors, ..] = files {
+    if let [input, output, errors] = files {
         startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         startup.StartupInfo.hStdInput = *input;
@@ -331,7 +360,8 @@ enum Line {
     Log,
     /// Questions to the manager, each with one answer.
     Ask,
-    /// Never says anything. It ends when the desktop part should.
+    /// Ends when the desktop part should. A byte before that says that another part takes
+    /// over the client.
     Life,
 }
 
@@ -480,4 +510,27 @@ pub fn same_path(one: &Path, other: &Path) -> bool {
         String::from_utf16_lossy(&text).to_lowercase()
     };
     small(one) == small(other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn news_come_through_and_nonsense_does_not() {
+        for news in [News::First(1, 20), News::Other(300, 4), News::Nobody] {
+            assert_eq!(News::from_line(&news.to_line()), Some(news));
+        }
+        for line in [
+            "",
+            "first",
+            "first 1",
+            "first 1 2 3",
+            "other 1 x",
+            "first -1 2",
+            "nobody 1",
+        ] {
+            assert_eq!(News::from_line(line), None, "{line}");
+        }
+    }
 }

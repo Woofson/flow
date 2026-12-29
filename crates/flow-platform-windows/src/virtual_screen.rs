@@ -34,7 +34,8 @@ const WAIT: Duration = Duration::from_secs(10);
 /// Switches the virtual display on and off.
 pub struct VirtualScreenBackend {
     power: Power,
-    guard: fn() -> io::Result<Command>,
+    /// `None` if nothing is left behind that somebody has to put back.
+    guard: Option<fn() -> io::Result<Command>>,
 }
 
 /// Who switches the display.
@@ -78,6 +79,7 @@ impl VirtualScreenBackend {
         let directory = Path::new(&data).join("remote-flow");
         fs::create_dir_all(&directory)?;
         let power = Power::Own(Place(directory));
+        let guard = Some(guard);
         Ok(Self { power, guard })
     }
 
@@ -85,7 +87,15 @@ impl VirtualScreenBackend {
     /// [`guard_managed`].
     pub fn managed(manager: Manager, guard: fn() -> io::Result<Command>) -> Self {
         let power = Power::Manager(manager);
+        let guard = Some(guard);
         Self { power, guard }
+    }
+
+    /// For the part that is there while nobody is signed in. The manager switches the
+    /// display off if that part dies, and Windows goes back to the other screens.
+    pub fn without_guard(manager: Manager) -> Self {
+        let power = Power::Manager(manager);
+        Self { power, guard: None }
     }
 
     /// Waits until the host that started this process ends, and cleans up if it
@@ -143,9 +153,9 @@ impl VirtualScreenBackend {
 }
 
 /// Runs in the helper process of the desktop part. Waits until that ends, and puts back
-/// what it did not. The manager switches the display off.
-pub fn guard_managed(lock: Lock) -> Result<(), Error> {
-    let lock = LockWatch::start(lock)?;
+/// what it did not. The manager switches the display off. `was` as for [`LockWatch`].
+pub fn guard_managed(lock: Lock, was: bool) -> Result<(), Error> {
+    let lock = LockWatch::start(lock, was)?;
     if guard::host_was_lost()? {
         controls::release_everything();
         // It may be out of reach already, and the screens matter more.
@@ -180,11 +190,14 @@ impl DisplayBackend for VirtualScreenBackend {
         self.clean_up_again()?;
         let before = Layout::current()?;
         let screens_before = before.screens()?;
-        let mut guard = Guard::start((self.guard)()?)?;
+        let guard = self.guard.map(|command| Guard::start(command()?));
+        let mut guard = guard.transpose()?;
         let switch = match self.power.on(mode) {
             Ok(switch) => switch,
             Err(error) => {
-                guard.dismiss();
+                if let Some(guard) = &mut guard {
+                    guard.dismiss();
+                }
                 return Err(error);
             }
         };
@@ -228,7 +241,7 @@ pub struct VirtualScreen {
     screens_before: Vec<Screen>,
     name: String,
     removed: bool,
-    guard: Guard,
+    guard: Option<Guard>,
 }
 
 impl VirtualDisplay for VirtualScreen {
@@ -256,7 +269,9 @@ impl VirtualDisplay for VirtualScreen {
         // Here and not where the sound ends, because it may hang, and because speakers in a
         // monitor are only back now.
         sound::restore_leftovers(true);
-        self.guard.dismiss();
+        if let Some(guard) = &mut self.guard {
+            guard.dismiss();
+        }
         Ok(())
     }
 }

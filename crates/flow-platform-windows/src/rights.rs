@@ -137,6 +137,14 @@ impl User {
         })
     }
 
+    /// Where the screen of this computer is, whether somebody is signed in there or not.
+    /// `None` for a moment while that changes.
+    pub fn session_at_the_screen() -> Option<u32> {
+        // SAFETY: takes no pointers.
+        let session = unsafe { WTSGetActiveConsoleSessionId() };
+        (session != u32::MAX).then_some(session)
+    }
+
     pub fn is(&self, other: &Self) -> bool {
         self.session == other.session && self.sid == other.sid
     }

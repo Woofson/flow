@@ -5,13 +5,15 @@
 //! the network part has said that it took the last one, and that there is room.
 //!
 //! On Windows, a second part with the screen can take over for a while, because an ordinary
-//! program cannot see prompts for permission and the lock screen.
+//! program cannot see prompts for permission and the lock screen. There, the first part is
+//! also replaced when somebody signs in or out, and the client stays connected.
 
 use std::{
+    cell::RefCell,
     io::{self, Read, Write},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel},
     },
     thread,
@@ -42,6 +44,11 @@ pub(crate) struct Writer(Arc<Mutex<Option<Box<dyn Write + Send>>>>);
 impl Writer {
     fn new(output: impl Write + Send + 'static) -> Self {
         Self(Arc::new(Mutex::new(Some(Box::new(output)))))
+    }
+
+    /// Leads nowhere.
+    pub fn closed() -> Self {
+        Self(Arc::default())
     }
 
     /// Fails if the other part is gone, or if this end was closed.
@@ -94,26 +101,58 @@ fn read<T>(
 
 /// What wakes up the network part.
 pub(crate) enum Event {
-    Message(ToNetwork),
+    /// From the first part. The number tells it from the ones before it.
+    Message(u32, ToNetwork),
     /// There is something new to look at.
     Nudge,
-    /// The part with the screen is gone.
-    Closed,
+    /// The first part is gone.
+    Closed(u32),
+    /// There is a new first part, which takes the place of the old one.
+    First(u32, Writer),
+    /// There will be no first part for now.
+    Nobody,
+    /// The host stops.
+    Stop,
     /// Another part has the screen until it leaves. The number tells it from others.
     Other(u32, Writer),
     FromOther(u32, ToNetwork),
     OtherLeft(u32),
 }
 
-/// Brings another part that has the screen for a while.
+/// Brings other parts to the network part.
 #[derive(Clone)]
 pub struct Others {
     events: SyncSender<Event>,
     count: Arc<AtomicU32>,
+    nobody: Arc<AtomicBool>,
 }
 
 impl Others {
-    /// It gets the client that is there now, and the first part gets that back when this
+    /// Brings a new first part, for a network part that is [`NetworkEnd::changing`]. It
+    /// gets the client that is there now.
+    pub fn first(
+        &self,
+        input: impl Read + Send + 'static,
+        output: impl Write + Send + 'static,
+    ) -> io::Result<()> {
+        self.nobody.store(false, Ordering::Relaxed);
+        let id = self.count.fetch_add(1, Ordering::Relaxed);
+        listen(id, input, Some(Writer::new(output)), self.events.clone())
+    }
+
+    /// There will be no first part until the next one comes. Clients hear that nobody is
+    /// signed in.
+    pub fn nobody(&self) {
+        self.nobody.store(true, Ordering::Relaxed);
+        let _ = self.events.send(Event::Nobody);
+    }
+
+    /// Ends the network part.
+    pub fn stop(&self) {
+        let _ = self.events.send(Event::Stop);
+    }
+
+    /// Brings a part that has the screen for a while. It gets the client that is there now, and the first part gets that back when this
     /// one leaves. Without a client, it is turned away: its pipes are closed.
     pub fn add(
         &self,
@@ -138,6 +177,29 @@ impl Others {
     }
 }
 
+/// Reads what a first part says, in a thread of its own.
+fn listen(
+    id: u32,
+    mut input: impl Read + Send + 'static,
+    new: Option<Writer>,
+    events: SyncSender<Event>,
+) -> io::Result<()> {
+    thread::Builder::new().name("link".into()).spawn(move || {
+        if let Some(writer) = new
+            && events.send(Event::First(id, writer)).is_err()
+        {
+            return;
+        }
+        while let Ok(message) = read(&mut input, MAX_TO_NETWORK, ToNetwork::parse) {
+            if events.send(Event::Message(id, message)).is_err() {
+                return;
+            }
+        }
+        let _ = events.send(Event::Closed(id));
+    })?;
+    Ok(())
+}
+
 /// Wakes up the network part.
 #[derive(Clone)]
 pub struct Nudge(SyncSender<Event>);
@@ -151,60 +213,110 @@ impl Nudge {
 
 /// Belongs to the network part, and leads to the one with the screen.
 pub struct NetworkEnd {
-    pub(crate) writer: Writer,
+    /// `None` while there is none.
+    pub(crate) first: RefCell<Option<(u32, Writer)>>,
+    /// The first part may leave, and a new one may come.
+    changing: bool,
     pub(crate) inbox: Receiver<Event>,
-    nudge: Nudge,
+    others: Others,
 }
 
 impl NetworkEnd {
     pub fn new(
-        mut input: impl Read + Send + 'static,
+        input: impl Read + Send + 'static,
         output: impl Write + Send + 'static,
     ) -> io::Result<Self> {
-        let (send, inbox) = sync_channel(WAITING);
-        let nudge = Nudge(send.clone());
-        thread::Builder::new().name("link".into()).spawn(move || {
-            while let Ok(message) = read(&mut input, MAX_TO_NETWORK, ToNetwork::parse) {
-                if send.send(Event::Message(message)).is_err() {
-                    return;
-                }
-            }
-            let _ = send.send(Event::Closed);
-        })?;
-        Ok(Self {
-            writer: Writer::new(output),
+        let mut end = Self::changing();
+        end.changing = false;
+        let id = end.others.count.fetch_add(1, Ordering::Relaxed);
+        listen(id, input, None, end.others.events.clone())?;
+        *end.first.get_mut() = Some((id, Writer::new(output)));
+        Ok(end)
+    }
+
+    /// Has no first part yet. They come and go through [`Self::others`], until that says
+    /// that the host stops.
+    pub fn changing() -> Self {
+        let (events, inbox) = sync_channel(WAITING);
+        Self {
+            first: RefCell::default(),
+            changing: true,
             inbox,
-            nudge,
-        })
-    }
-
-    pub fn nudge(&self) -> Nudge {
-        self.nudge.clone()
-    }
-
-    pub fn others(&self) -> Others {
-        Others {
-            events: self.nudge.0.clone(),
-            count: Arc::default(),
+            others: Others {
+                events,
+                count: Arc::default(),
+                nobody: Arc::default(),
+            },
         }
     }
 
-    /// Says that this part listens for clients.
+    pub fn is_changing(&self) -> bool {
+        self.changing
+    }
+
+    pub fn nudge(&self) -> Nudge {
+        Nudge(self.others.events.clone())
+    }
+
+    pub fn others(&self) -> Others {
+        self.others.clone()
+    }
+
+    /// Whether to tell clients that nobody is signed in.
+    pub fn nobody(&self) -> Arc<AtomicBool> {
+        self.others.nobody.clone()
+    }
+
+    /// Says that this part listens for clients. Those that come later hear it at once.
     pub fn ready(&self) -> io::Result<()> {
-        self.writer.to_screen(&ToScreen::Ready)
+        self.tell(&ToScreen::Ready)
     }
 
     /// Says why this part cannot go on.
     pub fn failed(&self, why: &str) -> io::Result<()> {
-        self.writer.to_screen(&ToScreen::Failed(why.to_owned()))
+        self.tell(&ToScreen::Failed(why.to_owned()))
     }
 
-    /// Whether the part with the screen is gone. Only for the time between two clients:
-    /// what it says then is about nobody, and is thrown away.
+    fn tell(&self, message: &ToScreen) -> io::Result<()> {
+        match &*self.first.borrow() {
+            Some((_, writer)) => writer.to_screen(message),
+            None => Ok(()),
+        }
+    }
+
+    /// Returns false if it is gone already.
+    pub(crate) fn has_come(&self, id: u32, writer: Writer) -> bool {
+        let fine = writer.to_screen(&ToScreen::Ready).is_ok();
+        if let Some((_, old)) = self.first.replace(fine.then_some((id, writer))) {
+            old.close();
+        }
+        fine
+    }
+
+    pub(crate) fn is_first(&self, id: u32) -> bool {
+        matches!(&*self.first.borrow(), Some((now, _)) if *now == id)
+    }
+
+    /// Returns false if that was not the first part, but one before it.
+    pub(crate) fn has_left(&self, id: u32) -> bool {
+        self.first
+            .borrow_mut()
+            .take_if(|(now, _)| *now == id)
+            .is_some()
+    }
+
+    /// Whether this ends. Only for the time between two clients: what the part with the
+    /// screen says then is about nobody, and is thrown away.
     pub fn is_closed(&self) -> bool {
         loop {
             match self.inbox.try_recv() {
-                Ok(Event::Closed) | Err(mpsc::TryRecvError::Disconnected) => return true,
+                Ok(Event::Closed(id)) => {
+                    if self.has_left(id) && !self.changing {
+                        return true;
+                    }
+                }
+                Ok(Event::First(id, writer)) => drop(self.has_come(id, writer)),
+                Ok(Event::Stop) | Err(mpsc::TryRecvError::Disconnected) => return true,
                 Ok(_) => {}
                 Err(mpsc::TryRecvError::Empty) => return false,
             }

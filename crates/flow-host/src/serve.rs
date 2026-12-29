@@ -25,6 +25,9 @@ pub struct Options {
     pub view_only: bool,
     /// Called again and again, for somebody who wants to know that this still works.
     pub beat: fn(),
+    /// Whether another program is about to take over the client, which should not hear
+    /// that this one ends.
+    pub hands_over: fn() -> bool,
 }
 
 /// Serves clients until a stop is requested. `run` sets up a screen for one client,
@@ -66,6 +69,12 @@ pub fn serve(
             quit || leave
         };
         let result = run(&mut show, &mut stop);
+        if (options.hands_over)() {
+            if let Err(error) = result {
+                say(&format!("error at the end: {error}"));
+            }
+            return Ok(false);
+        }
         show.end(&match result {
             Ok(End::Gone(reason)) => reason,
             Ok(End::Stopped) if quit => "the host stopped".into(),

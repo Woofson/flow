@@ -22,6 +22,7 @@ use crate::Error;
 
 /// A Direct3D device on the card that a screen is on. Capture and encoder have to
 /// share one, because an image can only be read by the device it belongs to.
+#[derive(Clone)]
 pub struct Gpu {
     device: ID3D11Device,
     context: ID3D11DeviceContext,

@@ -30,6 +30,7 @@ use windows::{
                 GetUserObjectInformationW, HDESK, OpenInputDesktop, SetThreadDesktop, UOI_NAME,
             },
         },
+        UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN},
     },
     core::PWSTR,
 };
@@ -121,7 +122,7 @@ impl Place {
 }
 
 /// Whether an ordinary program can do nothing with the screen at the moment.
-fn is_out_of_reach() -> bool {
+pub(crate) fn is_out_of_reach() -> bool {
     matches!(Desktop::current(DESKTOP_READOBJECTS), Err(e) if e.code() == E_ACCESSDENIED)
 }
 
@@ -134,6 +135,19 @@ pub struct Watch {
 impl Watch {
     /// `failed` hears once why the protected part cannot come.
     pub fn start(manager: Manager, failed: impl Fn(Error) + Send + 'static) -> io::Result<Self> {
+        Self::when(is_out_of_reach, manager, failed)
+    }
+
+    /// The same while nobody is signed in, when it is always needed.
+    pub fn always(manager: Manager, failed: impl Fn(Error) + Send + 'static) -> io::Result<Self> {
+        Self::when(|| true, manager, failed)
+    }
+
+    fn when(
+        is_needed: fn() -> bool,
+        manager: Manager,
+        failed: impl Fn(Error) + Send + 'static,
+    ) -> io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let thread = thread::Builder::new().name("desktop".into()).spawn({
             let stop = Arc::clone(&stop);
@@ -141,7 +155,7 @@ impl Watch {
                 let mut asked: Option<Instant> = None;
                 let mut said = false;
                 while !stop.load(Ordering::Relaxed) {
-                    if !is_out_of_reach() {
+                    if !is_needed() {
                         asked = None;
                     } else if asked.is_none_or(|at| at.elapsed() >= AGAIN) {
                         asked = Some(Instant::now());
@@ -169,6 +183,19 @@ impl Drop for Watch {
             let _ = thread.join();
         }
     }
+}
+
+/// Locks the computer.
+pub fn lock() -> io::Result<()> {
+    // SAFETY: takes no pointers.
+    unsafe { LockWorkStation() }?;
+    Ok(())
+}
+
+/// Whether the user is signing out, or the computer shuts down.
+pub fn session_ends() -> bool {
+    // SAFETY: takes no pointers.
+    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
 }
 
 /// `None` if Windows does not tell.
@@ -248,8 +275,9 @@ pub struct LockWatch {
 }
 
 impl LockWatch {
-    pub fn start(lock: Lock) -> io::Result<Self> {
-        let was = Arc::new(AtomicBool::new(is_locked() == Some(true)));
+    /// `was` says that it counts as locked before, whatever Windows says.
+    pub fn start(lock: Lock, was: bool) -> io::Result<Self> {
+        let was = Arc::new(AtomicBool::new(was || is_locked() == Some(true)));
         let stop = Arc::new(AtomicBool::new(false));
         thread::Builder::new().name("lock".into()).spawn({
             let (was, stop) = (Arc::clone(&was), Arc::clone(&stop));
@@ -270,8 +298,7 @@ impl LockWatch {
         let was = self.was.load(Ordering::Relaxed);
         let is_due = self.lock.is_due(is_locked() == Some(true), was);
         if is_due {
-            // SAFETY: takes no pointers.
-            unsafe { LockWorkStation() }?;
+            self::lock()?;
         }
         Ok(is_due)
     }

@@ -14,7 +14,7 @@ use flow_core::{
     identity::Identity,
     input::{Controls, Hands, send},
     link::{NetworkEnd, ScreenEnd},
-    live::{Ended, Live},
+    live::{Ended, Live, NOBODY},
     view::{Event, Wishes, view},
 };
 use flow_proto::{
@@ -314,9 +314,10 @@ async fn another_part_can_have_the_screen_for_a_while() {
     let steps = task::spawn_blocking(move || {
         let started = first.wait_for(|m| matches!(m, ToScreen::Start(_)));
         first.frame("first", true);
+        // Pictures and other news overtake each other on their way.
+        seen.wait_for("first key");
         first.say(&ToNetwork::Held(true));
         first.say(&ToNetwork::Look(None));
-        seen.wait_for("first key");
         seen.wait_for("held true");
         hands.key(30, true);
         first.wait_for(|m| is_key(m, 30));
@@ -382,7 +383,142 @@ async fn another_part_can_have_the_screen_for_a_while() {
     });
     let _first = steps.await.unwrap();
     assert!(matches!(relay.await.unwrap(), Ended::Here(why) if why == "enough"));
-    assert!(matches!(viewing.await.unwrap(), Error::Refused(why) if why == "enough"));
+    let why = viewing.await.unwrap();
+    assert!(
+        matches!(&why, Error::Refused(why) if why == "enough"),
+        "{why:?}"
+    );
+}
+
+/// Somebody signs in and out again, and the client sees all of it in one session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_stays_while_the_first_part_changes() {
+    let (host, address) = host();
+    let id = Identity::generate().unwrap().0;
+    let host_id = host_key().fingerprint();
+    let offer = Offer::new(vec![Capability::HEVC, Capability::INPUT]);
+    let (at_host, at_client) = tokio::join!(
+        async { host.next().await.unwrap().finish().await },
+        connect(address, host_id, &id, &offer)
+    );
+    let (session, at_client) = (at_host.unwrap(), at_client.unwrap());
+    let (hands, outbox) = Hands::new();
+    tokio::spawn(send(at_client.datagrams.clone(), outbox));
+    let seen = Seen::default();
+    let viewing = tokio::spawn({
+        let seen = seen.clone();
+        async move { view(at_client, MODE, now, &Wishes::default(), |e| seen.add(&e)).await }
+    });
+
+    let end = NetworkEnd::changing();
+    end.ready().unwrap();
+    let others = end.others();
+    // One that is gone before there is a client does no harm.
+    let (input, output, gone) = part();
+    others.first(input, output).unwrap();
+    let start = Instant::now();
+    while !matches!(gone.heard.try_recv(), Ok(ToScreen::Ready)) {
+        assert!(!end.is_closed() && start.elapsed() < SOON);
+    }
+    drop(gone);
+    thread::sleep(Duration::from_millis(50));
+    assert!(!end.is_closed());
+
+    let live = Live::begin(session, 1_000_000, now, end.nudge());
+    let live = live.await.unwrap();
+    let relay = task::spawn_blocking(move || live.relay(&end, "me").map(|_| ()));
+    let steps = task::spawn_blocking(move || {
+        for round in 0..3 {
+            let (input, output, mut first) = part();
+            others.first(input, output).unwrap();
+            first.wait_for(|m| matches!(m, ToScreen::Ready));
+            let start = first.wait_for(|m| matches!(m, ToScreen::Start(_)));
+            assert!(matches!(start, ToScreen::Start(s) if s.mode == MODE && s.input));
+            // The client knows nothing of what came before.
+            first.wait_for(|m| matches!(m, ToScreen::State(state) if state.key));
+            first.frame("broken", false);
+            first.frame("fresh", true);
+            seen.wait_for("fresh key");
+            assert!(!seen.0.lock().unwrap().iter().any(|t| t == "broken"));
+
+            // The sign-in screen, for example.
+            let (input, output, mut other) = part();
+            others.add(input, output).unwrap();
+            other.wait_for(|m| matches!(m, ToScreen::Start(_)));
+            // So that what it hears later is not from before.
+            first.wait_for(|m| matches!(m, ToScreen::State(state) if state.busy));
+            other.frame("other", true);
+            seen.wait_for("other key");
+            hands.key(31, true);
+            other.wait_for(|m| is_key(m, 31));
+            match round {
+                // The first part leaves before the other one,
+                0 => {
+                    drop(first);
+                    other.frame("later", false);
+                    seen.wait_for("later");
+                    drop(other);
+                }
+                // or after it,
+                1 => {
+                    drop(other);
+                    first.wait_for(|m| matches!(m, ToScreen::State(s) if !s.busy && s.key));
+                    first.frame("back", true);
+                    seen.wait_for("back key");
+                    hands.key(32, true);
+                    first.wait_for(|m| is_key(m, 32));
+                    drop(first);
+                    // What is typed now reaches nobody.
+                    hands.key(33, true);
+                }
+                // or only when the next one is there. What it says then does not count.
+                _ => {
+                    let (input, output, new) = part();
+                    others.first(input, output).unwrap();
+                    new.wait_for(|m| matches!(m, ToScreen::Start(_)));
+                    let end = ToNetwork::End("old".into()).to_bytes().unwrap();
+                    let _ = first.output.write_all(&end);
+                    first.wait_for_end();
+                    drop(other);
+                    new.wait_for(|m| matches!(m, ToScreen::State(s) if !s.busy && s.key));
+                    return (new, others.stop());
+                }
+            }
+        }
+        unreachable!()
+    });
+    let _new = steps.await.unwrap();
+    assert!(relay.await.unwrap().is_err());
+    let why = viewing.await.unwrap();
+    assert!(
+        matches!(&why, Error::Refused(why) if why == "the host has stopped"),
+        "{why}"
+    );
+}
+
+/// Nobody may sign in through this host.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_hears_that_nobody_is_signed_in_any_more() {
+    let (host, address) = host();
+    let id = Identity::generate().unwrap().0;
+    let (session, viewing, _hands) = client(&host, address, &id).await;
+    let end = NetworkEnd::changing();
+    let (others, nobody) = (end.others(), end.nobody());
+    let live = Live::begin(session, 1_000_000, now, end.nudge());
+    let live = live.await.unwrap();
+    let relay = task::spawn_blocking(move || {
+        let ended = live.relay(&end, "").map(|(ended, _)| ended);
+        (ended, end.is_closed())
+    });
+    others.nobody();
+    let (ended, closed) = relay.await.unwrap();
+    assert!(matches!(ended, Ok(Ended::Here(why)) if why == NOBODY) && !closed);
+    assert!(matches!(viewing.await.unwrap(), Error::Refused(why) if why == NOBODY));
+    let is_nobody = || nobody.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(is_nobody());
+    let (input, output, _part) = part();
+    others.first(input, output).unwrap();
+    assert!(!is_nobody());
 }
 
 /// The network part, as a pipe to write anything into.

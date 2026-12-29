@@ -8,7 +8,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use flow_core::{
@@ -36,7 +36,7 @@ use windows::{
     core::{IInspectable, Interface, factory},
 };
 
-use crate::{Error, gpu::Gpu, system::now};
+use crate::{Error, desktop::is_out_of_reach, gpu::Gpu, system::now};
 
 /// One buffer being filled, one waiting, one in use by the caller, one spare.
 const BUFFERS: i32 = 4;
@@ -205,5 +205,80 @@ impl Drop for ScreenCapture {
         // handler with the frame. The graphics card would then stay in use.
         self.latest.close();
         self.latest.take(Duration::ZERO);
+    }
+}
+
+/// A capture that goes on after a prompt, the lock screen or signing in.
+///
+/// Windows lets a capture start while it still shows the sign-in screen, but then never
+/// gives it a picture of the desktop (measured on Windows 11 26200). So there is a new one
+/// whenever the desktop is back.
+pub struct DesktopCapture {
+    gpu: Gpu,
+    capture: ScreenCapture,
+    /// For a host that goes on while Windows shows something else.
+    renews: bool,
+    /// The desktop was out of reach the last time.
+    away: bool,
+    looked: Instant,
+    /// When to stop trying to get a new one.
+    until: Option<Instant>,
+    /// Of the captures before this one.
+    dropped: u64,
+}
+
+const LOOK: Duration = Duration::from_millis(20);
+const TRY: Duration = Duration::from_secs(20);
+
+impl DesktopCapture {
+    pub fn start(gpu: &Gpu, renews: bool) -> Result<Self, Error> {
+        Ok(Self {
+            // Before the capture, so that nothing in between is missed.
+            away: renews && is_out_of_reach(),
+            capture: ScreenCapture::start(gpu)?,
+            gpu: gpu.clone(),
+            renews,
+            looked: Instant::now(),
+            until: None,
+            dropped: 0,
+        })
+    }
+
+    fn renew_if_back(&mut self) -> Result<(), Error> {
+        if !self.renews || self.looked.elapsed() < LOOK {
+            return Ok(());
+        }
+        self.looked = Instant::now();
+        let away = is_out_of_reach();
+        if std::mem::replace(&mut self.away, away) && !away {
+            self.until = Some(Instant::now() + TRY);
+        }
+        let Some(until) = self.until.filter(|_| !away) else {
+            return Ok(());
+        };
+        match ScreenCapture::start(&self.gpu) {
+            Ok(new) => {
+                self.dropped += self.capture.dropped();
+                self.capture = new;
+                self.until = None;
+                Ok(())
+            }
+            Err(e) if Instant::now() > until => Err(e),
+            Err(_) => Ok(()),
+        }
+    }
+}
+
+impl Capture for DesktopCapture {
+    type Frame = Frame;
+    type Error = Error;
+
+    fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>, Error> {
+        self.renew_if_back()?;
+        self.capture.next_frame(timeout)
+    }
+
+    fn dropped(&self) -> u64 {
+        self.dropped + self.capture.dropped()
     }
 }

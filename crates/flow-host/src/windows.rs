@@ -3,12 +3,16 @@
 use std::{
     error::Error,
     fs::File,
-    io::{self, BufRead, BufReader, Read},
+    io::{self, Read},
     os::windows::io::AsHandle,
     process::Command,
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, TryRecvError},
+    },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use flow_core::{
@@ -16,26 +20,26 @@ use flow_core::{
     display::{DisplayBackend, VirtualDisplay},
     encode::EncoderConfig,
     input::InputThread,
-    link::{Others, ScreenEnd, Show},
+    link::{NetworkEnd, ScreenEnd, Show},
     show::{End, stream},
 };
 use flow_encode::nvidia::{NvencEncoder, Wish, ask_driver};
 use flow_platform_windows::{
     awake::Awake,
-    capture::ScreenCapture,
+    capture::{DesktopCapture, ScreenCapture},
     controls::DesktopControls,
-    desktop::{self, LockWatch, Watch},
+    desktop::{self, Lock, LockWatch, Watch, session_ends},
     duplicate::Duplicate,
     gpu::Gpu,
     layout::use_only_virtual,
     manager::{Manager, Question, beat, end_if_it_hangs},
-    parts::{Lines, given},
+    parts::{Lines, News, given},
     pointer::PointerWatch,
     service,
     sound::HostSound,
     system::{graphics_memory_mib, normal_memory_kb, wait_precisely},
     test_picture::TestPicture,
-    virtual_screen::{VirtualScreenBackend, guard_managed},
+    virtual_screen::{VirtualScreen, VirtualScreenBackend, guard_managed},
 };
 pub use flow_platform_windows::{
     menu,
@@ -65,8 +69,10 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
         HostCommand::Guard {
             managed: true,
             lock,
-        } => return Ok(guard_managed(lock)?),
+            from_afar,
+        } => return Ok(guard_managed(lock, from_afar)?),
         HostCommand::Protected(args) => return protected(&args),
+        HostCommand::SignIn(args) => return sign_in(&args),
         HostCommand::OnlyVirtual { mode } => {
             desktop::enter()?;
             return Ok(use_only_virtual(mode)?);
@@ -95,7 +101,7 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
             avoid_power_saving(say);
             let stopped = display::stop_signal()?;
             let network = Network::start(now)?;
-            serve_with(&args, &backend, None, network.end(), &stopped).map(drop)
+            serve_with(&args, &backend, None, false, network.end(), &stopped).map(drop)
         }
         HostCommand::Guard { .. } => Ok(backend.guard()?),
         _ => unreachable!("main handles the other commands"),
@@ -109,16 +115,11 @@ fn desktop(args: &LinkArgs) -> Result<(), Box<dyn Error>> {
         show,
         orders,
         ask,
-        mut life,
+        life,
     } = Lines::open(&args.link)?;
     // It looks every millisecond whether there is room again.
     wait_precisely();
-    let (stop, stopped) = mpsc::channel();
-    thread::Builder::new().name("life".into()).spawn(move || {
-        // It never says anything. The end comes when the manager wants that, or is gone.
-        let _ = life.read(&mut [0]);
-        let _ = stop.send(());
-    })?;
+    let stopped = end_with(life)?;
     let manager = Manager::new(ask);
     manager.show_life()?;
     let guard = || {
@@ -126,6 +127,7 @@ fn desktop(args: &LinkArgs) -> Result<(), Box<dyn Error>> {
         // The same rule as here.
         let options = std::env::args_os().skip_while(|option| option != "--lock");
         command.args(options.take(2));
+        command.args(std::env::args_os().filter(|option| option == "--from-afar"));
         Ok(command)
     };
     let backend = VirtualScreenBackend::managed(manager.clone(), guard);
@@ -133,9 +135,78 @@ fn desktop(args: &LinkArgs) -> Result<(), Box<dyn Error>> {
     backend.remove_leftovers()?;
     let network = ScreenEnd::new(orders, show, now)?;
     network.ready()?;
-    if serve_with(&args.serve, &backend, Some(&manager), &network, &stopped)? {
+    let (serve, afar) = (&args.serve, args.from_afar);
+    if serve_with(serve, &backend, Some(&manager), afar, &network, &stopped)? {
         manager.ask(Question::Stop)?;
     }
+    Ok(())
+}
+
+/// Another part takes over the client.
+static HANDS_OVER: AtomicBool = AtomicBool::new(false);
+
+fn hands_over() -> bool {
+    // Windows may end us before the manager knows that the user signs out.
+    HANDS_OVER.load(Ordering::Relaxed) || session_ends()
+}
+
+/// The end comes when the manager wants that, or is gone. If it says anything, another part
+/// takes over.
+fn end_with(mut life: File) -> io::Result<Receiver<()>> {
+    let (stop, stopped) = mpsc::channel();
+    thread::Builder::new().name("life".into()).spawn(move || {
+        if matches!(life.read(&mut [0]), Ok(1)) {
+            HANDS_OVER.store(true, Ordering::Relaxed);
+        }
+        let _ = stop.send(());
+    })?;
+    Ok(stopped)
+}
+
+/// The part of the installed host that is there while nobody is signed in. It only sets up
+/// the screen. The protected part shows it, and has the mouse and keyboard.
+fn sign_in(args: &LinkArgs) -> Result<(), Box<dyn Error>> {
+    let Lines {
+        show,
+        orders,
+        ask,
+        life,
+    } = Lines::open(&args.link)?;
+    let stopped = end_with(life)?;
+    let manager = Manager::new(ask);
+    manager.show_life()?;
+    let backend = VirtualScreenBackend::without_guard(manager.clone());
+    let network = ScreenEnd::new(orders, show, now)?;
+    network.ready()?;
+    let options = serve::Options {
+        // There is no desktop for it, and this part can start no programs.
+        icon: false,
+        beat,
+        hands_over,
+        ..args.serve.options()
+    };
+    serve(&options, &network, &stopped, |client, stop| {
+        let _awake = Awake::start().inspect_err(may_fall_asleep);
+        let mut display = match create_display(&backend, client, SIGNING_IN, stop)? {
+            Ok(display) => display,
+            Err(end) => return Ok(end),
+        };
+        let watch = Watch::always(manager.clone(), |e| {
+            say(&format!("the client cannot see the sign-in screen: {e}"));
+        })?;
+        let end = loop {
+            if stop() {
+                break End::Stopped;
+            }
+            if let Some(reason) = client.end_reason() {
+                break End::Gone(reason);
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        drop(watch);
+        display::remove(&mut display)?;
+        Ok(end)
+    })?;
     Ok(())
 }
 
@@ -196,50 +267,73 @@ fn protected(args: &LinkArgs) -> Result<(), Box<dyn Error>> {
 /// The protected part ends itself if it hangs for this many seconds.
 const PROTECTED_LOOKS: u32 = 4;
 
-/// In the network part: hears from the manager about each protected part, and about the
-/// two pipes that lead to it.
-pub fn hear_of_others(number: usize, others: Others) -> io::Result<()> {
-    let lines = BufReader::new(given(number));
+/// For the network part of the installed host. It hears from the manager about each part
+/// that has the screen, and about the two pipes that lead to it. It ends when the manager
+/// says nothing more.
+pub fn managed_end() -> io::Result<NetworkEnd> {
+    // It looks every millisecond whether there is room again.
+    wait_precisely();
+    let end = NetworkEnd::changing();
+    let others = end.others();
     thread::Builder::new()
         .name("others".into())
         .spawn(move || {
-            for line in lines.lines().map_while(Result::ok) {
-                let numbers = line.split_once(' ');
-                let numbers = numbers.and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
-                let Some((input, output)) = numbers else {
-                    return;
+            for line in io::stdin().lines().map_while(Result::ok) {
+                let done = match News::from_line(&line) {
+                    Some(News::First(input, output)) => others.first(given(input), given(output)),
+                    Some(News::Other(input, output)) => others.add(given(input), given(output)),
+                    Some(News::Nobody) => {
+                        others.nobody();
+                        Ok(())
+                    }
+                    None => break,
                 };
-                if others.add(given(input), given(output)).is_err() {
-                    return;
+                if done.is_err() {
+                    break;
                 }
             }
+            others.stop();
         })?;
-    Ok(())
+    Ok(end)
 }
 
 /// Returns whether the user has stopped the host with the icon. `manager` is the one of the
-/// installed host.
+/// installed host. `from_afar` says that the user may have signed in through it.
 fn serve_with(
     args: &ServeArgs,
     backend: &VirtualScreenBackend,
     manager: Option<&Manager>,
+    from_afar: bool,
     network: &ScreenEnd,
     stopped: &Receiver<()>,
 ) -> Result<bool, Box<dyn Error>> {
     let mut options = args.options();
     options.beat = beat;
+    if manager.is_some() {
+        options.hands_over = hands_over;
+    }
+    let from_afar = Arc::new(AtomicBool::new(from_afar));
+    if from_afar.load(Ordering::Relaxed) && args.lock != Lock::Off {
+        lock_if_nobody_comes(from_afar.clone())?;
+    }
     serve(&options, network, stopped, |client, stop| {
         let _awake = Awake::start().inspect_err(may_fall_asleep);
         // Without the installed host, nobody can unlock it from far away.
-        let lock = manager.map(|_| LockWatch::start(args.lock)).transpose()?;
-        let mut display = display::create(backend, client.mode)?;
+        let afar = from_afar.swap(false, Ordering::Relaxed);
+        let lock = manager.map(|_| LockWatch::start(args.lock, afar));
+        let lock = lock.transpose()?;
+        let patience = manager.map_or(Duration::ZERO, |_| SIGNING_IN);
+        let mut display = match create_display(backend, client, patience, stop)? {
+            Ok(display) => display,
+            Err(end) => return Ok(end),
+        };
         let sound = sound(args.speakers, client);
         let watch = manager.filter(|_| !args.no_prompts).map(|manager| {
             Watch::start(manager.clone(), |e| {
                 say(&format!("the client cannot see what Windows asks: {e}"));
             })
         });
-        let result = show(display.name(), &options, client, stop);
+        let result = show(display.name(), &options, client, patience, stop);
         drop(watch);
         if let Some(sound) = sound {
             say(&format!("sound: {} samples missed", sound.missed()));
@@ -256,6 +350,59 @@ fn serve_with(
     })
 }
 
+fn may_pass(error: &(dyn Error + 'static)) -> bool {
+    let ours = error.downcast_ref::<flow_platform_windows::Error>();
+    ours.is_some_and(flow_platform_windows::Error::may_pass)
+}
+
+/// Switches the virtual display on, and tries again for some time if the screens are not
+/// ready. The inner error says that the session is over before that.
+fn create_display(
+    backend: &VirtualScreenBackend,
+    client: &Show,
+    patience: Duration,
+    stop: &mut dyn FnMut() -> bool,
+) -> Result<Result<VirtualScreen, End>, Box<dyn Error>> {
+    let begin = Instant::now();
+    loop {
+        let error = match display::create(backend, client.mode) {
+            Ok(display) => return Ok(Ok(display)),
+            Err(error) => error,
+        };
+        if begin.elapsed() >= patience || !may_pass(&*error) {
+            return Err(error);
+        }
+        if let Some(reason) = client.end_reason() {
+            return Ok(Err(End::Gone(reason)));
+        }
+        if stop() {
+            return Ok(Err(End::Stopped));
+        }
+        say(&format!("trying again: {error}"));
+        thread::sleep(Duration::from_millis(300));
+    }
+}
+
+/// Whoever signed in from far away may be gone before the desktop is there. Then nobody
+/// watches it, so it is locked.
+fn lock_if_nobody_comes(from_afar: Arc<AtomicBool>) -> io::Result<()> {
+    thread::Builder::new().name("lock".into()).spawn(move || {
+        thread::sleep(NOBODY_CAME);
+        if from_afar.swap(false, Ordering::Relaxed) {
+            match desktop::lock() {
+                Ok(()) => say("locked this computer, because no client came"),
+                Err(e) => say(&format!("this computer may not be locked: {e}")),
+            }
+        }
+    })?;
+    Ok(())
+}
+
+/// While somebody signs in or out, Windows refuses for a moment to tell or change which
+/// screens there are, and pictures of the desktop.
+const SIGNING_IN: Duration = Duration::from_secs(20);
+const NOBODY_CAME: Duration = Duration::from_secs(15);
+
 /// Without this, it still works, but every frame may take longer to encode.
 pub fn avoid_power_saving(say: impl Fn(&str)) {
     match ask_driver(&[Wish::FullSpeed]) {
@@ -269,9 +416,33 @@ fn show(
     screen: &str,
     options: &serve::Options,
     client: &mut Show,
+    patience: Duration,
     stop: &mut dyn FnMut() -> bool,
 ) -> Result<End, Box<dyn Error>> {
-    let gpu = Gpu::of_screen(screen)?;
+    let begin = Instant::now();
+    let (gpu, mut capture) = loop {
+        // Both again: the screens may change while somebody signs in.
+        let result = Gpu::of_screen(screen).and_then(|gpu| {
+            let capture = DesktopCapture::start(&gpu, patience > Duration::ZERO)?;
+            Ok((gpu, capture))
+        });
+        match result {
+            Ok(both) => break both,
+            Err(e) if begin.elapsed() >= patience => return Err(e.into()),
+            Err(_) => {}
+        }
+        if let Some(reason) = client.end_reason() {
+            return Ok(End::Gone(reason));
+        }
+        if stop() {
+            return Ok(End::Stopped);
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    if begin.elapsed() > Duration::from_millis(500) {
+        let waited = begin.elapsed().as_secs_f64();
+        say(&format!("the desktop was ready after {waited:.1} s"));
+    }
     let config = EncoderConfig {
         mode: client.mode,
         bits_per_second: client.bits_per_second(),
@@ -282,7 +453,6 @@ fn show(
     } else {
         None
     };
-    let mut capture = ScreenCapture::start(&gpu)?;
     let _control = control(&gpu, options.view_only, client, |look| look)?;
     let end = stream(client, &mut capture, &mut encoder, stop)?;
     say(&format!("captured too late: {}", capture.dropped()));

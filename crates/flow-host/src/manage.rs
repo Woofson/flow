@@ -4,10 +4,11 @@
 
 use std::{
     ffi::OsString,
+    fs::File,
     io::{self, BufRead, BufReader, PipeWriter, Read, Write},
     os::windows::io::OwnedHandle,
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{Receiver, RecvTimeoutError},
     },
@@ -20,7 +21,7 @@ use flow_platform_windows::{
     Error,
     installed::{self, Log},
     manager::{Question, answer},
-    parts::{Doors, Ends, Part},
+    parts::{Doors, News, Part},
     power::{self, Place, Powered},
     rights::{SYSTEM, User, during},
     service::Event,
@@ -48,6 +49,8 @@ const LONGEST_LINE: u64 = 1000;
 /// The desktop part says every second that it works. This many looks without a word from it
 /// mean that it hangs.
 const LOOKS: u32 = 40;
+/// Signing in takes no longer than this after the client has left.
+const RECENTLY: Duration = Duration::from_secs(60);
 
 /// What the desktop part has said, for the thread that watches it.
 #[derive(Default)]
@@ -58,9 +61,39 @@ struct Heard {
     waits: AtomicBool,
     /// Looks since its last word.
     silent: AtomicU32,
+    /// A client has the screen, or when the last one had it.
+    client: Mutex<Client>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum Client {
+    #[default]
+    Never,
+    Now,
+    Until(Instant),
 }
 
 impl Heard {
+    fn client(&self) -> MutexGuard<'_, Client> {
+        self.client.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn client_left(&self) {
+        let mut client = self.client();
+        if matches!(*client, Client::Now) {
+            *client = Client::Until(Instant::now());
+        }
+    }
+
+    /// When a client last had the screen, if there was one.
+    fn client_seen(&self) -> Option<Instant> {
+        match *self.client() {
+            Client::Never => None,
+            Client::Now => Some(Instant::now()),
+            Client::Until(when) => Some(when),
+        }
+    }
+
     /// Call it with every look. Returns whether the desktop part hangs.
     fn hangs(&self) -> bool {
         !self.waits.load(Ordering::Relaxed) && self.silent.fetch_add(1, Ordering::Relaxed) >= LOOKS
@@ -103,13 +136,39 @@ pub fn run(events: &Receiver<Event>) -> bool {
     }
     crate::system::avoid_power_saving(|line| log.say(line));
 
+    // Clients stay connected while the part with the screen changes, so this one stays.
+    let mut network: Option<Arc<Network>> = None;
+    let may_sign_in = !options.iter().any(|o| o == NO_PROMPTS);
+    // Whoever signs in while a client has the screen, or shortly after, may be that client.
+    let mut client_seen: Option<Instant> = None;
     let mut failed = 0;
     loop {
         let start = Instant::now();
-        let end = match User::at_the_screen() {
-            Some(user) => with_user(&user, &options, &place, events, &log),
-            None => without_user(&options, events, &log),
+        let mut part = || -> io::Result<End> {
+            if network.as_ref().is_none_or(|n| n.part.ended().is_some()) {
+                network = Some(Arc::new(Network::start(&options, &log)?));
+            }
+            let network = network.as_ref().expect("it was just started");
+            let Some(whose) = Whose::now() else {
+                let stop = !pause(events, LOOK);
+                return Ok(if stop { End::Stop } else { End::Changed });
+            };
+            let is_user = matches!(whose, Whose::User(_));
+            if !is_user && !may_sign_in {
+                return without_screen(network, events, &log);
+            }
+            let seen = client_seen.take_if(|_| is_user);
+            let from_afar = seen.is_some_and(|at| at.elapsed() < RECENTLY);
+            let heard = Arc::new(Heard::default());
+            let both = (network, &log);
+            let end = with_screen(&whose, &options, from_afar, &place, events, both, &heard);
+            if !is_user {
+                let seen = heard.client_seen();
+                client_seen = seen.or(client_seen);
+            }
+            end
         };
+        let end = part();
         let why = match end.unwrap_or_else(|e| End::Failed(e.to_string())) {
             End::Stop => break,
             End::Changed => {
@@ -131,6 +190,8 @@ pub fn run(events: &Receiver<Event>) -> bool {
             break;
         }
     }
+    // It tells the client.
+    drop(network);
     log.say("the manager stopped");
     true
 }
@@ -158,68 +219,96 @@ fn words<const N: usize>(first: [&str; N], options: &[OsString]) -> Vec<OsString
 }
 
 /// Runs only the network part, which tells clients that nobody is here.
-fn without_user(options: &[OsString], events: &Receiver<Event>, log: &Arc<Log>) -> io::Result<End> {
-    log.say("nobody is signed in at the screen");
-    let (input, life) = io::pipe()?;
-    // It says nothing there that matters.
-    let (_silent, output) = io::pipe()?;
-    let network = Network::start(
-        &words(["network", "--nobody"], options),
-        input.into(),
-        output.into(),
-        log,
-    )?;
-    let end = loop {
+fn without_screen(network: &Network, events: &Receiver<Event>, log: &Arc<Log>) -> io::Result<End> {
+    log.say("nobody is signed in at the screen, and clients may not do that");
+    network.tell(News::Nobody)?;
+    loop {
         match events.recv_timeout(LOOK) {
-            Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected) => break End::Stop,
+            Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(End::Stop),
             _ => {}
         }
         if let Some(code) = network.part.ended() {
-            break End::Failed(ended("network", code));
+            return Ok(End::Failed(ended("network", code)));
         }
         if User::at_the_screen().is_some() {
-            break End::Changed;
+            return Ok(End::Changed);
         }
-    };
-    drop(life);
-    if network.part.wait(GOODBYE).is_none() {
-        network.part.kill();
     }
-    Ok(end)
 }
 
-fn with_user(
-    user: &User,
+/// Who the screen belongs to.
+enum Whose {
+    User(User),
+    /// It shows the sign-in screen, in this session.
+    Nobody(u32),
+}
+
+impl Whose {
+    fn now() -> Option<Self> {
+        let user = User::at_the_screen().map(Self::User);
+        user.or_else(|| User::session_at_the_screen().map(Self::Nobody))
+    }
+
+    fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::User(one), Self::User(other)) => one.is(other),
+            (Self::Nobody(one), Self::Nobody(other)) => one == other,
+            _ => false,
+        }
+    }
+
+    fn session(&self) -> u32 {
+        match self {
+            Self::User(user) => user.session,
+            Self::Nobody(session) => *session,
+        }
+    }
+}
+
+/// Runs the part that has the screen, for as long as that belongs to the same user or to
+/// nobody.
+fn with_screen(
+    whose: &Whose,
     options: &[OsString],
+    from_afar: bool,
     place: &Place,
     events: &Receiver<Event>,
-    log: &Arc<Log>,
+    (network, log): (&Arc<Network>, &Arc<Log>),
+    heard: &Arc<Heard>,
 ) -> io::Result<End> {
-    log.say("somebody is signed in at the screen");
-    let doors = Doors::new(&user.sid).map_err(during("make the pipes"))?;
-    let desktop = Part::desktop(user, &words(["desktop", "--link", &doors.name], options))
-        .map_err(during("start the desktop part"))?;
-    let ends = doors.open(&desktop, START).inspect_err(|_| desktop.kill());
+    let (name, reader) = match whose {
+        Whose::User(user) => ("desktop", user.sid.as_str()),
+        Whose::Nobody(_) => ("sign-in", SYSTEM),
+    };
+    log.say(match whose {
+        Whose::User(_) => "somebody is signed in at the screen",
+        Whose::Nobody(_) => "nobody is signed in at the screen",
+    });
+    let doors = Doors::new(reader).map_err(during("make the pipes"))?;
+    let mut line = words([name, "--link", &doors.name], options);
+    if from_afar {
+        line.push("--from-afar".into());
+    }
+    let screen = match whose {
+        Whose::User(user) => Part::desktop(user, &line),
+        Whose::Nobody(session) => Part::protected(*session, &line),
+    };
+    let screen = screen.map_err(during("start the part with the screen"))?;
+    let ends = doors.open(&screen, START).inspect_err(|_| screen.kill());
     let ends = ends.map_err(during("open the pipes"))?;
-    let Ends {
-        show,
-        orders,
-        log: lines,
-        ask,
-        life,
-    } = ends;
-    let _ = copy_lines(lines, log);
-    let network = Network::start(&words(["network"], options), show, orders, log);
-    let network = Arc::new(network.inspect_err(|_| desktop.kill())?);
-    let heard = Arc::new(Heard::default());
+    let _ = copy_lines(ends.log, log);
     let helper = Helper {
-        session: user.session,
+        session: whose.session(),
         options: options.to_vec(),
         network: network.clone(),
         log: log.clone(),
         protected: None,
     };
-    let screen = answers(ask, place, helper, &heard).inspect_err(|_| desktop.kill())?;
+    let answers = answers(ends.ask, place, helper, heard).inspect_err(|_| screen.kill())?;
+    let told = network.bring(News::First, &ends.show, &ends.orders);
+    told.inspect_err(|_| screen.kill())?;
+    // Only the network part has them now, so that it sees when this part ends.
+    drop((ends.show, ends.orders));
 
     let mut look = Instant::now();
     let end = loop {
@@ -229,15 +318,14 @@ fn with_user(
         {
             break End::Stop;
         }
-        // If one ends, so does the other. The first one says why.
         let ended = network
             .part
             .ended()
             .map(|code| ended("network", code))
-            .or_else(|| desktop.ended().map(|code| ended("desktop", code)));
+            .or_else(|| screen.ended().map(|code| ended(name, code)));
         if ended.is_some() || event.is_ok() || look.elapsed() > Duration::from_secs(2) {
             look = Instant::now();
-            if !User::at_the_screen().is_some_and(|now| now.is(user)) {
+            if !Whose::now().is_some_and(|now| now.is(whose)) {
                 break End::Changed;
             }
         }
@@ -245,22 +333,25 @@ fn with_user(
             break End::Failed(why);
         }
         if event.is_err() && heard.hangs() {
-            desktop.kill();
-            break End::Failed("the desktop part hangs".into());
+            screen.kill();
+            break End::Failed(format!("the {name} part hangs"));
         }
     };
 
-    // It tells the client, brings the screens back and ends. Then the network part does.
-    drop(life);
-    if desktop.wait(PATIENCE).is_none() {
-        log.say("the desktop part does not end by itself");
-        desktop.kill();
+    // It brings the screens back and ends. It tells the client only if nobody else takes
+    // over.
+    let mut life = File::from(ends.life);
+    if matches!(end, End::Changed) {
+        // If this fails, it has ended already.
+        let _ = life.write_all(&[1]);
     }
-    if network.part.wait(GOODBYE).is_none() {
-        network.part.kill();
+    drop(life);
+    if screen.wait(PATIENCE).is_none() {
+        log.say(&format!("the {name} part does not end by itself"));
+        screen.kill();
     }
     // The display is off after this, whatever happened.
-    let _ = screen.join();
+    let _ = answers.join();
     Ok(end)
 }
 
@@ -270,25 +361,48 @@ fn ended(part: &str, code: u32) -> String {
 
 struct Network {
     part: Part,
-    /// Tells it about the protected part.
-    others: PipeWriter,
+    /// Tells it about the other parts. It ends when this is gone.
+    news: Mutex<Option<PipeWriter>>,
 }
 
 impl Network {
-    fn start(
-        options: &[OsString],
-        input: OwnedHandle,
-        output: OwnedHandle,
-        log: &Arc<Log>,
-    ) -> io::Result<Self> {
+    fn start(options: &[OsString], log: &Arc<Log>) -> io::Result<Self> {
         let (lines, errors) = io::pipe()?;
         copy_lines(lines, log)?;
-        let (theirs, others) = io::pipe()?;
-        // Our copies of what it uses are gone after this, so that the end of one part is
-        // seen by the other.
-        let part = Part::network(options, [&input, &output, &errors.into(), &theirs.into()])
+        let (theirs, news) = io::pipe()?;
+        // It says nothing there.
+        let (_silent, output) = io::pipe()?;
+        let options = words(["network", "--managed"], options);
+        let part = Part::network(&options, [&theirs.into(), &output.into(), &errors.into()])
             .map_err(during("start the network part"))?;
-        Ok(Self { part, others })
+        let news = Mutex::new(Some(news));
+        Ok(Self { part, news })
+    }
+
+    fn tell(&self, news: News) -> io::Result<()> {
+        let mut pipe = self.news.lock().unwrap_or_else(PoisonError::into_inner);
+        let pipe = pipe.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+        writeln!(pipe, "{}", news.to_line())
+    }
+
+    /// Hands over the two pipes to a part that has the screen.
+    fn bring(
+        &self,
+        news: fn(usize, usize) -> News,
+        show: &OwnedHandle,
+        orders: &OwnedHandle,
+    ) -> io::Result<()> {
+        self.tell(news(self.part.give(show)?, self.part.give(orders)?))
+    }
+}
+
+impl Drop for Network {
+    fn drop(&mut self) {
+        // It says goodbye to the client.
+        *self.news.get_mut().unwrap_or_else(PoisonError::into_inner) = None;
+        if self.part.wait(GOODBYE).is_none() {
+            self.part.kill();
+        }
     }
 }
 
@@ -326,9 +440,7 @@ impl Helper {
         let ends = doors.open(&part, SHORT).inspect_err(|_| part.kill())?;
         copy_lines(ends.log, &self.log)?;
         let network = &self.network;
-        let input = network.part.give(&ends.show)?;
-        let output = network.part.give(&ends.orders)?;
-        writeln!(&network.others, "{input} {output}")?;
+        network.bring(News::Other, &ends.show, &ends.orders)?;
         self.log.say("the protected part has the screen");
         let life = ends.life;
         self.protected = Some(Protected { part, life });
@@ -386,7 +498,7 @@ fn copy_lines(from: impl Read + Send + 'static, log: &Arc<Log>) -> io::Result<()
 
 /// Does what the desktop part asks for. When that is gone, the display is switched off.
 fn answers(
-    mut ask: std::fs::File,
+    mut ask: File,
     place: &Place,
     mut helper: Helper,
     heard: &Arc<Heard>,
@@ -399,22 +511,26 @@ fn answers(
         let mut work = |question| {
             match question {
                 Question::On(mode) => {
+                    *heard.client() = Client::Now;
                     screen = None;
                     screen = Some(Powered::on(&place, mode)?);
                 }
-                Question::Off => match &mut screen {
-                    // It is kept if this fails, for another try.
-                    Some(on) => {
-                        on.off()?;
-                        screen = None;
-                    }
-                    None => {
-                        let cleaned = place.clean_up()? == Some(true);
-                        if !cleaned && power::is_on()? {
-                            return Err(Error::AlreadyOn);
+                Question::Off => {
+                    heard.client_left();
+                    match &mut screen {
+                        // It is kept if this fails, for another try.
+                        Some(on) => {
+                            on.off()?;
+                            screen = None;
+                        }
+                        None => {
+                            let cleaned = place.clean_up()? == Some(true);
+                            if !cleaned && power::is_on()? {
+                                return Err(Error::AlreadyOn);
+                            }
                         }
                     }
-                },
+                }
                 Question::Only(mode) => helper.only_virtual(mode)?,
                 Question::Protected if prompts => helper.protected()?,
                 Question::Protected => {
@@ -432,6 +548,7 @@ fn answers(
         if let Err(e) = result {
             log.say(&format!("the desktop part asks for nothing more: {e}"));
         }
+        heard.client_left();
         drop(helper);
         if let Some(mut screen) = screen {
             log.say("the desktop part left the virtual display on");
@@ -459,6 +576,21 @@ mod tests {
         assert!(answer.is_ok());
         assert!((0..LOOKS).all(|_| !heard.hangs()));
         assert!(heard.hangs());
+    }
+
+    #[test]
+    fn it_remembers_when_a_client_was_there() {
+        let heard = Heard::default();
+        heard.client_left();
+        assert!(heard.client_seen().is_none());
+        *heard.client() = Client::Now;
+        assert!(heard.client_seen().is_some());
+        heard.client_left();
+        let left = heard.client_seen();
+        assert!(left.is_some());
+        // Leaving twice changes nothing.
+        heard.client_left();
+        assert_eq!(heard.client_seen(), left);
     }
 
     #[test]

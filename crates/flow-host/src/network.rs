@@ -4,11 +4,11 @@
 
 use std::{
     error::Error,
-    io::{self, Read, Write},
     net::SocketAddr,
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
     thread,
@@ -18,8 +18,8 @@ use std::{
 use flow_core::{
     connection::{Datagrams, Host, Offer, Session},
     identity::Fingerprint,
-    link::{NetworkEnd, Nudge, Others, ScreenEnd},
-    live::{Ended, Live, Now, Report},
+    link::{NetworkEnd, Nudge, ScreenEnd},
+    live::{Ended, Live, NOBODY, Now, Report},
 };
 use flow_proto::control::Capability;
 use tokio::sync::Semaphore;
@@ -35,8 +35,6 @@ const LOG_PERIOD: Duration = Duration::from_secs(10);
 const PATIENCE: Duration = Duration::from_secs(4);
 
 pub struct Options {
-    /// Clients only hear that nobody is signed in here.
-    pub nobody: bool,
     pub listen: SocketAddr,
     /// The highest bitrate in bits per second.
     pub max_bits: u32,
@@ -94,34 +92,23 @@ impl Drop for Network {
     }
 }
 
-/// Runs in the program of the network part. Returns when the other part is gone. `others`
-/// can bring more parts, which have the screen for a while.
+/// Runs in the program of the network part, until the other part is gone or the host stops.
 pub fn run(
+    end: &NetworkEnd,
     options: &Options,
     keys: &Keys,
     now: Now,
-    others: impl FnOnce(Others) -> io::Result<()>,
 ) -> Result<(), Box<dyn Error>> {
-    let (input, output) = system::pipes()?;
-    connect(input, output, options, keys, now, others)
-}
-
-fn connect(
-    input: impl Read + Send + 'static,
-    output: impl Write + Send + 'static,
-    options: &Options,
-    keys: &Keys,
-    now: Now,
-    others: impl FnOnce(Others) -> io::Result<()>,
-) -> Result<(), Box<dyn Error>> {
-    let end = NetworkEnd::new(input, output)?;
-    others(end.others())?;
-    let result = listen(&end, options, keys, now);
+    let result = listen(end, options, keys, now);
+    if end.is_changing() {
+        // The manager writes it down.
+        return result;
+    }
     if let Err(error) = &result {
-        // The other part tells the user, if there is one.
+        // The other part tells the user.
         end.failed(&error.to_string())?;
     }
-    if options.nobody { result } else { Ok(()) }
+    Ok(())
 }
 
 fn listen(
@@ -154,7 +141,7 @@ fn listen(
         host.clone(),
         ready,
         options.max_bits,
-        options.nobody,
+        end.nobody(),
         now,
         end.nudge(),
     ));
@@ -200,7 +187,7 @@ async fn accept(
     host: Arc<Host>,
     ready: mpsc::Sender<Live>,
     max_bits: u32,
-    nobody: bool,
+    nobody: Arc<AtomicBool>,
     now: Now,
     nudge: Nudge,
 ) {
@@ -214,7 +201,7 @@ async fn accept(
             continue;
         };
         let (current, log, ready) = (current.clone(), log.clone(), ready.clone());
-        let nudge = nudge.clone();
+        let (nudge, nobody) = (nudge.clone(), nobody.clone());
         tokio::spawn(async move {
             let result = attempt.finish().await;
             drop(place);
@@ -223,8 +210,8 @@ async fn accept(
                 Err(error) => return log.say(&format!("{address} turned away: {error}")),
             };
             let key = session.peer.key;
-            if nobody {
-                session.refuse("nobody is signed in on that computer").await;
+            if nobody.load(Ordering::Relaxed) {
+                session.refuse(NOBODY).await;
                 return log.say(&format!("{address} turned away: nobody is here, key {key}"));
             }
             let Some(session) = admit(session, &current).await else {

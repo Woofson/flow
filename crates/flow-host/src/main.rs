@@ -3,7 +3,7 @@
 use std::{error::Error, net::SocketAddr, path::PathBuf, process::ExitCode};
 
 use clap::{Args, Parser, Subcommand};
-use flow_core::{display::DisplayMode, identity::Fingerprint};
+use flow_core::{display::DisplayMode, identity::Fingerprint, link::NetworkEnd};
 use flow_proto::control::Capability;
 use keys::Keys;
 
@@ -65,6 +65,10 @@ enum Command {
         #[cfg(windows)]
         #[arg(long, default_value_t)]
         lock: flow_platform_windows::desktop::Lock,
+        /// As for the desktop part.
+        #[cfg(windows)]
+        #[arg(long)]
+        from_afar: bool,
     },
     /// Started by the host itself: shows its icon.
     #[command(hide = true)]
@@ -94,6 +98,10 @@ enum Command {
     #[cfg(windows)]
     #[command(hide = true)]
     Protected(LinkArgs),
+    /// Started by the manager while nobody is signed in.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    SignIn(LinkArgs),
     /// Started by the manager: makes the virtual display the only screen.
     #[cfg(windows)]
     #[command(hide = true)]
@@ -104,12 +112,10 @@ enum Command {
 
 #[derive(Args)]
 struct NetworkArgs {
-    /// There is no screen to show, because nobody is signed in.
-    #[arg(long)]
-    nobody: bool,
-    /// The number of a file from the manager, which tells about the protected part.
+    /// Started by the manager, which brings the parts with the screen.
     #[cfg(windows)]
-    others: Option<usize>,
+    #[arg(long)]
+    managed: bool,
     #[command(flatten)]
     serve: ServeArgs,
 }
@@ -120,6 +126,9 @@ struct LinkArgs {
     /// The name of the pipes to the other parts.
     #[arg(long)]
     link: String,
+    /// The user may have signed in through this host, and not at the computer itself.
+    #[arg(long)]
+    from_afar: bool,
     #[command(flatten)]
     serve: ServeArgs,
 }
@@ -197,12 +206,12 @@ impl ServeArgs {
             icon: !self.no_icon,
             view_only: self.view_only,
             beat: || {},
+            hands_over: || false,
         }
     }
 
-    fn network(&self, nobody: bool) -> network::Options {
+    fn network(&self) -> network::Options {
         network::Options {
-            nobody,
             listen: self.listen,
             max_bits: self.bitrate * 1_000_000,
             capabilities: if self.view_only {
@@ -287,16 +296,20 @@ fn main() -> ExitCode {
 }
 
 fn run_network(args: NetworkArgs) -> Result<(), Box<dyn Error>> {
-    let options = args.serve.network(args.nobody);
+    let options = args.serve.network();
     let keys = Keys::new(args.serve.keys.settings)?;
     #[cfg(windows)]
-    let others = |others| {
-        args.others
-            .map_or(Ok(()), |n| system::hear_of_others(n, others))
-    };
+    let managed = args.managed.then(system::managed_end).transpose()?;
     #[cfg(not(windows))]
-    let others = |_| Ok(());
-    network::run(&options, &keys, system::now, others)
+    let managed = None;
+    let end = match managed {
+        Some(end) => end,
+        None => {
+            let (input, output) = system::pipes()?;
+            NetworkEnd::new(input, output)?
+        }
+    };
+    network::run(&end, &options, &keys, system::now)
 }
 
 fn show_key(args: KeyArgs) -> Result<(), Box<dyn Error>> {

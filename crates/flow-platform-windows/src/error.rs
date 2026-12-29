@@ -34,6 +34,16 @@ pub enum Error {
     Io(io::Error),
 }
 
+impl Error {
+    /// Whether this can be because the screens are changing at the moment.
+    pub fn may_pass(&self) -> bool {
+        matches!(
+            self,
+            Self::Screens(..) | Self::Timeout(_) | Self::NoScreen(_)
+        )
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

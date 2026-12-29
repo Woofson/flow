@@ -57,6 +57,13 @@ const CALM: Duration = Duration::from_millis(10);
 /// How often the part with the screen hears that the client is still there.
 const ALIVE: Duration = Duration::from_millis(100);
 
+/// A client waits this long for a new part with the screen when the old one is gone. The
+/// computer may be slow while somebody signs in.
+const ALONE: Duration = Duration::from_secs(60);
+const STOPPED: &str = "the host has stopped";
+/// Why there is no picture for a client.
+pub const NOBODY: &str = "nobody is signed in on that computer";
+
 /// Reads the clock that the capture uses for its times.
 pub type Now = fn() -> Duration;
 
@@ -354,9 +361,9 @@ impl Live {
     /// Gets a picture from the part with the screen, and passes everything on in both
     /// directions until that part ends the session. It calls the client `name`.
     ///
-    /// Returns why the session has ended. An error means that the other part is gone.
+    /// Returns why the session has ended. An error means that the host stops.
     pub fn relay(mut self, end: &NetworkEnd, name: &str) -> io::Result<(Ended, Report)> {
-        let (writer, now) = (&end.writer, self.now);
+        let now = self.now;
         let mode = |v: u32| v as u16;
         let mode = Mode {
             width: mode(self.mode.width()),
@@ -364,30 +371,38 @@ impl Live {
             refresh_hz: mode(self.mode.refresh_hz()),
         };
         let mut report = Report::default();
-        let mut screen = Side::new(writer.clone(), self.bitrate.current());
         // Has the screen instead, while it is there.
         let mut other: Option<(u32, Side)> = None;
         // The last news from the first part, for when it has the screen again.
         let (mut look, mut held) = (None, false);
         // Its pictures cannot be used before a keyframe.
         let mut stale = false;
-        report.lowest = screen.state.bits;
+        let mut bits = self.bitrate.current();
+        report.lowest = bits;
         let mut start = Start {
             mode,
-            bits: screen.state.bits,
+            bits,
             input: self.inputs.is_some(),
             sound: self.peer.capabilities.contains(&Capability::SOUND),
             name: name.to_owned(),
         };
-        writer.to_screen(&ToScreen::Start(start.clone()))?;
-        // It always comes from the first part.
-        start.sound = false;
+        let mut screen = None;
+        if let Some((_, writer)) = &*end.first.borrow() {
+            let told = writer.to_screen(&ToScreen::Start(start.clone()));
+            if !end.is_changing() {
+                told?;
+            }
+            // If it is gone, we hear that soon.
+            screen = Some(Side::new(writer.clone(), bits));
+        }
+        // Since when there is no first part.
+        let mut alone = screen.is_none().then(now);
         self.say(Message::Started {
             stream: STREAM,
             codec: Capability::HEVC,
             mode,
         });
-        let route = Route(Arc::new(Mutex::new(writer.clone())));
+        let route = Route(Arc::new(Mutex::new(writer_of(&screen))));
         let hands = self.inputs.take().map(|inputs| {
             let route = route.clone();
             let run = move || forward(&inputs, &route);
@@ -400,31 +415,81 @@ impl Live {
             let wait = if busy { BUSY } else { CALM };
             let mut left = false;
             match end.inbox.recv_timeout(wait) {
-                Ok(Event::Message(ToNetwork::Frame(frame, data))) => {
-                    screen.state.taken = screen.state.taken.wrapping_add(1);
-                    if gone.is_none() && other.is_none() && (frame.key || !stale) {
-                        stale = false;
-                        report.skipped = frame.skipped;
-                        report.left_out = frame.left_out;
-                        self.show(&frame, &data, &mut report);
+                Ok(Event::Message(id, message)) => {
+                    let Some(side) = screen.as_mut().filter(|_| end.is_first(id)) else {
+                        continue;
+                    };
+                    match message {
+                        ToNetwork::Frame(frame, data) => {
+                            side.state.taken = side.state.taken.wrapping_add(1);
+                            if gone.is_none() && other.is_none() && (frame.key || !stale) {
+                                stale = false;
+                                report.skipped = frame.skipped;
+                                report.left_out = frame.left_out;
+                                self.show(&frame, &data, &mut report);
+                            }
+                        }
+                        ToNetwork::Sound(packet) => drop(self.datagrams.send(packet)),
+                        ToNetwork::Look(new) => {
+                            if other.is_none() {
+                                put(&self.mouse.look, new.clone());
+                            }
+                            look = Some(new);
+                        }
+                        ToNetwork::Held(new) => {
+                            if other.is_none() {
+                                put(&self.mouse.held, new);
+                            }
+                            held = new;
+                        }
+                        ToNetwork::End(reason) => break reason,
                     }
                 }
-                Ok(Event::Message(ToNetwork::Sound(packet))) => drop(self.datagrams.send(packet)),
-                Ok(Event::Message(ToNetwork::Look(new))) => {
+                Ok(Event::First(id, writer)) => {
+                    let came = end.has_come(id, writer.clone());
+                    if gone.is_some() {
+                        // The one that had to let go of this client is not there any more.
+                        break String::new();
+                    }
+                    start.bits = self.bitrate.current();
+                    start.sound = self.peer.capabilities.contains(&Capability::SOUND);
+                    if came && writer.to_screen(&ToScreen::Start(start.clone())).is_ok() {
+                        screen = Some(Side::new(writer.clone(), start.bits));
+                        alone = None;
+                    } else {
+                        screen = None;
+                        alone = alone.or_else(|| Some(now()));
+                    }
+                    (look, held) = (None, false);
                     if other.is_none() {
-                        put(&self.mouse.look, new.clone());
+                        route.lead_to(writer_of(&screen));
+                        put(&self.mouse.held, false);
+                        (stale, self.wants_key) = (true, true);
                     }
-                    look = Some(new);
                 }
-                Ok(Event::Message(ToNetwork::Held(new))) => {
-                    if other.is_none() {
-                        put(&self.mouse.held, new);
+                Ok(Event::Closed(id)) => {
+                    if end.has_left(id) {
+                        if !end.is_changing() {
+                            self.end(STOPPED);
+                            return Err(io::ErrorKind::BrokenPipe.into());
+                        }
+                        if gone.is_some() {
+                            break String::new();
+                        }
+                        screen = None;
+                        alone = Some(now());
+                        held = false;
+                        if other.is_none() {
+                            route.lead_to(Writer::closed());
+                            put(&self.mouse.held, false);
+                        }
                     }
-                    held = new;
                 }
-                Ok(Event::Message(ToNetwork::End(reason))) => break reason,
+                Ok(Event::Nobody) => break NOBODY.into(),
                 Ok(Event::Other(id, writer)) if gone.is_none() => {
                     start.bits = self.bitrate.current();
+                    // It always comes from the first part.
+                    start.sound = false;
                     if writer.to_screen(&ToScreen::Start(start.clone())).is_ok() {
                         route.lead_to(writer.clone());
                         let new = Side::new(writer, start.bits);
@@ -454,8 +519,8 @@ impl Live {
                 }
                 Ok(Event::OtherLeft(id)) => left = matches!(other, Some((now, _)) if now == id),
                 Ok(Event::Nudge) | Err(RecvTimeoutError::Timeout) => {}
-                Ok(Event::Closed) | Err(RecvTimeoutError::Disconnected) => {
-                    self.end("the host has stopped");
+                Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected) => {
+                    self.end(STOPPED);
                     return Err(io::ErrorKind::BrokenPipe.into());
                 }
             }
@@ -467,7 +532,7 @@ impl Live {
             if (left || end_reason.is_some())
                 && let Some((_, side)) = other.take()
             {
-                route.lead_to(writer.clone());
+                route.lead_to(writer_of(&screen));
                 side.writer.close();
                 (stale, self.wants_key) = (true, true);
                 if let Some(look) = &look {
@@ -476,13 +541,22 @@ impl Live {
                 put(&self.mouse.held, held);
             }
             if let Some(reason) = end_reason {
-                writer.to_screen(&ToScreen::Gone(reason.to_string()))?;
+                let told = screen
+                    .as_ref()
+                    .map(|side| side.writer.to_screen(&ToScreen::Gone(reason.to_string())));
                 gone = Some(reason);
-                continue;
+                match told {
+                    Some(Err(e)) if !end.is_changing() => return Err(e),
+                    Some(_) => continue,
+                    None => break String::new(),
+                }
             }
             let time = now();
+            if alone.is_some_and(|since| time.saturating_sub(since) > ALONE) {
+                break "nothing shows the screen of that computer any more".into();
+            }
             busy = self.is_busy(time);
-            let bits = self.new_bitrate(time).unwrap_or(screen.state.bits);
+            bits = self.new_bitrate(time).unwrap_or(bits);
             let new = State {
                 taken: 0,
                 busy,
@@ -492,16 +566,22 @@ impl Live {
             };
             report.lowest = report.lowest.min(bits);
             report.last = bits;
-            if let Some((_, side)) = &mut other {
+            let first = if let Some((_, side)) = &mut other {
                 // If this fails, it is about to leave.
                 let _ = side.tell(new);
-                screen.tell(State {
+                State {
                     busy: true,
                     key: false,
                     ..new
-                })?;
+                }
             } else {
-                screen.tell(new)?;
+                new
+            };
+            if let Some(side) = &mut screen {
+                let told = side.tell(first);
+                if !end.is_changing() {
+                    told?;
+                }
             }
             self.tell(time);
             if !busy {
@@ -668,6 +748,11 @@ impl Side {
         }
         Ok(())
     }
+}
+
+fn writer_of(side: &Option<Side>) -> Writer {
+    side.as_ref()
+        .map_or_else(Writer::closed, |side| side.writer.clone())
 }
 
 /// Leads to the part that gets the mouse and keyboard.

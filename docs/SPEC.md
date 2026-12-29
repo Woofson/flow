@@ -97,7 +97,7 @@ The host is one Rust codebase with a shared core and a thin backend per platform
 - On Windows, the virtual display is the only one during a session. A slower screen next to it would slow the capture down. Something outside the host process restores the old screens after a crash.
 - Hosts and clients work with NVIDIA, AMD and Intel graphics. Each one counts as supported only after a test on a real machine.
 - When the connection drops, all held keys and buttons are released.
-- On Windows, the UAC prompt and lock screen can be seen and controlled. That needs the full level below.
+- On Windows, the UAC prompt, the lock screen and the sign-in screen can be seen and controlled. That needs the full level below.
 
 **Two levels of rights**
 
@@ -108,13 +108,14 @@ The host works without administrator or root rights, and does more if it is inst
 | Setup | Start it as a normal user | Install once as administrator or root |
 | Streams | The screens that are there; on Hyprland also a virtual display | Also a virtual display on Windows |
 | Mouse and keyboard | Yes, except in Windows programs that run as administrator | Everywhere |
-| Lock screen and UAC prompt on Windows | No | Yes |
+| Lock screen, sign-in screen and UAC prompt on Windows | No | Yes |
 | Gamepad and USB devices | No | Yes |
 
 - The part that talks to the network never has administrator or root rights, at either level.
 - That part is a program of its own. It has the key of the host and the list of clients, and sees only encoded pictures. The part with the screen checks everything that it says, as if it came from the network.
 - On Windows, the full level is a service that Windows starts, the manager. It starts the network part with an account that can write nothing and start nothing, and the part with the screen with the rights of the user who is signed in. Neither can change the other, the manager or the installed program.
 - The manager starts one more part while Windows shows a permission prompt or the lock screen, because only the system itself can see those. It can start nothing, and has its own two pipes to the network part, so what is typed there never reaches the part of the user. The network part shows its pictures instead of the others until it ends. Installing with `--no-prompts` leaves it out.
+- While nobody is signed in, a sign-in part of the system itself takes the place of the user's part. It only sets up the virtual display, and the part above shows the sign-in screen. The network part keeps running when somebody signs in or out, so the client stays connected. There is no sound before that. If a client was connected when somebody signed in, or up to a minute before, the computer is locked after the session, or after 15 seconds if no client comes, unless `--lock off` was chosen. With `--no-prompts`, clients hear that nobody is signed in.
 - A host that was locked during a session, and is not at its end, is locked again. The option `--lock` makes that always or never.
 - A small helper does only what needs the rights: switch the virtual display, create input devices, attach USB devices, and reach the lock screen and UAC prompt. It takes a short list of fixed commands from the local host only, and checks each one.
 - The host says which level it runs at, and what is missing because of it.
