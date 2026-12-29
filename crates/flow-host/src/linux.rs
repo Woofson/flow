@@ -146,6 +146,7 @@ fn show(
             }
             return Ok(end);
         };
+        let start = Instant::now();
         late += capture.dropped();
         drop(capture);
         // Two of them in one thread would take the graphics card from each other.
@@ -153,10 +154,18 @@ fn show(
         if let Some(picture) = picture.take() {
             picture.finish()?;
         }
+        let stopped = start.elapsed();
         encoder = match change(display, mode, client) {
-            Ok(new) => {
+            Ok((new, screen)) => {
                 client.shows(mode)?;
-                say(&format!("changed {name} to {mode}"));
+                let all = start.elapsed();
+                say(&format!(
+                    "changed {name} to {mode} in {} ms: {} to stop, {} for the screen, {} for the encoder",
+                    all.as_millis(),
+                    stopped.as_millis(),
+                    screen.as_millis(),
+                    all.saturating_sub(stopped + screen).as_millis()
+                ));
                 new
             }
             Err(e) => {
@@ -170,16 +179,18 @@ fn show(
     }
 }
 
-/// Gives the screen another size, and makes the encoder for that. After an error, the
-/// screen has its old size again.
+/// Gives the screen another size, and makes the encoder for that. Also returns how long
+/// the screen took. After an error, the screen has its old size again.
 fn change(
     display: &mut HeadlessDisplay,
     mode: DisplayMode,
     client: &Show,
-) -> Result<NvencEncoder, Box<dyn Error>> {
+) -> Result<(NvencEncoder, Duration), Box<dyn Error>> {
+    let start = Instant::now();
     display.resize(mode)?;
+    let screen = start.elapsed();
     match encoder(mode, client) {
-        Ok(encoder) => Ok(encoder),
+        Ok(encoder) => Ok((encoder, screen)),
         Err(e) => {
             display.resize(client.mode)?;
             Err(e)

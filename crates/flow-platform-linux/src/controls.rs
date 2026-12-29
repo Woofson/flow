@@ -35,6 +35,8 @@ use crate::{
 /// How far programs scroll for one step of a wheel, as with a real mouse.
 const SCROLL: f64 = 15.0;
 const PLACES: u32 = 65535;
+/// A few pixels on any screen.
+const STEP: u16 = 400;
 /// How often we look where the pointer really is, while it moves.
 const CHECK: Duration = Duration::from_millis(50);
 /// The same while a program holds the mouse. This moves the pointer a little once the
@@ -148,6 +150,14 @@ impl DesktopControls {
     }
 
     fn jump(&mut self, x: u16, y: u16) -> Result<(), Error> {
+        if !self.inside {
+            // Hyprland 0.57 gives the keyboard to the window under the pointer only after a
+            // second movement, to another place and soon after the first one.
+            let close = if x > u16::MAX / 2 { x - STEP } else { x + STEP };
+            self.mouse
+                .motion_absolute(millis(), close.into(), y.into(), PLACES, PLACES);
+            self.mouse.frame();
+        }
         self.inside = true;
         self.mouse
             .motion_absolute(millis(), x.into(), y.into(), PLACES, PLACES);
