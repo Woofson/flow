@@ -1,4 +1,4 @@
-# Remote Flow
+# <img src="assets/RemoteNew.webp" alt="Remote logo" height="72" style="vertical-align: -18px; margin-right: 8px;" /> Remote Flow
 
 Use your powerful computer from another one, as if you were sitting in front of it.
 
