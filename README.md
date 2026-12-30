@@ -1,19 +1,21 @@
-# <img src="assets/RemoteNew.webp" alt="Remote logo" height="72" style="vertical-align: -18px; margin-right: 8px;" /> Remote Flow
+# <img src="assets/RemoteNew.webp" alt="Remote logo" height="72" style="vertical-align: -18px; margin-right: 8px;" /> Remote Host and Client
 
 Use your powerful computer from another one, as if you were sitting in front of it.
 
-Remote Flow, or Flow for short, is a remote desktop made for the two things that
-ordinary remote desktops struggle with: **games**, which need speed, and **CAD**,
-which needs sharp lines and a working SpaceMouse. It is written from scratch in Rust,
-with its own protocol.
+This is the part of Remote for fast streaming, made for the two things that ordinary remote
+desktops struggle with: **games**, which need speed, and **CAD**, which needs sharp lines
+and a working SpaceMouse. It is written from scratch in Rust, with its own protocol.
 
-The programs are called **Remote Host** and **Remote Client**, because they belong to Remote.
-Flow is the name of this project and of its protocol.
+You install **Remote Host** on the computer you want to use, and **Remote Client** on the one
+in front of you. They work on their own.
+[Remote](https://github.com/Woofson/remote) itself is a gateway that you open in the browser.
+Later, it can manage computers, users and permissions for these programs too. The video always
+goes directly between your two computers.
 
 > **Early development.** Today a Linux or Windows host can stream a virtual display to a
 > client on Linux or Windows. You can use your mouse and keyboard there, and play games.
-> The host's sound comes along. Flow has been tried on the same computer and over a wired
-> network.
+> The host's sound comes along. It has been tried on the same computer and over a wired
+> network. There is no release yet.
 
 ## What it is going to do
 
@@ -31,10 +33,6 @@ Flow is the name of this project and of its protocol.
 - **Work in a browser too**, with a lighter web client for when you cannot install
   anything.
 
-Flow works on its own. It is also being built to extend Remote, a separate remote
-access tool, which can then manage computers, users and permissions. The video always
-goes directly between your two computers.
-
 ## Where it is now
 
 | Step | State |
@@ -45,8 +43,8 @@ goes directly between your two computers.
 | Clients for Linux and Windows | Done |
 | Mouse and keyboard on Linux and Windows hosts | Done |
 | Sound from Linux and Windows hosts | Done |
-| Gamepad | Next |
-| SpaceMouse, web client | Planned |
+| Pairing, saved computers, permissions and clipboard text | Next |
+| Gamepad, SpaceMouse, web client | Planned |
 | AMD and Intel graphics on the host | Planned |
 
 Capturing and encoding passed a 10-minute test with a moving test picture at 1920x1080,
@@ -65,6 +63,7 @@ full plan, and the [decision documents](docs/adr/) have the details of the tests
 This is only interesting for developers so far. You need Rust and an NVIDIA graphics
 card, and either Hyprland on Linux or Windows 11.
 Building also needs CMake and, on Linux, clang and the development files of PipeWire.
+In the code, the parts are called `flow`, which is the internal name.
 
 ```sh
 cargo build --release -p flow-host
@@ -197,7 +196,7 @@ as Alt+Tab and the Windows key. The computer in front of you keeps a few for its
 Ctrl+Alt+Del on Windows. The keyboard layout is the one of the host.
 
 Windows also keeps Windows+L, which locks the computer in front of you, and Windows+G, which
-opens the Xbox Game Bar unless you remove that. Flow cannot catch these two.
+opens the Xbox Game Bar unless you remove that. The client cannot catch these two.
 
 - The keyboard button in the toolbar locks the host, and sends Ctrl+Alt+Del and Ctrl+Shift+Esc to
   it. It shows only what the host can do: Ctrl+Alt+Del needs an installed host on Windows, and
@@ -206,7 +205,7 @@ opens the Xbox Game Bar unless you remove that. Flow cannot catch these two.
   only locks a Linux desktop that uses this shortcut.
 - **Ctrl+Alt+Shift+Z** gives the mouse and keyboard back to your own computer. Click in the
   window to use the host again.
-- **Ctrl+Alt+Shift+M** switches the game mouse on or off. Flow notices by itself when a game
+- **Ctrl+Alt+Shift+M** switches the game mouse on or off. The client notices by itself when a game
   holds the mouse to look around. Use this if it gets that wrong.
 
 If the connection is lost, the host lets go of every key and button after one second.
@@ -243,7 +242,7 @@ meanwhile. Linux computers need PipeWire for it.
 - Start the host with `--speakers` if its own speakers should play too.
 - Start the client with `--no-sound` if it should be silent. The host's speakers play then.
 - The volume keys change the volume of the host while the window has the keyboard. The
-  host's own speakers get their old volume back afterwards, even if Flow crashes.
+  host's own speakers get their old volume back afterwards, even if the host crashes.
 
 A Linux host has a virtual speaker called Remote Client during a connection, which is the
 default one. Every connection starts with full volume.
@@ -267,7 +266,7 @@ client needs for that, and which files of FFmpeg have to be next to `remote-clie
 
 ## Safety
 
-Flow is meant for your home network or a private network such as NetBird. Do not
+Remote Host is meant for your home network or a private network such as NetBird. Do not
 expose a host directly to the internet.
 
 ## Licence
