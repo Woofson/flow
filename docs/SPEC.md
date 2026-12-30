@@ -224,7 +224,7 @@ A paired client controls the whole machine, so every connection is encrypted and
 **Two ways in**
 
 - **Through Remote:** the user logs in to Remote and picks a host. Remote signs a token tied to that user, host and client key. It works once and expires after 60 seconds.
-- **Direct pairing:** the host shows a short code, and the client enters it. A password-authenticated key exchange, such as SPAKE2, stops the code from being guessed offline. After that, both sides remember each other's keys.
+- **Direct pairing:** the host shows a short code, and the client enters it. A password-authenticated key exchange, such as SPAKE2, stops the code from being guessed offline. After that, both sides remember each other's keys. The exchange includes the keys of both sides, so a computer in between cannot pass it on. The part that shows the code also checks it: the network part passes the messages on, and never learns the code.
 
 **Requirements**
 
@@ -232,7 +232,7 @@ A paired client controls the whole machine, so every connection is encrypted and
 - Browsers decide for themselves what they support. Before the web client is built, check which ones can do this.
 - Hosts linked to Remote hold only its public key, so a stolen host cannot create tokens.
 - Permissions are separate per user and host: view, input, clipboard, USB, and starting programs. The network part offers a client only what it may do, and drops everything else that it sends. A change of the permissions ends a running session, and the client can connect again with the new ones.
-- Pairing attempts are rate-limited, and the code expires after 2 minutes.
+- A code has 6 digits, works once, and ends after 2 minutes or 3 wrong tries. While the host shows none, it answers only clients that it knows. On an installed Windows host, only an administrator can pair.
 - Revoking a client ends its running sessions immediately.
 - The host shows a visible sign while someone is connected.
 - Connections, denials and USB attachments go to an audit log. Keystrokes and clipboard contents are never logged.
@@ -249,8 +249,10 @@ Every crate name starts with `flow-`, so `proto` is published in the workspace a
 | --- | --- |
 | `proto` | Message formats, versioning, error correction. No I/O |
 | `core` | Sessions, bitrate control, pairing, stats, and the platform traits |
+| `pake` | The exchange for the pairing code: SPAKE2 of AWS-LC, and nothing else |
 | `platform-linux` | Capture, display, audio, input and USB for Linux |
 | `platform-windows` | The same traits for Windows |
+| `draw` | Shapes, letters and colours for the windows of the host and the client |
 | `encode` | NVENC, VAAPI, AMF and QSV behind one trait |
 | `decode` | Decoding and drawing for the native client, with FFmpeg and Vulkan |
 | `host` | Host agent binary |
@@ -263,7 +265,7 @@ Every crate name starts with `flow-`, so `proto` is published in the workspace a
 
 - Every commit builds for Linux and Windows.
 - `proto` has unit tests, saved sample packets and fuzz tests. An old sample that stops parsing fails the build.
-- Unsafe code lives only in the platform, encode and decode crates, with a comment explaining why it is sound.
+- Unsafe code lives only in the platform, encode, decode and `pake` crates, with a comment explaining why it is sound. `pake` is an exception because the safe library has no function for the exchange.
 - QUIC, TLS, cryptography and Opus come from established libraries.
 
 ## How the work is done

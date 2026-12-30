@@ -16,6 +16,11 @@ use flow_core::{
 use crate::system;
 
 const MAX_NAME: usize = 64;
+pub const NOT_A_NAME: &str = "a name is one line of at most 64 letters";
+
+pub fn is_name(name: &str) -> bool {
+    name.len() <= MAX_NAME && !name.chars().any(char::is_control)
+}
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -35,7 +40,15 @@ impl Keys {
     pub fn new(folder: Option<PathBuf>) -> Result<Self> {
         let usual = || system::settings_folder().ok_or("there is no folder for settings");
         let folder = folder.map_or_else(usual, Ok)?;
-        system::create_private_folder(&folder)?;
+        system::create_private_folder(&folder).map_err(|e| {
+            let place = folder.display();
+            let hint = if cfg!(windows) {
+                ". The keys of an installed host need administrator rights"
+            } else {
+                ""
+            };
+            format!("cannot use {place}: {e}{hint}")
+        })?;
         Ok(Self { folder })
     }
 
@@ -81,8 +94,8 @@ impl Keys {
         name: Option<&str>,
         rights: Option<Rights>,
     ) -> Result<Rights> {
-        if name.is_some_and(|n| n.len() > MAX_NAME || n.chars().any(char::is_control)) {
-            return Err(format!("a name is one line of at most {MAX_NAME} letters").into());
+        if name.is_some_and(|n| !is_name(n)) {
+            return Err(NOT_A_NAME.into());
         }
         let mut clients = self.clients()?;
         // The first one counts, if somebody has written it there twice.
@@ -125,6 +138,11 @@ impl Keys {
         file.sync_all()?;
         drop(file);
         Ok(fs::rename(new, self.list())?)
+    }
+
+    /// Is there while somebody shows a code for pairing.
+    pub fn pairing(&self) -> PathBuf {
+        self.folder.join("pairing")
     }
 
     fn list(&self) -> PathBuf {

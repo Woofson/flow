@@ -1,13 +1,21 @@
 //! Remote Flow client: shows the screen of a host in a window.
 
-use std::{error::Error, net::SocketAddr, path::PathBuf, process::ExitCode};
+use std::{
+    error::Error,
+    io::{BufRead, Write},
+    net::SocketAddr,
+    path::PathBuf,
+    process::ExitCode,
+};
 
 use clap::{Args, Parser, Subcommand};
 use flow_core::{
     display::DisplayMode,
     identity::{Fingerprint, Identity},
     key_file::load_or_create,
+    pairing::{Code, pair},
 };
+use machines::{Machine, Machines};
 
 mod board;
 mod control;
@@ -17,6 +25,7 @@ mod keys;
 #[cfg(target_os = "linux")]
 mod linux;
 mod load;
+mod machines;
 mod meter;
 mod show;
 mod size;
@@ -50,6 +59,10 @@ struct Cli {
 enum Command {
     /// Show the key of this client. The host has to approve it once.
     Key(KeyArgs),
+    /// Get to know a host that shows a code. Both remember each other then.
+    Pair(PairArgs),
+    /// List the hosts that this client has paired with.
+    Machines(KeyArgs),
     /// Connect to a host and show its screen.
     Connect(ConnectArgs),
 }
@@ -70,12 +83,26 @@ impl KeyArgs {
 }
 
 #[derive(Args)]
-struct ConnectArgs {
-    /// Address and port of the host, such as 192.168.1.10:47600.
+struct PairArgs {
+    /// Address of the host, such as 192.168.1.10, and its port if that is not 47600.
+    #[arg(value_parser = read_address)]
     host: SocketAddr,
-    /// The key that `remote-host key` shows on the host.
+    #[command(flatten)]
+    keys: KeyArgs,
+}
+
+fn read_address(text: &str) -> Result<SocketAddr, &'static str> {
+    machines::address(text).ok_or("this is not an address, such as 192.168.1.10")
+}
+
+#[derive(Args)]
+struct ConnectArgs {
+    /// Name or address of a host that this client has paired with, or any address with
+    /// `--key`.
+    host: String,
+    /// The key that `remote-host key` shows on the host. Not needed after pairing.
     #[arg(long)]
-    key: Fingerprint,
+    key: Option<Fingerprint>,
     #[command(flatten)]
     options: Options,
 }
@@ -114,7 +141,9 @@ struct Options {
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Some(Command::Key(args)) => identity(args).map(|own| println!("{}", own.fingerprint())),
-        Some(Command::Connect(args)) => window::open(Some((args.host, args.key)), args.options),
+        Some(Command::Pair(args)) => pair_with(args),
+        Some(Command::Machines(args)) => list_machines(args),
+        Some(Command::Connect(args)) => connect(args),
         None => window::open(None, Options::default()),
     };
     match result {
@@ -122,6 +151,64 @@ fn main() -> ExitCode {
         Err(e) => {
             say(&format!("error: {e}"));
             ExitCode::FAILURE
+        }
+    }
+}
+
+fn connect(args: ConnectArgs) -> Result<(), Box<dyn Error>> {
+    let host = match args.key {
+        Some(key) => (read_address(&args.host)?, key),
+        None => {
+            let folder = args.options.keys.clone().folder()?;
+            let machine = Machines::new(&folder).find(&args.host)?;
+            (machine.address, machine.key)
+        }
+    };
+    window::open(Some(host), args.options)
+}
+
+fn list_machines(args: KeyArgs) -> Result<(), Box<dyn Error>> {
+    for machine in Machines::new(&args.folder()?).all()? {
+        println!("{} {} {}", machine.key, machine.address, machine.name);
+    }
+    Ok(())
+}
+
+fn pair_with(args: PairArgs) -> Result<(), Box<dyn Error>> {
+    let own = identity(args.keys.clone())?;
+    let machines = Machines::new(&args.keys.folder()?);
+    // A list that cannot be read would only be noticed when the host knows us.
+    machines.all()?;
+    let code = ask_for_code()?;
+    let runtime = tokio::runtime::Runtime::new()?;
+    let paired = runtime.block_on(pair(args.host, &own, &system::host_name(), &code))?;
+    let name = if paired.name.is_empty() {
+        args.host.ip().to_string()
+    } else {
+        paired.name
+    };
+    machines.keep(Machine {
+        key: paired.host,
+        address: args.host,
+        name: name.clone(),
+    })?;
+    say(&format!("paired with \"{name}\""));
+    say(&format!("to see it: remote-client connect \"{name}\""));
+    Ok(())
+}
+
+fn ask_for_code() -> Result<Code, Box<dyn Error>> {
+    loop {
+        let mut terminal = std::io::stderr();
+        write!(terminal, "The code that the host shows: ")?;
+        terminal.flush()?;
+        let mut line = String::new();
+        if std::io::stdin().lock().read_line(&mut line)? == 0 {
+            return Err("no code was typed".into());
+        }
+        match line.parse() {
+            Ok(code) => return Ok(code),
+            Err(e) => say(&format!("{e}")),
         }
     }
 }
@@ -139,6 +226,5 @@ fn identity(args: KeyArgs) -> Result<Identity, Box<dyn Error>> {
 
 /// Prints a line. Unlike `println!`, it does not panic when the terminal is gone.
 fn say(line: &str) {
-    use std::io::Write;
     let _ = writeln!(std::io::stderr(), "remote-client: {line}");
 }

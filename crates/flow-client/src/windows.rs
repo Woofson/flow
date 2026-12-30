@@ -6,7 +6,7 @@ use flow_core::input::Hands;
 use flow_core::place::Place;
 use flow_encode::nvidia::{Error, Wish, ask_driver};
 use flow_platform_windows::{area, refresh::Refreshes, shortcuts};
-pub use flow_platform_windows::{private_files::*, sound::Speaker, system::now};
+pub use flow_platform_windows::{private_files::*, sound::Speaker, system::host_name, system::now};
 use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
     raw_window_handle::{HasWindowHandle, RawWindowHandle},

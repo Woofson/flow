@@ -337,3 +337,24 @@ fn graphics_memory_mib() -> Option<u64> {
     let (_, used) = programs.find(|(pid, _)| pid.trim() == id)?;
     used.trim().parse().ok()
 }
+
+/// Runs this program with other options, and waits until its window is closed.
+pub fn open_window(options: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command.args(options).stdin(std::process::Stdio::null());
+    // The host listens to what the icon says there.
+    command.stdout(std::process::Stdio::null());
+    tray::keep_apart(&mut command);
+    let end = command.spawn()?.wait()?;
+    end.success()
+        .then_some(())
+        .ok_or(crate::icon::NO_WINDOW.into())
+}
+
+pub fn prepare_window() {}
+
+/// Lets the desktop find the icon of this program for a window.
+pub fn known_window(about: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+    use winit::platform::wayland::WindowAttributesExtWayland;
+    about.with_name("remote-host", "")
+}

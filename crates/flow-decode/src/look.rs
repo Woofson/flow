@@ -3,36 +3,15 @@
 
 use std::sync::Arc;
 
-use crate::{
-    bar::{Bar, Face, Item, Spot, Tip, draw_bar, draw_menu, draw_tip},
+use flow_draw::{
     canvas::{Area, Canvas, Colour, Fonts, Letters, Stroke},
-    error::Error,
+    theme::*,
 };
 
-pub(crate) const fn hex(rgb: u32) -> Colour {
-    let [_, red, green, blue] = rgb.to_be_bytes();
-    [
-        red as f32 / 255.0,
-        green as f32 / 255.0,
-        blue as f32 / 255.0,
-    ]
-}
-
-/// The theme "Woofsons Amber Charcoal".
-pub(crate) const VOID: Colour = hex(0x121214);
-pub(crate) const PANEL: Colour = hex(0x18181b);
-const HEADER: Colour = hex(0x202024);
-pub(crate) const ACTIVE: Colour = hex(0x27272a);
-pub(crate) const BORDER: Colour = hex(0x3f3f46);
-pub(crate) const TEXT: Colour = hex(0xf4f4f5);
-pub(crate) const MUTED: Colour = hex(0xa1a1aa);
-const DIM: Colour = hex(0x71717a);
-pub(crate) const AMBER: Colour = hex(0xf59e0b);
-const GREEN: Colour = hex(0x10b981);
-pub(crate) const RED: Colour = hex(0xef4444);
-const BLUE: Colour = hex(0x38bdf8);
-const WHITE: Colour = [1.0; 3];
-pub(crate) const BLACK: Colour = [0.0; 3];
+use crate::{
+    bar::{Bar, Face, Item, Spot, Tip, draw_bar, draw_menu, draw_tip},
+    error::Error,
+};
 
 /// Remote blurs what is behind its messages. That would cost time for every picture, so
 /// they are more solid here.
@@ -265,7 +244,7 @@ pub struct Artist {
 impl Artist {
     pub fn new() -> Result<Self, Error> {
         Ok(Self {
-            fonts: Fonts::new()?,
+            fonts: Fonts::new(),
             done: Vec::new(),
         })
     }
@@ -881,7 +860,7 @@ mod tests {
 
     #[test]
     fn a_message_has_the_size_it_has_in_remote() {
-        let fonts = Fonts::new().unwrap();
+        let fonts = Fonts::new();
         for scale in [1.0, 1.5, 2.0] {
             let room = Room::new((1920, 1080), scale);
             let (_, height) = draw(&toast("Hello"), room, &fonts).size();
@@ -891,7 +870,7 @@ mod tests {
 
     #[test]
     fn strange_text_and_windows_do_no_harm() {
-        let fonts = Fonts::new().unwrap();
+        let fonts = Fonts::new();
         let long = "x".repeat(100_000);
         for text in ["", "\u{1F600}\u{7}\t\u{202E}æøå", "\n\n\n", &long] {
             for window in [(0, 0), (1920, 1080)] {

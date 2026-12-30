@@ -1,10 +1,12 @@
 //! The toolbar, which looks like the one of Remote: where its buttons are, and how they
 //! are drawn. What they do is decided elsewhere.
 
-use crate::{
+use flow_draw::{
     canvas::{Area, Canvas, Fonts, Stroke},
-    look::{ACTIVE, AMBER, BLACK, BORDER, MUTED, PANEL, Place, RED, SOLID, TEXT, VOID, start},
+    theme::{ACTIVE, AMBER, BLACK, BORDER, MUTED, PANEL, RED, TEXT, VOID},
 };
+
+use crate::look::{Place, SOLID, start};
 
 /// The bar, in units of the design.
 const HEIGHT: f32 = 36.0;
@@ -723,7 +725,7 @@ mod tests {
                 assert!(width > 0 && height > 0);
             }
             let menu = with_menu([0.0; 2], 9).menu;
-            draw_menu(&menu, Some(3), scale, &Fonts::new().unwrap());
+            draw_menu(&menu, Some(3), scale, &Fonts::new());
         }
     }
 }

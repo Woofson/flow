@@ -6,7 +6,7 @@
 
 use crate::{Error, read::Reader};
 
-pub const VERSION: Version = Version { major: 0, minor: 8 };
+pub const VERSION: Version = Version { major: 0, minor: 9 };
 pub const MAX_BODY: usize = 64 * 1024;
 pub const MAX_CAPABILITIES: usize = 256;
 pub const MAX_TEXT: usize = 1024;
@@ -37,6 +37,9 @@ const COVERED: u16 = 14;
 const RESIZE: u16 = 15;
 // Since version 0.8.
 const SPECIAL: u16 = 16;
+// Since version 0.9.
+const PAIR: u16 = 17;
+const PROOF: u16 = 18;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {
@@ -239,6 +242,11 @@ pub enum Message {
     /// The client wants this once. Only for hosts with [`Capability::INPUT`] and what
     /// [`Special::needs`] says. Others ignore it, and nothing comes back.
     Special(Special),
+    /// The first message in both directions while pairing, which has a protocol of its own.
+    /// What people call the sender, and its share of the exchange with the code.
+    Pair { name: String, share: [u8; 32] },
+    /// Shows that the sender knows the code. The client begins.
+    Proof([u8; 32]),
     /// A type that this version does not know. To be skipped.
     Unknown(u16),
 }
@@ -443,6 +451,15 @@ impl Message {
                 body.push(special.to_byte());
                 SPECIAL
             }
+            Self::Pair { name, share } => {
+                write_text(name, &mut body)?;
+                body.extend(share);
+                PAIR
+            }
+            Self::Proof(proof) => {
+                body.extend(proof);
+                PROOF
+            }
             Self::Unknown(_) => return Err(Error::Invalid("message type")),
         };
         let mut message = Vec::with_capacity(HEADER_LEN + body.len());
@@ -548,6 +565,11 @@ impl Message {
                 mode: Mode::read(&mut body)?,
             },
             SPECIAL => Self::Special(Special::from_byte(body.u8()?)?),
+            PAIR => Self::Pair {
+                name: read_text(&mut body)?,
+                share: body.array()?,
+            },
+            PROOF => Self::Proof(body.array()?),
             other => Self::Unknown(other),
         };
         Ok(Some((message, HEADER_LEN + len)))

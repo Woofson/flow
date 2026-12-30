@@ -1,0 +1,20 @@
+[package]
+name = "flow-pake"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aws-lc-sys.workspace = true
+
+# Not the workspace lints: aws-lc-rs has no safe function for this exchange, so that this
+# crate calls the C library below it. It does nothing else.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

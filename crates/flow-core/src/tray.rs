@@ -16,6 +16,8 @@ pub enum Status {
 /// What the user wants from the menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
+    /// Show a code for a new client. The icon does that itself, and the host hears nothing.
+    Pair,
     /// End this session, and wait for the next one.
     Disconnect,
     /// End the host.
@@ -58,10 +60,11 @@ impl Status {
 }
 
 impl Choice {
-    pub const ALL: [Self; 2] = [Self::Disconnect, Self::Stop];
+    pub const ALL: [Self; 3] = [Self::Pair, Self::Disconnect, Self::Stop];
 
     pub fn to_line(self) -> &'static str {
         match self {
+            Self::Pair => "pair",
             Self::Disconnect => "disconnect",
             Self::Stop => "stop",
         }
@@ -74,6 +77,7 @@ impl Choice {
     /// For the user.
     pub fn text(self) -> &'static str {
         match self {
+            Self::Pair => "Pair a new machine",
             Self::Disconnect => "Disconnect the client",
             Self::Stop => "Stop the host",
         }

@@ -82,6 +82,7 @@ impl<F: Fn(Choice) + Send + 'static> Tray for HostTray<F> {
         vec![
             status.into(),
             Separator,
+            item(Choice::Pair, true),
             item(Choice::Disconnect, self.status.is_connected()),
             item(Choice::Stop, true),
         ]

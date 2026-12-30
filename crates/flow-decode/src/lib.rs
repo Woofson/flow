@@ -3,7 +3,6 @@
 //! `docs/adr/0003-client-decoding.md`.
 
 mod bar;
-mod canvas;
 mod colour;
 mod decoder;
 mod error;

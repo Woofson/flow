@@ -4,18 +4,30 @@
 use std::{
     error::Error,
     io::{self, BufRead, BufReader, Read, Write},
+    net::SocketAddr,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
     thread,
     time::{Duration, Instant},
 };
 
 use flow_core::tray::{Choice, Status};
 
-use crate::{say, system::tray};
+use crate::{
+    say,
+    system::{self, tray},
+};
 
 /// Longer lines are no lines of ours.
 const LONGEST: u64 = 1000;
+/// The window has ended with an error, which nobody has seen.
+pub const NO_WINDOW: &str =
+    "it has stopped; try \"remote-host pair\" in a terminal, which says why";
 /// It takes the icon away by itself in this time. Windows would keep a dead one.
 const PATIENCE: Duration = Duration::from_secs(1);
 
@@ -27,9 +39,12 @@ pub struct Icon {
 }
 
 impl Icon {
-    pub fn start() -> io::Result<Self> {
+    pub fn start(settings: Option<&Path>, listen: SocketAddr) -> io::Result<Self> {
         let mut command = Command::new(std::env::current_exe()?);
-        command.arg("tray");
+        command.arg("tray").arg("--listen").arg(listen.to_string());
+        if let Some(settings) = settings {
+            command.arg("--settings").arg(settings);
+        }
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         tray::keep_apart(&mut command);
         let mut program = command.spawn()?;
@@ -111,15 +126,46 @@ fn lines<T>(input: impl Read) -> impl FnMut(fn(&str) -> Option<T>) -> Option<T> 
 }
 
 /// Runs in the program of the icon. Returns when the host is gone.
-pub fn run() -> Result<(), Box<dyn Error>> {
+pub fn run(settings: Option<PathBuf>, listen: Option<SocketAddr>) -> Result<(), Box<dyn Error>> {
+    let open = Arc::new(AtomicBool::new(false));
     let mut news = lines(io::stdin());
-    let choose = |choice: Choice| {
+    let choose = move |choice: Choice| {
+        if choice == Choice::Pair {
+            return pair(settings.clone(), listen, &open);
+        }
         // If the host is gone, so is this program soon.
         let mut output = io::stdout();
         let _ = writeln!(output, "{}", choice.to_line()).and_then(|()| output.flush());
     };
     tray::run(move || news(Status::from_line), choose)
         .map_err(|e| format!("the icon cannot be shown: {e}").into())
+}
+
+/// Opens the window for pairing, if there is none. Never waits: on an installed host, Windows
+/// asks the user first.
+fn pair(settings: Option<PathBuf>, listen: Option<SocketAddr>, open: &Arc<AtomicBool>) {
+    if open.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let done = open.clone();
+    let started = thread::Builder::new()
+        .name("pairing".into())
+        .spawn(move || {
+            let mut options = vec!["pair".into(), "--window".into()];
+            if let Some(settings) = settings {
+                options.extend(["--settings".into(), settings.into_os_string()]);
+            }
+            if let Some(listen) = listen {
+                options.extend(["--listen".into(), listen.to_string().into()]);
+            }
+            if let Err(e) = system::open_window(&options) {
+                let _ = tray::tell(&format!("The window for pairing cannot be opened: {e}"));
+            }
+            done.store(false, Ordering::Relaxed);
+        });
+    if started.is_err() {
+        open.store(false, Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]

@@ -872,7 +872,7 @@ impl Screen {
             let [red, green, blue] = if picture.is_some() {
                 [0.0; 3]
             } else {
-                look::VOID
+                flow_draw::theme::VOID
             };
             let empty = [vk::ClearValue {
                 color: vk::ClearColorValue {

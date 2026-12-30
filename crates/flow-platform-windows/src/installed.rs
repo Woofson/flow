@@ -289,8 +289,13 @@ fn gone(result: io::Result<()>) -> io::Result<()> {
 /// Runs this program again with the same options as administrator, for which Windows asks
 /// the user. Returns how that went.
 pub fn again_as_administrator() -> io::Result<u32> {
+    as_administrator(&std::env::args().skip(1).collect::<Vec<_>>())
+}
+
+/// The same with other options.
+pub fn as_administrator(options: &[String]) -> io::Result<u32> {
     let program = HSTRING::from(std::env::current_exe()?.as_path());
-    let options: Vec<_> = std::env::args().skip(1).map(|word| quoted(&word)).collect();
+    let options: Vec<_> = options.iter().map(|word| quoted(word)).collect();
     let options = HSTRING::from(options.join(" "));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,

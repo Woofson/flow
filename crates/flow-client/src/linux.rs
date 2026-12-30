@@ -1,6 +1,6 @@
 //! What only Linux clients need.
 
-pub use flow_platform_linux::{now, private_files::*, sound::Speaker};
+pub use flow_platform_linux::{host_name, now, private_files::*, sound::Speaker};
 
 /// Whether this client can play sound.
 pub const SOUND: bool = true;

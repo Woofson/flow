@@ -17,9 +17,12 @@ path = "src/main.rs"
 clap.workspace = true
 ctrlc.workspace = true
 flow-core.workspace = true
+flow-draw.workspace = true
 flow-encode.workspace = true
 flow-proto.workspace = true
+softbuffer.workspace = true
 tokio.workspace = true
+winit.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 flow-platform-linux.workspace = true

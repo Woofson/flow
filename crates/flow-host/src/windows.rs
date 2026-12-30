@@ -5,7 +5,7 @@ use std::{
     fs::File,
     io::{self, Read},
     os::windows::io::AsHandle,
-    process::Command,
+    process::{Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -31,6 +31,7 @@ use flow_platform_windows::{
     desktop::{self, CoverWatch, Lock, LockWatch, Watch, session_ends},
     duplicate::Duplicate,
     gpu::Gpu,
+    installed,
     layout::use_only_virtual,
     main_screen,
     manager::{Manager, Question, beat, end_if_it_hangs},
@@ -904,4 +905,43 @@ fn capture(screen: &str, options: &Options, stopped: &Receiver<()>) -> Result<()
         picture.finish()?;
     }
     Ok(())
+}
+
+/// Windows says this if the user does not allow something: `ERROR_CANCELLED`.
+const NOT_ALLOWED: i32 = 1223;
+
+/// Runs this program with other options, and waits until its window is closed. The keys of an
+/// installed host need an administrator, for whom Windows asks.
+pub fn open_window(options: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
+    if installed::is_this() && !is_administrator() {
+        let options: Vec<_> = options
+            .iter()
+            .map(|word| word.to_string_lossy().into_owned())
+            .collect();
+        return match installed::as_administrator(&options) {
+            Err(e) if e.raw_os_error() == Some(NOT_ALLOWED) => Ok(()),
+            Ok(0) => Ok(()),
+            Ok(_) => Err(crate::icon::NO_WINDOW.into()),
+            Err(e) => Err(e.into()),
+        };
+    }
+    let mut command = Command::new(std::env::current_exe()?);
+    command.args(options).stdin(Stdio::null());
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    tray::keep_apart(&mut command);
+    let end = command.spawn()?.wait()?;
+    end.success()
+        .then_some(())
+        .ok_or(crate::icon::NO_WINDOW.into())
+}
+
+/// The program was started without a terminal of its own, or only got one from Windows.
+pub fn prepare_window() {
+    tray::leave_terminal();
+}
+
+/// Gives a window the icon of this program.
+pub fn known_window(about: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+    let picture = flow_core::logo::icon(32, true);
+    about.with_window_icon(winit::window::Icon::from_rgba(picture, 32, 32).ok())
 }

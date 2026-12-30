@@ -1,6 +1,15 @@
 //! Remote Flow host agent: streams a virtual display to a client, or records it to a file.
 
-use std::{error::Error, net::SocketAddr, path::PathBuf, process::ExitCode};
+use std::{
+    error::Error,
+    net::SocketAddr,
+    path::PathBuf,
+    process::ExitCode,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use clap::{Args, Parser, Subcommand};
 use flow_core::{display::DisplayMode, identity::Fingerprint, link::NetworkEnd, rights::Rights};
@@ -15,6 +24,8 @@ mod linux;
 #[cfg(windows)]
 mod manage;
 mod network;
+mod pair_window;
+mod pairing;
 mod record;
 mod recording;
 mod serve;
@@ -40,6 +51,8 @@ enum Command {
     Serve(ServeArgs),
     /// Show the key of this host, which its clients need.
     Key(KeyArgs),
+    /// Show a code that lets a new client in. The host has to be running.
+    Pair(PairArgs),
     /// Let a client connect from now on, or change its name and what it may do.
     Approve(ApproveArgs),
     /// Do not let a client connect any more. A running session ends.
@@ -76,7 +89,7 @@ enum Command {
     },
     /// Started by the host itself: shows its icon.
     #[command(hide = true)]
-    Tray,
+    Tray(TrayArgs),
     /// Started by the host itself, with the same options: the part that talks to the
     /// network.
     #[command(hide = true)]
@@ -164,6 +177,32 @@ struct ApproveArgs {
 }
 
 #[derive(Args)]
+struct PairArgs {
+    /// A name for the client, such as "laptop". Normally the one that it has for itself.
+    name: Option<String>,
+    /// What it may do besides watching, as for `approve`.
+    #[arg(long)]
+    may: Option<Rights>,
+    /// Started by the icon: shows the code in a window.
+    #[arg(long, hide = true, conflicts_with_all = ["name", "may"])]
+    window: bool,
+    /// Where the host listens, for the address in the window.
+    #[arg(long, hide = true, requires = "window")]
+    listen: Option<SocketAddr>,
+    #[command(flatten)]
+    keys: KeyArgs,
+}
+
+#[derive(Args)]
+struct TrayArgs {
+    /// Where the host listens.
+    #[arg(long)]
+    listen: Option<SocketAddr>,
+    #[command(flatten)]
+    keys: KeyArgs,
+}
+
+#[derive(Args)]
 struct ForgetArgs {
     /// The key of the client.
     client: Fingerprint,
@@ -216,6 +255,8 @@ impl ServeArgs {
             test_picture: self.test_picture,
             key_test: self.key_test,
             icon: !self.no_icon,
+            settings: self.keys.settings.clone(),
+            listen: self.listen,
             view_only: self.view_only,
             beat: || {},
             hands_over: || false,
@@ -280,12 +321,13 @@ impl CaptureArgs {
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Key(args) => show_key(args),
+        Command::Pair(args) => pair(args),
         Command::Approve(args) => approve(&args),
         Command::Forget(args) => forget(&args),
         Command::Clients(args) => list_clients(args),
         Command::AddToMenu(args) => add_to_menu(&args),
         Command::RemoveFromMenu => remove_from_menu(),
-        Command::Tray => icon::run(),
+        Command::Tray(args) => icon::run(args.keys.settings, args.listen),
         Command::Network(args) => run_network(args),
         #[cfg(windows)]
         Command::Install(args) => setup::install(&args),
@@ -333,6 +375,35 @@ fn run_network(args: NetworkArgs) -> Result<(), Box<dyn Error>> {
 
 fn show_key(args: KeyArgs) -> Result<(), Box<dyn Error>> {
     println!("{}", Keys::new(args.settings)?.identity()?.fingerprint());
+    Ok(())
+}
+
+fn pair(args: PairArgs) -> Result<(), Box<dyn Error>> {
+    let keys = Keys::new(args.keys.settings)?;
+    if args.window {
+        system::prepare_window();
+        return pair_window::run(&keys, args.listen);
+    }
+    if args.name.as_deref().is_some_and(|n| !keys::is_name(n)) {
+        return Err(keys::NOT_A_NAME.into());
+    }
+    let wishes = pairing::Wishes {
+        name: args.name,
+        rights: args.may,
+    };
+    let desk = pairing::Desk::open(&keys, system::host_name(), wishes)?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let wanted = stop.clone();
+    ctrlc::set_handler(move || wanted.store(true, Ordering::Relaxed))?;
+    println!("The code is {}", desk.code());
+    say("type it on the other computer within 2 minutes: remote-client pair ADDRESS");
+    say("the host has to be running; Ctrl+C stops this");
+    let guest = desk.wait(|| stop.load(Ordering::Relaxed))?;
+    say(&format!(
+        "paired with \"{}\", which may connect: {}",
+        guest.name, guest.rights
+    ));
+    say(&format!("its key is {}", guest.key));
     Ok(())
 }
 

@@ -165,6 +165,14 @@ fn stream_messages() {
             Message::Special(Special::CtrlAltDel),
             include_str!("samples/special.hex"),
         ),
+        (
+            Message::Pair {
+                name: "z13".into(),
+                share: std::array::from_fn(|n| n as u8),
+            },
+            include_str!("samples/pair.hex"),
+        ),
+        (Message::Proof([7; 32]), include_str!("samples/proof.hex")),
     ] {
         let sample = bytes(sample);
         assert_eq!(message.to_bytes().unwrap(), sample);

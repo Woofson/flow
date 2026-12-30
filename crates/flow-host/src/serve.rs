@@ -21,6 +21,10 @@ pub struct Options {
     pub key_test: bool,
     /// Show an icon with a menu.
     pub icon: bool,
+    /// Where the icon finds the keys, instead of the usual place.
+    pub settings: Option<std::path::PathBuf>,
+    /// Where the network part listens, for the icon.
+    pub listen: std::net::SocketAddr,
     /// Clients cannot use the mouse and keyboard, whatever the network part says.
     pub view_only: bool,
     /// Called again and again, for somebody who wants to know that this still works.
@@ -42,7 +46,10 @@ pub fn serve(
     stopped: &Receiver<()>,
     mut run: impl FnMut(&mut Show, &mut dyn FnMut() -> bool) -> Result<End, Box<dyn Error>>,
 ) -> Result<bool, Box<dyn Error>> {
-    let icon = options.icon.then(Icon::start).transpose();
+    let icon = options
+        .icon
+        .then(|| Icon::start(options.settings.as_deref(), options.listen))
+        .transpose();
     let icon = icon.unwrap_or_else(|e| {
         say(&format!("there is no icon: {e}"));
         None
@@ -67,7 +74,7 @@ pub fn serve(
             match icon.as_ref().and_then(Icon::choice) {
                 Some(Choice::Stop) => (quit, chosen) = (true, true),
                 Some(Choice::Disconnect) => leave = true,
-                None => {}
+                Some(Choice::Pair) | None => {}
             }
             quit || leave
         };

@@ -91,7 +91,14 @@ fn control_messages() {
             refresh_hz: random.next() as u16,
         };
         let number = random.next() as u32;
-        let mut data = match random.below(16) {
+        let mut data = match random.below(18) {
+            17 => Message::Proof([number as u8; 32]).to_bytes().unwrap(),
+            16 => Message::Pair {
+                name: "ø".repeat(random.below(99)),
+                share: [number as u8; 32],
+            }
+            .to_bytes()
+            .unwrap(),
             15 => Message::Special(special(number.is_multiple_of(2)))
                 .to_bytes()
                 .unwrap(),
@@ -176,7 +183,9 @@ fn control_messages() {
                 Message::Hello { capabilities, .. } => {
                     assert!(capabilities.len() <= MAX_CAPABILITIES);
                 }
-                Message::Refused { reason: text } | Message::About { name: text } => {
+                Message::Refused { reason: text }
+                | Message::About { name: text }
+                | Message::Pair { name: text, .. } => {
                     assert!(text.len() <= MAX_TEXT);
                 }
                 Message::Numbers(numbers) => assert!(numbers.frames.len() <= MAX_TIMES),
@@ -188,6 +197,7 @@ fn control_messages() {
                 | Message::Held(_)
                 | Message::Covered(_)
                 | Message::Special(_)
+                | Message::Proof(_)
                 | Message::Ping { .. }
                 | Message::Pong { .. }
                 | Message::Start { .. }

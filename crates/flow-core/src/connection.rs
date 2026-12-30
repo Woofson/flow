@@ -18,7 +18,7 @@ use flow_proto::{
 use quinn::{
     ConnectionError, Endpoint, EndpointConfig, SendDatagramError, TokioRuntime, TransportConfig,
     TransportErrorCode, VarInt,
-    crypto::rustls::{QuicClientConfig, QuicServerConfig},
+    crypto::rustls::{HandshakeData, QuicClientConfig, QuicServerConfig},
 };
 use rustls::{
     AlertDescription, CertificateError, DigitallySignedStruct, DistinguishedName, SignatureScheme,
@@ -48,6 +48,10 @@ use crate::{
 };
 
 const PROTOCOL: &[u8] = b"flow";
+/// For a client that has the code of a host, and nothing else yet.
+const PAIRING: &[u8] = b"flow-pair";
+/// Ends a connection with a client that is not approved.
+const NOT_APPROVED: u32 = 1;
 /// From the first packet until both sides have said hello.
 const SETUP_LIMIT: Duration = Duration::from_secs(5);
 /// Without any sign of life for this long, the connection is over.
@@ -72,6 +76,8 @@ pub enum Error {
     TimedOut,
     /// Seen by a client: the host has not approved this client.
     NotApproved,
+    /// Seen by a client: the host shows no code.
+    NotPairing,
     /// Seen by a host: this client is not approved. It claims to have this key, and
     /// was turned away before it had to prove that.
     UnknownClient(Fingerprint),
@@ -99,6 +105,7 @@ impl fmt::Display for Error {
             Self::Address(error) => write!(f, "cannot use this address: {error}"),
             Self::TimedOut => write!(f, "the other computer did not answer in time"),
             Self::NotApproved => write!(f, "the host has not approved this computer"),
+            Self::NotPairing => write!(f, "the host does not show a code at the moment"),
             Self::UnknownClient(key) => write!(f, "a client that is not approved, key {key}"),
             Self::WrongHost(key) => write!(f, "this is another host than expected, key {key}"),
             Self::Refused(reason) => write!(f, "refused: {reason}"),
@@ -131,10 +138,21 @@ impl std::error::Error for Error {}
 impl From<ConnectionError> for Error {
     fn from(error: ConnectionError) -> Self {
         let denied = TransportErrorCode::crypto(AlertDescription::AccessDenied.into());
+        let other = TransportErrorCode::crypto(AlertDescription::NoApplicationProtocol.into());
         match error {
             ConnectionError::TimedOut => Self::TimedOut,
             ConnectionError::Reset => Self::Forgotten,
             ConnectionError::ConnectionClosed(close) if close.error_code == denied => {
+                Self::NotApproved
+            }
+            ConnectionError::ConnectionClosed(close) if close.error_code == other => {
+                Self::NotPairing
+            }
+            // The host itself sees it like this.
+            ConnectionError::TransportError(e) if e.code == other => Self::NotPairing,
+            ConnectionError::ApplicationClosed(close)
+                if close.error_code == VarInt::from_u32(NOT_APPROVED) =>
+            {
                 Self::NotApproved
             }
             error => Self::Lost(error),
@@ -184,14 +202,33 @@ pub struct Session {
     pub datagrams: Datagrams,
 }
 
+/// A connection on which only pairing is possible. The other side has shown its key, and is
+/// not approved for that.
+pub struct Stranger {
+    pub key: Fingerprint,
+    pub address: SocketAddr,
+    pub sender: Sender,
+    pub receiver: Receiver,
+    pub datagrams: Datagrams,
+}
+
+/// Who has come to a host.
+pub enum Visit {
+    Session(Session),
+    Pairing(Stranger),
+}
+
 /// What a client is offered, or `None` if it is not approved.
 type Offers = dyn Fn(&Fingerprint) -> Option<Offer> + Send + Sync;
+/// Whether the host shows a code.
+type Pairs = dyn Fn() -> bool + Send + Sync;
 
 /// Waits for clients.
 pub struct Host {
     endpoint: Endpoint,
     identity: Identity,
     offers: Arc<Offers>,
+    pairs: Arc<Pairs>,
 }
 
 impl Host {
@@ -216,13 +253,21 @@ impl Host {
         offers: impl Fn(&Fingerprint) -> Option<Offer> + Send + Sync + 'static,
     ) -> Result<Self, Error> {
         let offers: Arc<Offers> = Arc::new(offers);
-        let (config, _) = host_config(&identity, &offers);
+        let (config, _) = host_config(&identity, &offers, false);
         let endpoint = Endpoint::server(config, address).map_err(Error::Address)?;
         Ok(Self {
             endpoint,
             identity,
             offers,
+            pairs: Arc::new(|| false),
         })
+    }
+
+    /// Lets everybody in for pairing, and for nothing else, while `pairs` says so. It is
+    /// asked again for every connection.
+    pub fn pairs_while(mut self, pairs: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.pairs = Arc::new(pairs);
+        self
     }
 
     pub fn address(&self) -> Result<SocketAddr, Error> {
@@ -232,7 +277,7 @@ impl Host {
     /// The next computer that tries to connect. `None` after `close`.
     pub async fn next(&self) -> Option<Attempt> {
         let incoming = self.endpoint.accept().await?;
-        let (config, claimed) = host_config(&self.identity, &self.offers);
+        let (config, claimed) = host_config(&self.identity, &self.offers, (self.pairs)());
         Some(Attempt {
             incoming,
             config,
@@ -261,9 +306,17 @@ impl Attempt {
         self.incoming.remote_address()
     }
 
-    /// Lets the client in if it is approved. Run this in a task of its own: a client
-    /// can take its time, and must not hold up others.
+    /// As [`Self::meet`], for hosts that do not pair.
     pub async fn finish(self) -> Result<Session, Error> {
+        match self.meet().await? {
+            Visit::Session(session) => Ok(session),
+            Visit::Pairing(_) => Err(Error::Protocol("pairing")),
+        }
+    }
+
+    /// Lets the client in if it is approved, or if it wants to pair and may. Run this in a
+    /// task of its own: a client can take its time, and must not hold up others.
+    pub async fn meet(self) -> Result<Visit, Error> {
         let Self {
             incoming,
             config,
@@ -273,8 +326,18 @@ impl Attempt {
         let setup = async {
             let connection = incoming.accept_with(Arc::new(config))?.await?;
             let key = peer_key(&connection)?;
-            // The list may have changed since the check.
-            let offer = offers(&key).ok_or(Error::UnknownClient(key))?;
+            if protocol(&connection).as_deref() == Some(PAIRING) {
+                let (send, receive) = connection.accept_bi().await?;
+                return Ok(Visit::Pairing(Stranger::new(
+                    connection, key, send, receive,
+                )));
+            }
+            // The list may have changed since the check, which also lets everybody in while
+            // the host pairs.
+            let Some(offer) = offers(&key) else {
+                connection.close(VarInt::from_u32(NOT_APPROVED), b"");
+                return Err(Error::UnknownClient(key));
+            };
             let (send, receive) = connection.accept_bi().await?;
             let (mut sender, mut receiver) = (Sender(send), Receiver::new(receive));
             let (version, capabilities) = receiver.hello().await?;
@@ -291,13 +354,19 @@ impl Attempt {
                 return Err(Error::Version(version));
             }
             sender.send(&offer.hello()).await?;
-            Session::new(connection, &offer, sender, receiver, version, capabilities)
+            let session = Session::new(connection, &offer, sender, receiver, version, capabilities);
+            session.map(Visit::Session)
         };
         let result = timeout(SETUP_LIMIT, setup)
             .await
             .unwrap_or(Err(Error::TimedOut));
         result.map_err(|error| claimed.take().map_or(error, Error::UnknownClient))
     }
+}
+
+fn protocol(connection: &quinn::Connection) -> Option<Vec<u8>> {
+    let data = connection.handshake_data()?;
+    data.downcast::<HandshakeData>().ok()?.protocol
 }
 
 /// Who the other side is, which it has proved.
@@ -316,6 +385,51 @@ fn client_socket(address: SocketAddr) -> io::Result<UdpSocket> {
     Ok(socket)
 }
 
+fn client_endpoint(address: SocketAddr) -> Result<Endpoint, Error> {
+    let any = match address {
+        SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
+        SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
+    };
+    let socket = client_socket(any).map_err(Error::Address)?;
+    let runtime = Arc::new(TokioRuntime);
+    Endpoint::new(EndpointConfig::default(), None, socket, runtime).map_err(Error::Address)
+}
+
+/// Connects to whatever host is at `address`, only for pairing. Its key says nothing until
+/// it has shown that it knows the code.
+pub async fn connect_to_pair(address: SocketAddr, identity: &Identity) -> Result<Stranger, Error> {
+    let endpoint = client_endpoint(address)?;
+    let (config, _) = client_config_for(identity, PAIRING, |_| true, provider());
+    let connecting = endpoint.connect_with(config, address, "flow");
+    let connection = connecting.map_err(|_| Error::Protocol("address"))?.await?;
+    let key = peer_key(&connection)?;
+    let (send, receive) = connection.open_bi().await?;
+    Ok(Stranger::new(connection, key, send, receive))
+}
+
+impl Stranger {
+    fn new(
+        connection: quinn::Connection,
+        key: Fingerprint,
+        send: quinn::SendStream,
+        receive: quinn::RecvStream,
+    ) -> Self {
+        Self {
+            key,
+            address: connection.remote_address(),
+            sender: Sender(send),
+            receiver: Receiver::new(receive),
+            datagrams: Datagrams(connection),
+        }
+    }
+
+    /// Sends the last message, and ends the connection when the other side has read it or
+    /// takes too long.
+    pub async fn end(mut self, message: &Message) {
+        self.sender.last(message, &self.datagrams).await;
+    }
+}
+
 /// Connects to the host at `address`, which must have the key `host`. Has to be called
 /// within a Tokio runtime.
 pub async fn connect(
@@ -324,14 +438,7 @@ pub async fn connect(
     identity: &Identity,
     offer: &Offer,
 ) -> Result<Session, Error> {
-    let any = match address {
-        SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
-        SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
-    };
-    let socket = client_socket(any).map_err(Error::Address)?;
-    let runtime = Arc::new(TokioRuntime);
-    let endpoint = Endpoint::new(EndpointConfig::default(), None, socket, runtime);
-    let endpoint = endpoint.map_err(Error::Address)?;
+    let endpoint = client_endpoint(address)?;
     let (config, other) = client_config(identity, host, provider());
     let setup = async {
         // The name is not used, because the key says who the host is.
@@ -397,8 +504,12 @@ impl Sender {
         let fits = |end: &usize| reason.is_char_boundary(*end);
         let end = (0..=reason.len().min(MAX_TEXT)).rev().find(fits);
         let reason = reason[..end.unwrap_or(0)].to_owned();
+        self.last(&Message::Refused { reason }, datagrams).await;
+    }
+
+    async fn last(&mut self, message: &Message, datagrams: &Datagrams) {
         let farewell = async {
-            if self.send(&Message::Refused { reason }).await.is_ok() {
+            if self.send(message).await.is_ok() {
                 let _ = self.0.finish();
                 let _ = self.0.stopped().await;
             }
@@ -627,11 +738,16 @@ fn provider() -> CryptoProvider {
 }
 
 /// A new one for every connection, so that each can tell which key it turned away.
-fn host_config(identity: &Identity, offers: &Arc<Offers>) -> (quinn::ServerConfig, Rejected) {
+/// While the host `pairs`, everybody gets this far, and is looked at again afterwards.
+fn host_config(
+    identity: &Identity,
+    offers: &Arc<Offers>,
+    pairs: bool,
+) -> (quinn::ServerConfig, Rejected) {
     let rejected = Rejected::default();
     let offers = Arc::clone(offers);
     let check = Check {
-        accept: Box::new(move |key| offers(key).is_some()),
+        accept: Box::new(move |key| pairs || offers(key).is_some()),
         rejected: rejected.clone(),
     };
     let mut tls = rustls::ServerConfig::builder_with_provider(provider().into())
@@ -642,6 +758,9 @@ fn host_config(identity: &Identity, offers: &Arc<Offers>) -> (quinn::ServerConfi
             identity.key.clone(),
         )));
     tls.alpn_protocols = vec![PROTOCOL.to_vec()];
+    if pairs {
+        tls.alpn_protocols.push(PAIRING.to_vec());
+    }
     // A resumed session would skip the check, and let a removed client in again.
     tls.send_tls13_tickets = 0;
     tls.session_storage = Arc::new(NoServerSessionStorage {});
@@ -658,9 +777,18 @@ fn client_config(
     host: Fingerprint,
     provider: CryptoProvider,
 ) -> (quinn::ClientConfig, Rejected) {
+    client_config_for(identity, PROTOCOL, move |key| *key == host, provider)
+}
+
+fn client_config_for(
+    identity: &Identity,
+    protocol: &[u8],
+    accept: impl Fn(&Fingerprint) -> bool + Send + Sync + 'static,
+    provider: CryptoProvider,
+) -> (quinn::ClientConfig, Rejected) {
     let rejected = Rejected::default();
     let check = Check {
-        accept: Box::new(move |key| *key == host),
+        accept: Box::new(accept),
         rejected: rejected.clone(),
     };
     let mut tls = rustls::ClientConfig::builder_with_provider(provider.into())
@@ -671,7 +799,7 @@ fn client_config(
         .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(
             identity.key.clone(),
         )));
-    tls.alpn_protocols = vec![PROTOCOL.to_vec()];
+    tls.alpn_protocols = vec![protocol.to_vec()];
     tls.resumption = Resumption::disabled();
     let tls = QuicClientConfig::try_from(tls).expect("the provider has the first cipher");
     let mut config = quinn::ClientConfig::new(Arc::new(tls));

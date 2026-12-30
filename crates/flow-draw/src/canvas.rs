@@ -2,8 +2,6 @@
 
 use ab_glyph::{Font, FontRef, Glyph, PxScale, ScaleFont, point};
 
-use crate::error::Error;
-
 /// Red, green and blue, from 0 to 1, as they are on the screen.
 pub type Colour = [f32; 3];
 
@@ -163,15 +161,21 @@ pub struct Fonts {
     numbers: FontRef<'static>,
 }
 
+impl Default for Fonts {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Fonts {
-    pub fn new() -> Result<Self, Error> {
-        let read =
-            |bytes| FontRef::try_from_slice(bytes).map_err(|_| Error::Missing("a font is broken"));
-        Ok(Self {
-            words: read(include_bytes!("../fonts/Inter-Medium.ttf"))?,
-            titles: read(include_bytes!("../fonts/Inter-SemiBold.ttf"))?,
-            numbers: read(include_bytes!("../fonts/JetBrainsMono-Regular.ttf"))?,
-        })
+    pub fn new() -> Self {
+        // They do not change after the program is built, and the tests read them too.
+        let read = |bytes| FontRef::try_from_slice(bytes).expect("the fonts are whole");
+        Self {
+            words: read(include_bytes!("../fonts/Inter-Medium.ttf")),
+            titles: read(include_bytes!("../fonts/Inter-SemiBold.ttf")),
+            numbers: read(include_bytes!("../fonts/JetBrainsMono-Regular.ttf")),
+        }
     }
 
     pub fn words(&self, size: f32) -> Letters<'_> {
@@ -387,7 +391,7 @@ mod tests {
 
     #[test]
     fn long_text_is_broken_between_words() {
-        let fonts = Fonts::new().unwrap();
+        let fonts = Fonts::new();
         let mono = fonts.numbers(10.0);
         let room = |letters: usize| mono.width(&"x".repeat(letters)) + 0.1;
         assert_eq!(mono.wrap("one two three", room(7), 9), ["one two", "three"]);
@@ -405,7 +409,7 @@ mod tests {
     #[test]
     fn letters_have_the_size_that_css_gives_them() {
         // Every letter of this font is 0.6 em wide.
-        let width = Fonts::new().unwrap().numbers(20.0).width("abc");
+        let width = Fonts::new().numbers(20.0).width("abc");
         assert!((width - 36.0).abs() < 0.1, "{width}");
     }
 

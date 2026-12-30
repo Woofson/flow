@@ -4,8 +4,10 @@ members = [
     "crates/flow-client",
     "crates/flow-core",
     "crates/flow-decode",
+    "crates/flow-draw",
     "crates/flow-encode",
     "crates/flow-host",
+    "crates/flow-pake",
     "crates/flow-platform-linux",
     "crates/flow-platform-windows",
     "crates/flow-proto",
@@ -23,13 +25,17 @@ publish = false
 [workspace.dependencies]
 flow-core = { path = "crates/flow-core" }
 flow-decode = { path = "crates/flow-decode" }
+flow-draw = { path = "crates/flow-draw" }
 flow-encode = { path = "crates/flow-encode" }
+flow-pake = { path = "crates/flow-pake" }
 flow-platform-linux = { path = "crates/flow-platform-linux" }
 flow-platform-windows = { path = "crates/flow-platform-windows" }
 flow-proto = { path = "crates/flow-proto" }
 image-webp = "0.2"
 ab_glyph = { version = "0.2", default-features = false, features = ["std"] }
 aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys"] }
+# The same one that aws-lc-rs uses.
+aws-lc-sys = { version = "0.48", default-features = false }
 ash = "0.38"
 ash-window = "0.13"
 clap = { version = "4", features = ["derive"] }
@@ -51,6 +57,7 @@ rustix = { version = "1", features = ["event", "fs", "process", "system", "time"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 socket2 = "0.6"
+softbuffer = { version = "0.4", default-features = false, features = ["wayland", "wayland-dlopen"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
@@ -63,6 +70,6 @@ winit = { version = "0.30", default-features = false, features = ["rwh_06", "way
 zbus = { version = "6", default-features = false, features = ["tokio"] }
 x11rb = { version = "0.14", default-features = false, features = ["randr"] }
 
-# Crates that need unsafe code (only platform, encode and decode may) opt out one by one.
+# Crates that need unsafe code (only platform, encode, decode and pake may) opt out one by one.
 [workspace.lints.rust]
 unsafe_code = "deny"

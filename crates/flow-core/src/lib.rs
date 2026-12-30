@@ -15,6 +15,7 @@ pub mod latest;
 pub mod link;
 pub mod live;
 pub mod logo;
+pub mod pairing;
 pub mod picture;
 pub mod place;
 mod resample;

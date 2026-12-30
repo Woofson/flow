@@ -16,7 +16,7 @@ use std::{
 };
 
 use flow_core::{
-    connection::{Datagrams, Host, Offer, Session},
+    connection::{Datagrams, Host, Offer, Session, Visit},
     identity::Fingerprint,
     link::{NetworkEnd, Nudge, ScreenEnd},
     live::{Ended, Live, NOBODY, Now, Report},
@@ -26,7 +26,7 @@ use tokio::sync::Semaphore;
 
 use crate::{
     keys::{Client, Keys},
-    say, system,
+    pairing, say, system,
 };
 
 /// Connections that are being set up at once. Others have to try again.
@@ -132,7 +132,9 @@ fn listen(
     // cannot be read lets nobody in.
     let (list, all) = (keys.clone(), offer.clone());
     let offers = move |key: &Fingerprint| Some(find(&list, *key).ok()??.rights.limit(&all));
-    let host = Arc::new(Host::listen_with(options.listen, identity, offers)?);
+    let host = Host::listen_with(options.listen, identity, offers)?;
+    let list = keys.clone();
+    let host = Arc::new(host.pairs_while(move || pairing::is_open(&list)));
     say(&format!("this host has the key {name}"));
     say(&format!("approved clients: {count}"));
     say(&format!("listening on {}", host.address()?));
@@ -141,6 +143,7 @@ fn listen(
     let (ready, clients) = mpsc::channel();
     let accepting = runtime.spawn(accept(
         host.clone(),
+        keys.clone(),
         ready,
         options.max_bits,
         end.nobody(),
@@ -230,6 +233,7 @@ type Current = Arc<Mutex<Option<(Fingerprint, Datagrams)>>>;
 
 async fn accept(
     host: Arc<Host>,
+    keys: Keys,
     ready: mpsc::Sender<Live>,
     max_bits: u32,
     nobody: Arc<AtomicBool>,
@@ -246,14 +250,19 @@ async fn accept(
             continue;
         };
         let (current, log, ready) = (current.clone(), log.clone(), ready.clone());
-        let (nudge, nobody) = (nudge.clone(), nobody.clone());
+        let (nudge, nobody, keys) = (nudge.clone(), nobody.clone(), keys.clone());
         tokio::spawn(async move {
-            let result = attempt.finish().await;
-            drop(place);
+            let result = attempt.meet().await;
             let session = match result {
-                Ok(session) => session,
+                Ok(Visit::Session(session)) => session,
+                Ok(Visit::Pairing(guest)) => {
+                    let key = guest.key;
+                    let what = pairing::relay(&keys, guest).await;
+                    return log.say(&format!("{address} {what}, key {key}"));
+                }
                 Err(error) => return log.say(&format!("{address} turned away: {error}")),
             };
+            drop(place);
             let key = session.peer.key;
             if nobody.load(Ordering::Relaxed) {
                 session.refuse(NOBODY).await;

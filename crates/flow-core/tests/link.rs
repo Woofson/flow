@@ -1144,18 +1144,23 @@ async fn a_removed_client_is_gone_at_once() {
                 .then(|| "this computer was removed".to_owned())
         });
         let relay = task::spawn_blocking(move || live.relay(&end, "me").unwrap().0);
-        // Only this one reads what it is told.
-        let reading = polite.then(|| {
-            tokio::spawn(async move {
+        // Only the polite one reads what it is told. The other one keeps its end open, because
+        // closing that would end the session too.
+        let mut receiver = client.receiver;
+        let (reading, _unread) = if polite {
+            let reading = tokio::spawn(async move {
                 loop {
-                    match client.receiver.next().await {
+                    match receiver.next().await {
                         Ok(Message::Refused { reason }) => return reason,
                         Ok(_) => {}
                         Err(e) => return e.to_string(),
                     }
                 }
-            })
-        });
+            });
+            (Some(reading), None)
+        } else {
+            (None, Some(receiver))
+        };
         let steps = task::spawn_blocking(move || {
             first.wait_for(|m| matches!(m, ToScreen::Start(_)));
             hands.key(30, true);

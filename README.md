@@ -77,16 +77,23 @@ remote-host capture --test-picture --mode 1920x1080@60 --seconds 30 --output tes
 ```
 
 To see it live, start a client on Linux or Windows. It also needs FFmpeg 9 and clang to
-build. The host has to approve the key of each client once:
+build. The host and the client have to get to know each other once, with a code that the host shows:
 
 ```sh
 cargo build --release -p flow-client
-remote-client key                               # on the client
-remote-host approve CLIENT_KEY laptop           # on the host
-remote-host key                                 # on the host
 remote-host serve --listen 0.0.0.0:47600        # on the host
-remote-client connect HOST_ADDRESS:47600 --key HOST_KEY
+remote-host pair                                # on the host, in another terminal
+remote-client pair HOST_ADDRESS                 # on the client, asks for the code
+remote-client connect HOST_NAME                 # from then on, this is enough
 ```
+
+Instead of `remote-host pair`, you can pick "Pair a new machine" in the menu of the host's icon. Its
+window shows the code, and what the new machine may do. An installed host asks for an administrator.
+
+The code works once, for 2 minutes, and ends after 3 wrong tries. Nobody else can use it, not even
+somebody who listens or sits in between. `remote-host pair laptop --may watch` gives the client a
+name and says what it may do. `remote-client machines` lists the hosts that the client knows. You can
+also exchange the keys by hand, with `remote-host approve` and `remote-client connect --key`.
 
 The host's screen gets the size of your window, and follows when you change that. The button with
 the screen in the toolbar opens a menu with other choices: the size of your monitor, or a fixed one.
@@ -154,7 +161,7 @@ firewall of Windows: allow `C:\Program Files\Remote Host\remote-host.exe` there 
 that should connect. `remote-host install --help` shows the options. To change them, install again.
 
 - The installed host has a key and a list of clients of its own. `--keys-from FOLDER` takes over those
-  of another folder. Use the installed program to approve clients, in a terminal that runs as
+  of another folder. Use the installed program to pair and to approve clients, in a terminal that runs as
   administrator.
 - Stopping the host from its icon lasts until Windows starts again, or until you start **Remote Host**
   in the Start menu.
