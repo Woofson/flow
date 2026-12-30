@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use flow_proto::{
     assemble::Assembler,
-    control::{Capability, Cover, HostTimes, Message, Mode, Numbers, Pointer, Special, Version},
+    control::{
+        Capability, Cover, HostTimes, Message, Mode, Numbers, Pointer, Special, System, Version,
+    },
     input::{At, Button, Input, Motion},
     sound,
     video::{FrameInfo, Packet, Packetizer, Profile},
@@ -185,6 +187,10 @@ fn messages_for_people() {
     let about = Message::About {
         name: "griffon".into(),
     };
+    let system = Message::System(System {
+        kind: System::WINDOWS,
+        name: "Windows 11".into(),
+    });
     let times = |number, capture, encode| HostTimes {
         number,
         capture,
@@ -199,6 +205,7 @@ fn messages_for_people() {
     });
     for (message, sample) in [
         (about, include_str!("samples/about.hex")),
+        (system, include_str!("samples/system.hex")),
         (numbers, include_str!("samples/numbers.hex")),
     ] {
         let sample = bytes(sample);

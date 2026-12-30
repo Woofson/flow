@@ -138,6 +138,7 @@ async fn client(host: &Running, identity: &Identity, lose_start: bool) -> Client
                     }
                     Event::Trouble(_)
                     | Event::Name(_)
+                    | Event::System(_)
                     | Event::Numbers(_)
                     | Event::Rate(_)
                     | Event::Pointer(_)

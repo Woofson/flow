@@ -868,11 +868,11 @@ impl Screen {
                     &barriers,
                 );
             }
-            // Black next to a picture, and the dark grey of Remote without one.
+            // Black next to a picture, and the background of Remote without one.
             let [red, green, blue] = if picture.is_some() {
                 [0.0; 3]
             } else {
-                flow_draw::theme::VOID
+                flow_draw::theme::theme().void
             };
             let empty = [vk::ClearValue {
                 color: vk::ClearColorValue {

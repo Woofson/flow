@@ -20,8 +20,10 @@ use machines::{Machine, Machines};
 mod board;
 mod control;
 mod hold;
+mod icons;
 mod key_test;
 mod keys;
+mod light;
 #[cfg(target_os = "linux")]
 mod linux;
 mod load;
@@ -258,6 +260,8 @@ fn add(args: AddArgs) -> Result<(), Box<dyn Error>> {
         address: args.host,
         name: args.name,
         used: None,
+        system: None,
+        icon: None,
     })?;
     say(&format!("\"{}\" is one of your machines now", machine.name));
     say(&format!("on that machine: remote-host approve {own}"));
@@ -299,6 +303,8 @@ fn meet(folder: &Path, address: SocketAddr, code: &Code) -> Result<Machine, Box<
         address,
         name,
         used: None,
+        system: None,
+        icon: None,
     };
     Machines::new(folder).keep(machine)
 }

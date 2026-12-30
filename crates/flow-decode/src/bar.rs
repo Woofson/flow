@@ -3,7 +3,7 @@
 
 use flow_draw::{
     canvas::{Area, Canvas, Fonts, Stroke},
-    theme::{ACTIVE, AMBER, BLACK, BORDER, MUTED, PANEL, RED, TEXT, VOID},
+    theme::{BLACK, theme},
 };
 
 use crate::look::{Place, SOLID, start};
@@ -447,10 +447,16 @@ pub(crate) fn draw_bar(face: &Face, s: f32) -> Canvas {
     } else {
         [0.6, 0.12, 0.32]
     };
-    canvas.shadow(area, radius, (8.0 * s, 30.0 * s), BLACK, shade);
-    canvas.shadow(area, radius, (0.0, 16.0 * s), AMBER, glow);
-    canvas.fill(area, radius, |_, _| (VOID, SOLID));
-    canvas.border(area, radius, s.max(1.0), AMBER, edge);
+    canvas.shadow(
+        area,
+        radius,
+        (8.0 * s, 30.0 * s),
+        BLACK,
+        shade * theme().shade,
+    );
+    canvas.shadow(area, radius, (0.0, 16.0 * s), theme().amber, glow);
+    canvas.fill(area, radius, |_, _| (theme().void, SOLID));
+    canvas.border(area, radius, s.max(1.0), theme().amber, edge);
     if face.small {
         let size = 26.0 * s;
         let inset = (ROUND * s - size) / 2.0;
@@ -465,7 +471,7 @@ pub(crate) fn draw_bar(face: &Face, s: f32) -> Canvas {
             let size = 3.0 * s;
             let left = area.left + (BEFORE_GRIP + GRIP / 2.0 + x) * s - size / 2.0;
             let top = area.top + (HEIGHT / 2.0 + y) * s - size / 2.0;
-            let colour = if held { TEXT } else { MUTED };
+            let colour = if held { theme().text } else { theme().muted };
             let dot = Area::new(left, top, size, size);
             canvas.fill(dot, size / 2.0, |_, _| (colour, 1.0));
         }
@@ -477,14 +483,18 @@ pub(crate) fn draw_bar(face: &Face, s: f32) -> Canvas {
         let size = (BUTTON * s).round();
         let button = Area::new(left, top, size, size);
         let (inside, edge, icon) = match (tool, over, on) {
-            (Tool::Disconnect | Tool::Quit, true, _) => (RED, RED, RED),
-            (_, true, on) => (ACTIVE, AMBER, if on { AMBER } else { TEXT }),
-            (_, false, true) => (AMBER, AMBER, AMBER),
-            (_, false, false) => (PANEL, BORDER, MUTED),
+            (Tool::Disconnect | Tool::Quit, true, _) => (theme().red, theme().red, theme().red),
+            (_, true, on) => (
+                theme().active,
+                theme().amber,
+                if on { theme().amber } else { theme().text },
+            ),
+            (_, false, true) => (theme().amber, theme().amber, theme().amber),
+            (_, false, false) => (theme().panel, theme().border, theme().muted),
         };
         let radius = 6.0 * s;
-        canvas.fill(button, radius, |_, _| (PANEL, 1.0));
-        let tinted = inside == AMBER || inside == RED;
+        canvas.fill(button, radius, |_, _| (theme().panel, 1.0));
+        let tinted = inside == theme().amber || inside == theme().red;
         canvas.fill(button, radius, |_, _| {
             (inside, if tinted { 0.18 } else { 1.0 })
         });
@@ -512,9 +522,15 @@ pub(crate) fn draw_menu(items: &[Item], over: Option<usize>, s: f32, fonts: &Fon
 
     let (mut canvas, area) = start(s, MENU, items.len() as f32 * LINE + 2.0 * MENU_EDGE);
     let radius = 8.0 * s;
-    canvas.shadow(area, radius, (8.0 * s, 24.0 * s), BLACK, 0.6);
-    canvas.fill(area, radius, |_, _| (PANEL, 1.0));
-    canvas.border(area, radius, s.max(1.0), BORDER, 1.0);
+    canvas.shadow(
+        area,
+        radius,
+        (8.0 * s, 24.0 * s),
+        BLACK,
+        0.6 * theme().shade,
+    );
+    canvas.fill(area, radius, |_, _| (theme().panel, 1.0));
+    canvas.border(area, radius, s.max(1.0), theme().border, 1.0);
     let at = |x: f32, y: f32| (area.left + x * s, area.top + y * s);
     for (i, item) in items.iter().enumerate() {
         let top = MENU_EDGE + i as f32 * LINE;
@@ -522,15 +538,15 @@ pub(crate) fn draw_menu(items: &[Item], over: Option<usize>, s: f32, fonts: &Fon
             let (left, top) = at(MENU_EDGE, top);
             let width = (MENU - 2.0 * MENU_EDGE) * s;
             let line = Area::new(left, top, width, LINE * s);
-            canvas.fill(line, 5.0 * s, |_, _| (ACTIVE, 1.0));
+            canvas.fill(line, 5.0 * s, |_, _| (theme().active, 1.0));
         }
         if item.line {
             let (left, top) = at(PADDING, top);
             let thick = s.max(1.0).round();
             let line = Area::new(left, top.round(), (MENU - 2.0 * PADDING) * s, thick);
-            canvas.fill(line, 0.0, |_, _| (BORDER, 1.0));
+            canvas.fill(line, 0.0, |_, _| (theme().border, 1.0));
         }
-        let colour = if item.on { AMBER } else { TEXT };
+        let colour = if item.on { theme().amber } else { theme().text };
         if item.on {
             let check = [
                 Stroke::Line([5.0, 12.5, 10.0, 17.5]),
@@ -538,13 +554,13 @@ pub(crate) fn draw_menu(items: &[Item], over: Option<usize>, s: f32, fonts: &Fon
             ];
             let place = at(PADDING, top + (LINE - 12.0) / 2.0);
             let strokes = check.iter().map(|stroke| (*stroke, 1.0));
-            canvas.icon(place, 12.0 * s, 2.6, AMBER, strokes);
+            canvas.icon(place, 12.0 * s, 2.6, theme().amber, strokes);
         }
         let words = fonts.words(SIZE * s);
         canvas.write(words, &item.text, at(MARK, top), LINE * s, colour);
         let small = fonts.words(ASIDE * s);
         let left = MENU - PADDING - small.width(&item.aside) / s;
-        canvas.write(small, &item.aside, at(left, top), LINE * s, MUTED);
+        canvas.write(small, &item.aside, at(left, top), LINE * s, theme().muted);
     }
     canvas
 }
@@ -560,14 +576,32 @@ pub(crate) fn draw_tip(tip: Tip, s: f32, fonts: &Fonts) -> Canvas {
     let gap = if tip.keys.is_empty() { 0.0 } else { GAP };
     let (mut canvas, area) = start(s, 2.0 * PADDING + words + gap + keys, TIP_HEIGHT);
     let radius = 6.0 * s;
-    canvas.shadow(area, radius, (4.0 * s, 16.0 * s), BLACK, 0.5);
-    canvas.fill(area, radius, |_, _| (PANEL, 1.0));
-    canvas.border(area, radius, s.max(1.0), BORDER, 1.0);
+    canvas.shadow(
+        area,
+        radius,
+        (4.0 * s, 16.0 * s),
+        BLACK,
+        0.5 * theme().shade,
+    );
+    canvas.fill(area, radius, |_, _| (theme().panel, 1.0));
+    canvas.border(area, radius, s.max(1.0), theme().border, 1.0);
     let line = TIP_HEIGHT * s;
     let at = |x: f32| (area.left + x * s, area.top);
-    canvas.write(fonts.words(SIZE * s), tip.text, at(PADDING), line, TEXT);
+    canvas.write(
+        fonts.words(SIZE * s),
+        tip.text,
+        at(PADDING),
+        line,
+        theme().text,
+    );
     let place = at(PADDING + words + gap);
-    canvas.write(fonts.numbers(KEYS * s), tip.keys, place, line, MUTED);
+    canvas.write(
+        fonts.numbers(KEYS * s),
+        tip.keys,
+        place,
+        line,
+        theme().muted,
+    );
     canvas
 }
 

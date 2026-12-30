@@ -70,3 +70,8 @@ impl Shortcuts {
         }
     }
 }
+
+/// Whether the desktop is light.
+pub fn is_light(_window: &Window) -> bool {
+    flow_platform_linux::theme::is_light()
+}

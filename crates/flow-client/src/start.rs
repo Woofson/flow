@@ -4,6 +4,7 @@
 use std::{
     error::Error,
     io::{self, BufRead, BufReader, Read, Write},
+    iter,
     mem::discriminant,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -19,6 +20,7 @@ use flow_draw::{
     surface::Face,
     theme::*,
 };
+use flow_proto::control::System;
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
@@ -29,6 +31,8 @@ use winit::{
 };
 
 use crate::{
+    icons::{self, Icon},
+    light,
     machines::{self, Machine, Machines, today},
     meet, system,
 };
@@ -60,6 +64,8 @@ const MAX_ADDRESS: usize = 60;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum News {
     Connected,
+    /// What runs on the machine.
+    System(System),
     /// Another host is at the address of the machine.
     OtherKey,
     /// Why there is no connection, or no longer.
@@ -68,14 +74,16 @@ pub enum News {
 
 impl News {
     fn to_line(&self) -> String {
+        // Some of it comes from the host.
+        let clean = |text: &str| -> String {
+            let clean = |c: char| if c.is_control() { ' ' } else { c };
+            text.chars().map(clean).collect()
+        };
         match self {
             Self::Connected => "connected".into(),
             Self::OtherKey => "other-key".into(),
-            Self::Failed(why) => {
-                // Some of it comes from the host.
-                let clean = |c: char| if c.is_control() { ' ' } else { c };
-                format!("failed {}", why.chars().map(clean).collect::<String>())
-            }
+            Self::System(System { kind, name }) => format!("system {kind} {}", clean(name)),
+            Self::Failed(why) => format!("failed {}", clean(why)),
         }
     }
 
@@ -84,6 +92,11 @@ impl News {
             None if line == "connected" => Some(Self::Connected),
             None if line == "other-key" => Some(Self::OtherKey),
             Some(("failed", why)) => Some(Self::Failed(why.into())),
+            Some(("system", text)) => {
+                let (kind, name) = text.split_once(' ').unwrap_or((text, ""));
+                let (kind, name) = (kind.parse().ok()?, name.into());
+                Some(Self::System(System { kind, name }))
+            }
             _ => None,
         }
     }
@@ -103,7 +116,7 @@ enum End {
 
 /// Runs the picture of a machine until its window is closed. Returns why it has ended, if
 /// the user did not want that.
-fn show(machine: &Machine, folder: &Path, connected: impl Fn()) -> Result<(), End> {
+fn show(machine: &Machine, folder: &Path, heard: impl Fn(News)) -> Result<(), End> {
     let run = || -> io::Result<(Option<End>, bool)> {
         let mut command = Command::new(std::env::current_exe()?);
         command
@@ -124,7 +137,7 @@ fn show(machine: &Machine, folder: &Path, connected: impl Fn()) -> Result<(), En
                     break;
                 }
                 match News::from_line(String::from_utf8_lossy(&line).trim_end()) {
-                    Some(News::Connected) => connected(),
+                    Some(news @ (News::Connected | News::System(_))) => heard(news),
                     Some(News::OtherKey) => why = Some(End::OtherKey),
                     // It comes after the other one, and says less.
                     Some(News::Failed(text)) => {
@@ -177,6 +190,11 @@ enum Spot {
     Name,
     Address,
     Code,
+    /// Lets the system decide about the icon.
+    Auto,
+    Icon(Icon),
+    /// Switches between light and dark.
+    Theme,
     /// The main button of a page.
     Go,
     /// Asks whether to delete the machine.
@@ -209,6 +227,7 @@ struct Edit {
     machine: Machine,
     name: String,
     address: String,
+    icon: Option<Icon>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -268,6 +287,7 @@ impl View {
                     [(Spot::Machine(machine), card), (Spot::More(machine), more)]
                 };
                 let mut spots: Vec<_> = shown.enumerate().flat_map(row).collect();
+                spots.push((Spot::Theme, button(92.0, 20.0, 32.0)));
                 spots.push((Spot::Pair, button(0.0, 20.0, 84.0)));
                 spots
             }
@@ -283,13 +303,24 @@ impl View {
                     back,
                 ]
             }
-            Page::Edit(_) => vec![
-                (Spot::Name, Area::new(EDGE, top + 24.0, INNER, 40.0)),
-                (Spot::Address, Area::new(EDGE, top + 104.0, INNER, 40.0)),
-                (Spot::Go, button(92.0, HEIGHT - 52.0, 84.0)),
-                (Spot::Back, button(0.0, HEIGHT - 52.0, 84.0)),
-                (Spot::Delete, Area::new(EDGE, HEIGHT - 52.0, 84.0, 32.0)),
-            ],
+            Page::Edit(_) => {
+                let mut spots = vec![
+                    (Spot::Name, Area::new(EDGE, top + 24.0, INNER, 40.0)),
+                    (Spot::Address, Area::new(EDGE, top + 104.0, INNER, 40.0)),
+                ];
+                let icons = Icon::ALL.into_iter().map(Spot::Icon);
+                let wide = (INNER + GAP) / (icons.len() + 1) as f32;
+                for (at, spot) in iter::once(Spot::Auto).chain(icons).enumerate() {
+                    let left = EDGE + at as f32 * wide;
+                    spots.push((spot, Area::new(left, top + 262.0, wide - GAP, 40.0)));
+                }
+                spots.extend([
+                    (Spot::Go, button(92.0, HEIGHT - 52.0, 84.0)),
+                    (Spot::Back, button(0.0, HEIGHT - 52.0, 84.0)),
+                    (Spot::Delete, Area::new(EDGE, HEIGHT - 52.0, 84.0, 32.0)),
+                ]);
+                spots
+            }
             Page::Delete(_) | Page::OtherKey(_) => vec![
                 (Spot::Go, button(92.0, HEIGHT - 52.0, 100.0)),
                 (Spot::Back, button(0.0, HEIGHT - 52.0, 84.0)),
@@ -304,7 +335,7 @@ impl View {
     }
 
     /// What the keyboard reaches next. The list moves along. The arrow keys leave out what
-    /// is beside the machines.
+    /// is beside the machines and the main button.
     fn step(&mut self, fonts: &Fonts, back: bool, arrow: bool) {
         let mut spots = Vec::new();
         if self.page == Page::List {
@@ -316,7 +347,11 @@ impl View {
             }
         }
         let others = self.spots(fonts).into_iter().map(|(spot, _)| spot);
-        spots.extend(others.filter(|spot| !matches!(spot, Spot::Machine(_) | Spot::More(_))));
+        spots.extend(others.filter(|spot| match spot {
+            Spot::Machine(_) | Spot::More(_) => false,
+            Spot::Theme => !arrow,
+            _ => true,
+        }));
         let now = self.focus.and_then(|f| spots.iter().position(|s| *s == f));
         let next = match (now, back) {
             (None, false) => 0,
@@ -428,6 +463,22 @@ impl View {
                     }
                 }
                 (Spot::Pair, _) => pen.button(area, "Pair", self.machines.is_empty(), hot),
+                (Spot::Theme, _) => {
+                    let icon = if is_light() { icons::MOON } else { icons::SUN };
+                    draw_pick(&mut pen, area, icon, false, hot);
+                }
+                (Spot::Icon(icon), Page::Edit(edit)) => {
+                    let on = edit.icon == Some(icon);
+                    draw_pick(&mut pen, area, icon.strokes(), on, hot);
+                }
+                (Spot::Auto, Page::Edit(edit)) => {
+                    draw_pick(&mut pen, area, &[], edit.icon.is_none(), hot);
+                    let words = fonts.words(13.0 * scale);
+                    let left = (area.left + area.right - words.width("Auto") / scale) / 2.0;
+                    let height = area.bottom - area.top;
+                    let colour = theme().text;
+                    pen.write(words, "Auto", (left, area.top), height, colour);
+                }
                 (Spot::More(_), _) => draw_dots(&mut pen, area, hot),
                 (Spot::Go, page) => {
                     let text = match page {
@@ -457,7 +508,7 @@ impl View {
                     draw_field(&mut pen, area, letters, &form.code, focus);
                 }
                 // No other page has them.
-                (Spot::Name | Spot::Address | Spot::Code, _) => {}
+                (Spot::Name | Spot::Address | Spot::Code | Spot::Auto | Spot::Icon(_), _) => {}
             }
             if focus {
                 pen.focus(area);
@@ -473,12 +524,21 @@ impl View {
         };
         let lines = self.message_lines(pen.fonts);
         let area = Area::new(EDGE, TOP, INNER, lines.len() as f32 * LINE + 16.0);
-        pen.fill(area, 8.0, PANEL);
-        pen.border(area, 8.0, 1.0, if message.good { GREEN } else { RED });
+        pen.fill(area, 8.0, theme().panel);
+        pen.border(
+            area,
+            8.0,
+            1.0,
+            if message.good {
+                theme().green
+            } else {
+                theme().red
+            },
+        );
         let words = pen.fonts.words(13.0 * pen.scale);
         for (line, text) in lines.iter().enumerate() {
             let top = TOP + 8.0 + line as f32 * LINE;
-            pen.write(words, text, (EDGE + 12.0, top), LINE, TEXT);
+            pen.write(words, text, (EDGE + 12.0, top), LINE, theme().text);
         }
     }
 
@@ -491,9 +551,9 @@ impl View {
         let height = HEIGHT - 20.0 - top;
         let part = |machines: usize| height * machines as f32 / all as f32;
         let track = Area::new(WIDTH - 14.0, top, 4.0, height);
-        pen.fill(track, 2.0, PANEL);
+        pen.fill(track, 2.0, theme().panel);
         let shown = Area::new(WIDTH - 14.0, top + part(self.first), 4.0, part(room));
-        pen.fill(shown, 2.0, BORDER);
+        pen.fill(shown, 2.0, theme().border);
     }
 }
 
@@ -503,16 +563,16 @@ fn draw_nothing(pen: &mut Pen<'_>, top: f32) {
         pen.fonts.words(13.0 * pen.scale),
     );
     let lines = [
-        (titles, "No machines yet", TEXT),
+        (titles, "No machines yet", theme().text),
         (
             words,
             "Pick \"Pair a new machine\" in the menu of the icon of",
-            MUTED,
+            theme().muted,
         ),
         (
             words,
             "Remote Host on the other machine. Then pick \"Pair\" here.",
-            MUTED,
+            theme().muted,
         ),
     ];
     for (line, (letters, text, colour)) in lines.into_iter().enumerate() {
@@ -522,30 +582,38 @@ fn draw_nothing(pen: &mut Pen<'_>, top: f32) {
     }
 }
 
-/// A screen on its foot, as long as machines have no icons of their own.
-const SCREEN: [Stroke; 6] = [
-    Stroke::Line([3.0, 4.0, 21.0, 4.0]),
-    Stroke::Line([21.0, 4.0, 21.0, 16.0]),
-    Stroke::Line([21.0, 16.0, 3.0, 16.0]),
-    Stroke::Line([3.0, 16.0, 3.0, 4.0]),
-    Stroke::Line([12.0, 16.0, 12.0, 20.0]),
-    Stroke::Line([8.0, 20.0, 16.0, 20.0]),
-];
-
 fn draw_machine(pen: &mut Pen<'_>, area: Area, machine: &Machine, now: u64, hot: bool) {
-    pen.fill(area, 10.0, if hot { ACTIVE } else { PANEL });
-    pen.border(area, 10.0, 1.0, if hot { AMBER } else { BORDER });
-    pen.strokes(&SCREEN, (area.left + 16.0, area.top + 16.0), 28.0, AMBER);
+    pen.fill(area, 10.0, if hot { theme().active } else { theme().panel });
+    pen.border(
+        area,
+        10.0,
+        1.0,
+        if hot { theme().amber } else { theme().border },
+    );
+    let icon = icons::of(machine);
+    pen.strokes(
+        icon,
+        (area.left + 16.0, area.top + 16.0),
+        28.0,
+        theme().amber,
+    );
     let left = area.left + 60.0;
     let room = area.right - 16.0 - left;
     let titles = pen.fonts.titles(15.0 * pen.scale);
     let address = machines::short(machine.address);
     let name = shortened(titles, &label(machine), room * pen.scale);
-    pen.write(titles, &name, (left, area.top + 9.0), 22.0, TEXT);
+    pen.write(titles, &name, (left, area.top + 9.0), 22.0, theme().text);
     let words = pen.fonts.words(12.0 * pen.scale);
-    let about = format!("{address}, {}", ago(machine.used, now));
-    let about = shortened(words, &about, room * pen.scale);
-    pen.write(words, &about, (left, area.top + 31.0), 18.0, MUTED);
+    let mut about = format!("{address}, {}", ago(machine.used, now));
+    if let Some(System { name, .. }) = machine.system.as_ref().filter(|s| !s.name.is_empty()) {
+        // A long name leaves room for the rest.
+        about = format!(", {about}");
+        let left = room * pen.scale - words.width(&about);
+        about = shortened(words, name, left) + &about;
+    }
+    let about = about.trim_start_matches([',', ' ']);
+    let about = shortened(words, about, room * pen.scale);
+    pen.write(words, &about, (left, area.top + 31.0), 18.0, theme().muted);
 }
 
 fn draw_form(pen: &mut Pen<'_>, form: &Form, top: f32) {
@@ -556,31 +624,36 @@ fn draw_form(pen: &mut Pen<'_>, form: &Form, top: f32) {
     line(
         "On the other machine, open the menu of the icon of Remote Host",
         0.0,
-        MUTED,
+        theme().muted,
     );
     line(
         "and pick \"Pair a new machine\". It shows its address and a code.",
         20.0,
-        MUTED,
+        theme().muted,
     );
     if form.busy {
-        line("Asking the other machine...", 92.0, TEXT);
+        line("Asking the other machine...", 92.0, theme().text);
         return;
     }
-    line("Address", 92.0, TEXT);
-    line("Code", 172.0, TEXT);
+    line("Address", 92.0, theme().text);
+    line("Code", 172.0, theme().text);
 }
 
 fn draw_edit(pen: &mut Pen<'_>, edit: &Edit, top: f32) {
     let words = pen.fonts.words(13.0 * pen.scale);
-    for (text, at) in [("Name", 0.0), ("Address", 80.0), ("Key", 160.0)] {
-        pen.write(words, text, (EDGE, top + at), LINE, TEXT);
+    for (text, at) in [
+        ("Name", 0.0),
+        ("Address", 80.0),
+        ("Key", 160.0),
+        ("Icon", 238.0),
+    ] {
+        pen.write(words, text, (EDGE, top + at), LINE, theme().text);
     }
     let numbers = pen.fonts.numbers(12.0 * pen.scale);
     let key = edit.machine.key.to_string();
     let (first, second) = key.split_at(key.len() / 2);
-    pen.write(numbers, first, (EDGE, top + 184.0), LINE, MUTED);
-    pen.write(numbers, second, (EDGE, top + 204.0), LINE, MUTED);
+    pen.write(numbers, first, (EDGE, top + 184.0), LINE, theme().muted);
+    pen.write(numbers, second, (EDGE, top + 204.0), LINE, theme().muted);
 }
 
 /// The text of a page that explains something, in paragraphs.
@@ -598,7 +671,7 @@ fn explain(page: &Page, fonts: &Fonts) -> Vec<(String, Colour)> {
                 "{name} still has this client on its own list. If it should not be able to \
                  connect any more, remove it there too."
             );
-            vec![(gone, TEXT), (stays, MUTED)]
+            vec![(gone, theme().text), (stays, theme().muted)]
         }
         Page::OtherKey(machine) => {
             let (name, place) = (name(machine), machine.address.ip());
@@ -617,7 +690,12 @@ fn explain(page: &Page, fonts: &Fonts) -> Vec<(String, Colour)> {
             let moved = format!(
                 "If {name} only has a new address, go back and change it with the three dots."
             );
-            vec![(what, TEXT), (why, MUTED), (pair, MUTED), (moved, MUTED)]
+            vec![
+                (what, theme().text),
+                (why, theme().muted),
+                (pair, theme().muted),
+                (moved, theme().muted),
+            ]
         }
         Page::List | Page::Pair(_) | Page::Edit(_) => Vec::new(),
     }
@@ -642,10 +720,28 @@ fn paragraph(pen: &mut Pen<'_>, text: &str, mut top: f32, colour: Colour) -> f32
     top + 12.0
 }
 
+/// A button with an icon.
+fn draw_pick(pen: &mut Pen<'_>, area: Area, icon: &[Stroke], on: bool, hot: bool) {
+    let theme = theme();
+    pen.fill(area, 6.0, if hot { theme.active } else { theme.panel });
+    let (width, edge) = if on {
+        (2.0, theme.amber)
+    } else {
+        (1.0, theme.border)
+    };
+    pen.border(area, 6.0, width, edge);
+    let place = (
+        (area.left + area.right) / 2.0 - 9.0,
+        (area.top + area.bottom) / 2.0 - 9.0,
+    );
+    let colour = if on { theme.amber } else { theme.muted };
+    pen.strokes(icon, place, 18.0, colour);
+}
+
 /// Three dots above each other.
 fn draw_dots(pen: &mut Pen<'_>, area: Area, hot: bool) {
     if hot {
-        pen.fill(area, 8.0, ACTIVE);
+        pen.fill(area, 8.0, theme().active);
     }
     let (x, y) = (
         (area.left + area.right) / 2.0,
@@ -653,13 +749,13 @@ fn draw_dots(pen: &mut Pen<'_>, area: Area, hot: bool) {
     );
     for dot in [-7.0, 0.0, 7.0] {
         let dot = Area::new(x - 2.0, y + dot - 2.0, 4.0, 4.0);
-        pen.fill(dot, 2.0, if hot { TEXT } else { MUTED });
+        pen.fill(dot, 2.0, if hot { theme().text } else { theme().muted });
     }
 }
 
 fn draw_field(pen: &mut Pen<'_>, area: Area, letters: Letters<'_>, text: &str, focus: bool) {
-    pen.fill(area, 6.0, PANEL);
-    pen.border(area, 6.0, 1.0, BORDER);
+    pen.fill(area, 6.0, theme().panel);
+    pen.border(area, 6.0, 1.0, theme().border);
     let (left, room) = (area.left + 12.0, area.right - area.left - 28.0);
     // The end of a long text is where the user types.
     let mut shown = text;
@@ -669,11 +765,11 @@ fn draw_field(pen: &mut Pen<'_>, area: Area, letters: Letters<'_>, text: &str, f
         shown = rest.as_str();
     }
     let height = area.bottom - area.top;
-    pen.write(letters, shown, (left, area.top), height, TEXT);
+    pen.write(letters, shown, (left, area.top), height, theme().text);
     if focus {
         let at = left + letters.width(shown) / pen.scale + 2.0;
         let mark = Area::new(at, area.top + height / 4.0, 1.5, height / 2.0);
-        pen.fill(mark, 0.0, AMBER);
+        pen.fill(mark, 0.0, theme().amber);
     }
 }
 
@@ -695,6 +791,7 @@ fn shortened(letters: Letters<'_>, text: &str, room: f32) -> String {
 /// What other threads tell the window.
 enum Told {
     Connected(Machine),
+    System(Machine, System),
     /// The window with the picture is closed.
     Back(Machine, Result<(), End>),
     /// The try with this number has ended.
@@ -707,6 +804,8 @@ struct App {
     fonts: Fonts,
     view: View,
     screen: Option<Face>,
+    /// Whether the desktop is light.
+    desktop: bool,
     /// The picture of a machine has the desktop, so this window is away.
     away: bool,
     /// Counts the tries to pair.
@@ -737,6 +836,7 @@ pub fn run(folder: PathBuf) -> Result<(), Box<dyn Error>> {
             now: today(),
         },
         screen: None,
+        desktop: false,
         away: false,
         tries: 0,
         mouse: (0.0, 0.0),
@@ -803,12 +903,22 @@ impl App {
                     let edit = Edit {
                         name: machine.name.clone(),
                         address: machines::short(machine.address),
+                        icon: machine.icon,
                         machine,
                     };
                     self.turn(Page::Edit(edit), Some(Spot::Name));
                 }
             }
             Spot::Name | Spot::Address | Spot::Code => self.view.focus = Some(spot),
+            Spot::Auto => self.icon(None),
+            Spot::Icon(icon) => self.icon(Some(icon)),
+            Spot::Theme => {
+                let Some(screen) = &self.screen else { return };
+                let picked = light::pick(&screen.window, &self.folder, !is_light(), self.desktop);
+                if let Err(e) = picked {
+                    self.complain(&format!("The theme cannot be saved. {e}"));
+                }
+            }
             Spot::Delete => {
                 if let Page::Edit(edit) = &self.view.page {
                     // Enter must not delete anything by accident.
@@ -819,6 +929,12 @@ impl App {
             Spot::Back => self.back(),
         }
         self.redraw();
+    }
+
+    fn icon(&mut self, icon: Option<Icon>) {
+        if let Page::Edit(edit) = &mut self.view.page {
+            edit.icon = icon;
+        }
     }
 
     fn turn(&mut self, page: Page, focus: Option<Spot>) {
@@ -857,7 +973,7 @@ impl App {
             self.view.focus = Some(Spot::Name);
             return self.complain("The machine needs a name");
         }
-        let result = Machines::new(&self.folder).change(edit.machine.key, name, address);
+        let result = Machines::new(&self.folder).change(edit.machine.key, name, address, edit.icon);
         self.done(result, &format!("{name} is saved"));
     }
 
@@ -946,10 +1062,14 @@ impl App {
         let started = thread::Builder::new()
             .name("picture".into())
             .spawn(move || {
-                let connected = || {
-                    let _ = news.send_event(Told::Connected(machine.clone()));
+                let heard = |what| {
+                    let machine = machine.clone();
+                    let _ = news.send_event(match what {
+                        News::System(system) => Told::System(machine, system),
+                        _ => Told::Connected(machine),
+                    });
                 };
-                let result = show(&machine, &folder, connected);
+                let result = show(&machine, &folder, heard);
                 let _ = news.send_event(Told::Back(machine, result));
             });
         if let Err(e) = started {
@@ -999,6 +1119,7 @@ impl App {
             .with_inner_size(LogicalSize::new(WIDTH, HEIGHT))
             .with_resizable(false);
         let window = events.create_window(system::known_window(about))?;
+        self.desktop = light::dress(&window, &self.folder);
         let screen = Face::new(events, window)?;
         // The menu of Windows starts programs minimized, to hide their terminals.
         screen.window.set_minimized(false);
@@ -1041,6 +1162,10 @@ impl ApplicationHandler<Told> for App {
                 // Only the order of the list depends on it.
                 let _ = Machines::new(&self.folder).used(machine.key);
             }
+            Told::System(machine, system) => {
+                // Only for people to see.
+                let _ = Machines::new(&self.folder).runs(machine.key, &system);
+            }
             Told::Back(machine, result) => {
                 self.away = false;
                 self.load();
@@ -1082,6 +1207,13 @@ impl ApplicationHandler<Told> for App {
                     self.error = Some(e);
                     events.exit();
                 }
+            }
+            // Not every desktop says when its theme changes, but the user was away then.
+            WindowEvent::ThemeChanged(_) | WindowEvent::Focused(true) => {
+                if let Some(screen) = &self.screen {
+                    self.desktop = light::dress(&screen.window, &self.folder);
+                }
+                self.redraw();
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.redraw(),
             WindowEvent::ModifiersChanged(held) => self.held = held.state(),
@@ -1163,6 +1295,18 @@ mod tests {
                 _ => format!("machine {n}"),
             },
             used: n.checked_sub(1).map(|n| n as u64 * 5000),
+            system: match n {
+                0 => Some(System {
+                    kind: System::WINDOWS,
+                    name: "Windows 11".into(),
+                }),
+                1 => Some(System {
+                    kind: System::LINUX,
+                    name: "openSUSE Tumbleweed with a long name".into(),
+                }),
+                _ => None,
+            },
+            icon: n.checked_sub(3).and_then(|n| Icon::ALL.get(n).copied()),
         };
         View {
             page: Page::List,
@@ -1188,13 +1332,24 @@ mod tests {
         for news in [
             News::Connected,
             News::OtherKey,
+            News::System(System {
+                kind: 2,
+                name: "Arch Linux".into(),
+            }),
             News::Failed("it is gone".into()),
         ] {
             assert_eq!(News::from_line(&news.to_line()), Some(news));
         }
         let evil = News::Failed("a\nconnected\n\u{1b}[2J".into());
         assert_eq!(evil.to_line(), "failed a connected  [2J");
-        for line in ["", "connected 1", "hello", "failed"] {
+        for line in [
+            "",
+            "connected 1",
+            "hello",
+            "failed",
+            "system x y",
+            "system 70000 y",
+        ] {
             assert_eq!(News::from_line(line), None);
         }
     }
@@ -1252,6 +1407,7 @@ mod tests {
         view.page = Page::Edit(Edit {
             name: String::new(),
             address: String::new(),
+            icon: None,
             machine,
         });
         view.focus = Some(Spot::Name);
@@ -1369,6 +1525,7 @@ mod tests {
         pages[5].1.page = Page::Edit(Edit {
             name: "Viggen in the workshop".into(),
             address: "192.168.1.20".into(),
+            icon: Some(Icon::Workshop),
             machine: machine.clone(),
         });
         pages[5].1.focus = Some(Spot::Name);
@@ -1385,7 +1542,16 @@ mod tests {
             ..Form::default()
         });
         let folder = std::env::var_os("FLOW_PICTURES").map(PathBuf::from);
-        for (name, view) in pages {
+        for (light, (name, view)) in [false, true]
+            .into_iter()
+            .flat_map(|light| pages.iter().map(move |page| (light, page)))
+        {
+            set_light(light);
+            let name = if light {
+                format!("{name}-light")
+            } else {
+                (*name).to_owned()
+            };
             for (width, height, scale) in [
                 (460, 520, 1.0),
                 (920, 1040, 2.0),

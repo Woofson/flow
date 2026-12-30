@@ -158,10 +158,10 @@ impl Room {
 impl Tone {
     fn colour(self) -> Colour {
         match self {
-            Self::Info => BLUE,
-            Self::Success => GREEN,
-            Self::Warning => AMBER,
-            Self::Danger => RED,
+            Self::Info => theme().blue,
+            Self::Success => theme().green,
+            Self::Warning => theme().amber,
+            Self::Danger => theme().red,
         }
     }
 
@@ -434,12 +434,18 @@ fn draw_toast(toast: &Toast, room: Room, fonts: &Fonts) -> Canvas {
 
     let (mut canvas, area) = start(s, width, height);
     let (tone, radius) = (toast.tone.colour(), 10.0 * s);
-    canvas.shadow(area, radius, (10.0 * s, 30.0 * s), BLACK, 0.35);
+    canvas.shadow(
+        area,
+        radius,
+        (10.0 * s, 30.0 * s),
+        BLACK,
+        0.35 * theme().shade,
+    );
     canvas.shadow(area, radius, (0.0, 18.0 * s), tone, 0.16);
     canvas.fill(area, radius, |x, y| {
         let down = (y - area.top) / (area.bottom - area.top);
         let light = 0.07 * (1.0 - down / 0.6).max(0.0);
-        let inside = mix(WHITE, light, PANEL);
+        let inside = mix(WHITE, light, theme().panel);
         // The coloured edge, and its glow.
         let along = (x - area.left) / s;
         let glow = 0.35 * (1.0 - (along - 3.0) / 8.0).clamp(0.0, 1.0);
@@ -447,7 +453,13 @@ fn draw_toast(toast: &Toast, room: Room, fonts: &Fonts) -> Canvas {
         let solid = SOLID + (1.0 - SOLID) * edge;
         (mix(tone, edge.max(glow), inside), solid)
     });
-    canvas.border(area, radius, s.max(1.0), mix(tone, 0.42, BORDER), 1.0);
+    canvas.border(
+        area,
+        radius,
+        s.max(1.0),
+        mix(tone, 0.42, theme().border),
+        1.0,
+    );
 
     let at = |x: f32, y: f32| (area.left + x * s, area.top + y * s);
     let middle = height / 2.0;
@@ -462,22 +474,28 @@ fn draw_toast(toast: &Toast, room: Room, fonts: &Fonts) -> Canvas {
         let (left, top) = at(x, middle - KEY / 2.0);
         let (left, top) = (left.round(), top.round());
         let cap = Area::new(left, top, (key_width(key) * s).round(), (KEY * s).round());
-        canvas.fill(cap, 4.0 * s, |_, _| (ACTIVE, 1.0));
-        canvas.border(cap, 4.0 * s, s.max(1.0), BORDER, 1.0);
+        canvas.fill(cap, 4.0 * s, |_, _| (theme().active, 1.0));
+        canvas.border(cap, 4.0 * s, s.max(1.0), theme().border, 1.0);
         // The lower edge is thicker, so that it looks like a key.
         let low = cap.bottom - 2.0 * s;
         canvas.fill(cap, 4.0 * s, |_, y| {
-            (BORDER, if y > low { 1.0 } else { 0.0 })
+            (theme().border, if y > low { 1.0 } else { 0.0 })
         });
         let inside = (key_width(key) - caps.width(key)) / 2.0 * s;
         let letters = fonts.numbers(11.0 * s);
-        canvas.write(letters, key, (left + inside, top), (KEY - 1.0) * s, TEXT);
+        canvas.write(
+            letters,
+            key,
+            (left + inside, top),
+            (KEY - 1.0) * s,
+            theme().text,
+        );
         x += key_width(key) + BETWEEN_KEYS;
     }
     let first = middle - lines.len() as f32 * LINE / 2.0;
     for (i, line) in lines.iter().enumerate() {
         let place = at(before, first + i as f32 * LINE);
-        canvas.write(fonts.words(SIZE * s), line, place, LINE * s, TEXT);
+        canvas.write(fonts.words(SIZE * s), line, place, LINE * s, theme().text);
     }
     canvas
 }
@@ -499,20 +517,26 @@ fn draw_card(card: &Card, room: Room, fonts: &Fonts) -> Canvas {
     let height = TITLE + 2.0 * PADDING + lines.len() as f32 * LINE;
     let (mut canvas, area) = start(s, width, height);
     let radius = 8.0 * s;
-    canvas.shadow(area, radius, (8.0 * s, 30.0 * s), BLACK, 0.6);
+    canvas.shadow(
+        area,
+        radius,
+        (8.0 * s, 30.0 * s),
+        BLACK,
+        0.6 * theme().shade,
+    );
     let line = area.top + (TITLE * s).round();
     canvas.fill(area, radius, |_, y| {
         let thick = s.max(1.0).round();
         let colour = if y < line - thick {
-            HEADER
+            theme().header
         } else if y < line {
-            BORDER
+            theme().border
         } else {
-            PANEL
+            theme().panel
         };
         (colour, SOLID)
     });
-    canvas.border(area, radius, s.max(1.0), BORDER, 1.0);
+    canvas.border(area, radius, s.max(1.0), theme().border, 1.0);
 
     let at = |x: f32, y: f32| (area.left + x * s, area.top + y * s);
     let place = at(PADDING, (TITLE - ICON) / 2.0);
@@ -523,11 +547,11 @@ fn draw_card(card: &Card, room: Room, fonts: &Fonts) -> Canvas {
                 let behind = (usize::from(step % 8) + 8 - i) % 8;
                 (Stroke::Line(*spoke), 1.0 - behind as f32 * 0.11)
             });
-            canvas.icon(place, ICON * s, 2.0, AMBER, spokes);
+            canvas.icon(place, ICON * s, 2.0, theme().amber, spokes);
         }
         Kind::Ended => {
             let cross = CROSS.map(|stroke| (stroke, 1.0));
-            canvas.icon(place, ICON * s, 2.0, RED, cross);
+            canvas.icon(place, ICON * s, 2.0, theme().red, cross);
         }
     }
     let aside = fonts.numbers(ASIDE).width(&card.aside);
@@ -535,14 +559,20 @@ fn draw_card(card: &Card, room: Room, fonts: &Fonts) -> Canvas {
     let title = fonts.titles(14.0).wrap(&card.title, space, 1);
     if let Some(title) = title.first() {
         let place = at(PADDING + ICON + GAP, 0.0);
-        canvas.write(fonts.titles(14.0 * s), title, place, TITLE * s, TEXT);
+        canvas.write(
+            fonts.titles(14.0 * s),
+            title,
+            place,
+            TITLE * s,
+            theme().text,
+        );
     }
     let place = at(width - PADDING - aside, 0.0);
     let letters = fonts.numbers(ASIDE * s);
-    canvas.write(letters, &card.aside, place, TITLE * s, MUTED);
+    canvas.write(letters, &card.aside, place, TITLE * s, theme().muted);
     for (i, line) in lines.iter().enumerate() {
         let place = at(PADDING, TITLE + PADDING + i as f32 * LINE);
-        canvas.write(fonts.words(SIZE * s), line, place, LINE * s, MUTED);
+        canvas.write(fonts.words(SIZE * s), line, place, LINE * s, theme().muted);
     }
     canvas
 }
@@ -563,9 +593,21 @@ fn draw_start(words: bool, s: f32, fonts: &Fonts) -> Canvas {
             let place = area.left + (WIDTH * s - letters.width(text)) / 2.0;
             canvas.write(letters, text, (place, area.top + y * s), line * s, colour);
         };
-        middle(fonts.titles(22.0 * s), "Remote Client", LOGO, TITLE, TEXT);
+        middle(
+            fonts.titles(22.0 * s),
+            "Remote Client",
+            LOGO,
+            TITLE,
+            theme().text,
+        );
         let below = LOGO + TITLE;
-        middle(fonts.words(13.0 * s), "Not connected", below, LINE, MUTED);
+        middle(
+            fonts.words(13.0 * s),
+            "Not connected",
+            below,
+            LINE,
+            theme().muted,
+        );
     }
     canvas
 }
@@ -591,7 +633,7 @@ fn logo_place(
 /// A round light, with its middle at this place in pixels.
 fn light(canvas: &mut Canvas, (x, y): (f32, f32), size: f32, tone: Option<Tone>) {
     let area = Area::new(x - size / 2.0, y - size / 2.0, size, size);
-    let colour = tone.map_or(DIM, Tone::colour);
+    let colour = tone.map_or(theme().dim, Tone::colour);
     canvas.fill(area, size / 2.0, |_, _| (colour, 1.0));
 }
 
@@ -609,9 +651,15 @@ fn draw_pill(tone: Option<Tone>, parts: &[String], room: Room, fonts: &Fonts) ->
     let width = 2.0 * PADDING + LIGHT + widths.sum::<f32>();
     let (mut canvas, area) = start(s, width, HEIGHT);
     let radius = 6.0 * s;
-    canvas.shadow(area, radius, (4.0 * s, 16.0 * s), BLACK, 0.4);
-    canvas.fill(area, radius, |_, _| (PANEL, SOLID));
-    canvas.border(area, radius, s.max(1.0), BORDER, 1.0);
+    canvas.shadow(
+        area,
+        radius,
+        (4.0 * s, 16.0 * s),
+        BLACK,
+        0.4 * theme().shade,
+    );
+    canvas.fill(area, radius, |_, _| (theme().panel, SOLID));
+    canvas.border(area, radius, s.max(1.0), theme().border, 1.0);
     let place = |x: f32| area.left + x * s;
     let middle = area.top + HEIGHT / 2.0 * s;
     light(
@@ -623,7 +671,13 @@ fn draw_pill(tone: Option<Tone>, parts: &[String], room: Room, fonts: &Fonts) ->
     let mut x = PADDING + LIGHT + GAP;
     for part in parts {
         let letters = fonts.numbers(SIZE * s);
-        canvas.write(letters, part, (place(x), area.top), HEIGHT * s, TEXT);
+        canvas.write(
+            letters,
+            part,
+            (place(x), area.top),
+            HEIGHT * s,
+            theme().text,
+        );
         x += fonts.numbers(SIZE).width(part) + GAP;
     }
     canvas
@@ -658,7 +712,13 @@ fn draw_stats(stats: &Stats, room: Room, fonts: &Fonts) -> Canvas {
     let height = TITLE + 4.0 * GAP + lines as f32 * LINE;
     let (mut canvas, area) = start(s, width, height);
     let radius = 8.0 * s;
-    canvas.shadow(area, radius, (8.0 * s, 30.0 * s), BLACK, 0.5);
+    canvas.shadow(
+        area,
+        radius,
+        (8.0 * s, 30.0 * s),
+        BLACK,
+        0.5 * theme().shade,
+    );
     let thick = s.max(1.0).round();
     let below_title = area.top + (TITLE * s).round();
     let table = TITLE + GAP;
@@ -667,15 +727,15 @@ fn draw_stats(stats: &Stats, room: Room, fonts: &Fonts) -> Canvas {
     let inside = |y: f32, line: f32| y >= line - thick && y < line;
     canvas.fill(area, radius, |_, y| {
         let colour = if inside(y, below_title) || inside(y, below_table) {
-            BORDER
+            theme().border
         } else if y < below_title {
-            HEADER
+            theme().header
         } else {
-            PANEL
+            theme().panel
         };
         (colour, SOLID)
     });
-    canvas.border(area, radius, s.max(1.0), BORDER, 1.0);
+    canvas.border(area, radius, s.max(1.0), theme().border, 1.0);
     let at = |x: f32, y: f32| (area.left + x * s, area.top + y * s);
 
     light(
@@ -695,10 +755,16 @@ fn draw_stats(stats: &Stats, room: Room, fonts: &Fonts) -> Canvas {
             (wide * s).round(),
             (18.0 * s).round(),
         );
-        canvas.fill(tag, 3.0 * s, |_, _| (ACTIVE, 1.0));
-        canvas.border(tag, 3.0 * s, s.max(1.0), BORDER, 1.0);
+        canvas.fill(tag, 3.0 * s, |_, _| (theme().active, 1.0));
+        canvas.border(tag, 3.0 * s, s.max(1.0), theme().border, 1.0);
         let place = (left.round() + 5.0 * s, top.round());
-        canvas.write(fonts.titles(LABEL * s), label, place, 18.0 * s, BLUE);
+        canvas.write(
+            fonts.titles(LABEL * s),
+            label,
+            place,
+            18.0 * s,
+            theme().blue,
+        );
         right -= wide + 6.0;
     }
     let left = PADDING + LIGHT + GAP;
@@ -709,7 +775,7 @@ fn draw_stats(stats: &Stats, room: Room, fonts: &Fonts) -> Canvas {
             title,
             at(left, 0.0),
             TITLE * s,
-            TEXT,
+            theme().text,
         );
     }
 
@@ -722,32 +788,44 @@ fn draw_stats(stats: &Stats, room: Room, fonts: &Fonts) -> Canvas {
         line,
         at(PADDING, table),
         LINE * s,
-        MUTED,
+        theme().muted,
     );
     for (text, end) in [("typical", first), ("95%", last)] {
         let place = at(ends(text, end, SMALL), table);
-        canvas.write(fonts.numbers(SMALL * s), text, place, LINE * s, DIM);
+        canvas.write(fonts.numbers(SMALL * s), text, place, LINE * s, theme().dim);
     }
     for (i, row) in rows.iter().enumerate() {
         let y = table + (i + 1) as f32 * LINE;
         let (letters, colour) = if row.strong {
-            (fonts.titles(SIZE * s), TEXT)
+            (fonts.titles(SIZE * s), theme().text)
         } else {
-            (fonts.words(SIZE * s), MUTED)
+            (fonts.words(SIZE * s), theme().muted)
         };
         canvas.write(letters, row.name, at(PADDING, y), LINE * s, colour);
         for (text, end) in [(&row.typical, first), (&row.most, last)] {
             let place = at(ends(text, end, SIZE), y);
-            canvas.write(fonts.numbers(SIZE * s), text, place, LINE * s, TEXT);
+            canvas.write(fonts.numbers(SIZE * s), text, place, LINE * s, theme().text);
         }
         let place = at(width - PADDING - LIGHT / 2.0, y + LINE / 2.0);
         light(&mut canvas, place, LIGHT * s, row.tone);
     }
     for (i, (name, value)) in facts.iter().enumerate() {
         let y = after_table + GAP + i as f32 * LINE;
-        canvas.write(fonts.words(SIZE * s), name, at(PADDING, y), LINE * s, MUTED);
+        canvas.write(
+            fonts.words(SIZE * s),
+            name,
+            at(PADDING, y),
+            LINE * s,
+            theme().muted,
+        );
         let place = at(ends(value, width - PADDING, SIZE), y);
-        canvas.write(fonts.numbers(SIZE * s), value, place, LINE * s, TEXT);
+        canvas.write(
+            fonts.numbers(SIZE * s),
+            value,
+            place,
+            LINE * s,
+            theme().text,
+        );
     }
     canvas
 }
@@ -814,6 +892,7 @@ fn arrange(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bar::Tool;
 
     fn toast(text: &str) -> Piece {
         Piece::Toast(Toast {
@@ -882,6 +961,54 @@ mod tests {
                         assert_eq!(canvas.bytes().len(), (width * height * 4) as usize);
                         assert!(width < 4000 && height < 4000, "{width}x{height}");
                     }
+                }
+            }
+        }
+    }
+
+    /// `FLOW_PICTURES` names a folder for the pictures, to look at them.
+    #[test]
+    fn everything_can_be_drawn_in_both_themes() {
+        let fonts = Fonts::new();
+        let item = |text: &str, on| Item {
+            text: text.into(),
+            aside: "1920x1080".into(),
+            on,
+            line: !on,
+        };
+        for light in [false, true] {
+            set_light(light);
+            let face = Face {
+                small: false,
+                tools: vec![
+                    (Tool::Release, false),
+                    (Tool::Mute, true),
+                    (Tool::Stats, false),
+                    (Tool::Disconnect, false),
+                ],
+                over: Some(Spot::Tool(Tool::Stats)),
+            };
+            for (name, piece) in [
+                ("toast", toast("The host has been locked")),
+                ("card", card("The host sends 1920x1080 at 60 Hz")),
+                ("pill", pill("12 ms")),
+                ("stats", stats("viggen")),
+                ("bar", Piece::Bar(face)),
+                (
+                    "menu",
+                    Piece::Menu(vec![item("Window", true), item("Monitor", false)], Some(1)),
+                ),
+            ] {
+                let canvas = draw(&piece, Room::new((1920, 1080), 2.0), &fonts);
+                let (width, height) = canvas.size();
+                assert_eq!(canvas.bytes().len(), (width * height * 4) as usize);
+                if let Some(folder) = std::env::var_os("FLOW_PICTURES") {
+                    let header = format!(
+                        "P7\nWIDTH {width}\nHEIGHT {height}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n"
+                    );
+                    let picture = [header.as_bytes(), &canvas.bytes()].concat();
+                    let name = format!("{name}-{}.pam", if light { "light" } else { "dark" });
+                    std::fs::write(std::path::Path::new(&folder).join(name), picture).unwrap();
                 }
             }
         }

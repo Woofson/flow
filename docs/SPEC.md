@@ -153,6 +153,8 @@ The native client is the full product. The web client covers convenience and lig
 - The host has an icon next to the clock, or in the bar. It shows whether a client is connected, disconnects it, and stops the host. It runs as a program of its own, so that it cannot disturb the stream.
 - The saved hosts have a window of their own, called "Machines". The picture of a host opens in another window and another program, so that the list cannot disturb the video. The list goes away while connected and comes back afterwards, with the reason if the connection was lost. A client that was started from a terminal shows the logo on a dark background after disconnecting.
 - "Machines" also changes the name and address of a host, and deletes it after asking. If a host answers with another key than the saved one, the client does not connect, says so, and offers to pair again.
+- A host gets an icon by its system, or the one that the user picks. The icons are common ones: logos of systems belong to their owners, and are not part of the program. The host tells approved clients what runs on it, such as "Windows 11".
+- All windows have the themes "Amber Charcoal" and "Amber Zink" of Remote and Brum. They follow the desktop, until the user picks the other one.
 - The window opens at once. When something takes long or goes wrong, it says what, in plain words.
 - Messages, colours, icons and sizes are those of Remote and Brum: short messages at the top, and a card in the middle for longer waits.
 - Clients report their decoders at connect, and the host never sends a format the client cannot decode.

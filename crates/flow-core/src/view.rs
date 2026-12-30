@@ -10,7 +10,7 @@ use std::{
 
 use flow_proto::{
     assemble::Frame,
-    control::{Capability, Cover, Message, Mode, Numbers, Pointer, Special},
+    control::{Capability, Cover, Message, Mode, Numbers, Pointer, Special, System},
     sound,
 };
 use tokio::{sync::Notify, time};
@@ -94,6 +94,8 @@ pub enum Event<'a> {
     Sound(sound::Packet<'a>, Option<Duration>),
     /// What people call the host.
     Name(String),
+    /// What runs on the host. Comes from hosts since version 0.10.
+    System(System),
     /// How the host is doing. Comes regularly from hosts since version 0.2.
     Numbers(Numbers),
     /// The host sends one of this many pictures from now on.
@@ -176,6 +178,10 @@ pub async fn view(
                 }
                 Ok(Message::About { name }) => {
                     event(Event::Name(name));
+                    Ok(())
+                }
+                Ok(Message::System(system)) => {
+                    event(Event::System(system));
                     Ok(())
                 }
                 Ok(Message::Numbers(numbers)) => {

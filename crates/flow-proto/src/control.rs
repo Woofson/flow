@@ -6,7 +6,10 @@
 
 use crate::{Error, read::Reader};
 
-pub const VERSION: Version = Version { major: 0, minor: 9 };
+pub const VERSION: Version = Version {
+    major: 0,
+    minor: 10,
+};
 pub const MAX_BODY: usize = 64 * 1024;
 pub const MAX_CAPABILITIES: usize = 256;
 pub const MAX_TEXT: usize = 1024;
@@ -40,6 +43,8 @@ const SPECIAL: u16 = 16;
 // Since version 0.9.
 const PAIR: u16 = 17;
 const PROOF: u16 = 18;
+// Since version 0.10.
+const SYSTEM: u16 = 19;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {
@@ -161,6 +166,21 @@ pub struct HostTimes {
     pub encode: u32,
 }
 
+/// The operating system of the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct System {
+    /// One of the kinds below, or one that only newer versions know.
+    pub kind: u16,
+    /// Such as "Windows 11".
+    pub name: String,
+}
+
+impl System {
+    pub const WINDOWS: u16 = 1;
+    pub const LINUX: u16 = 2;
+    pub const MACOS: u16 = 3;
+}
+
 /// How the host is doing. Only for people to look at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Numbers {
@@ -247,6 +267,8 @@ pub enum Message {
     Pair { name: String, share: [u8; 32] },
     /// Shows that the sender knows the code. The client begins.
     Proof([u8; 32]),
+    /// From the host, only for people to see.
+    System(System),
     /// A type that this version does not know. To be skipped.
     Unknown(u16),
 }
@@ -400,6 +422,11 @@ impl Message {
                     RECOVER
                 }
             }
+            Self::System(system) => {
+                body.extend(system.kind.to_be_bytes());
+                write_text(&system.name, &mut body)?;
+                SYSTEM
+            }
             Self::About { name } => {
                 write_text(name, &mut body)?;
                 ABOUT
@@ -525,6 +552,10 @@ impl Message {
                 stream: body.u16()?,
                 number: body.u32()?,
             },
+            SYSTEM => Self::System(System {
+                kind: body.u16()?,
+                name: read_text(&mut body)?,
+            }),
             ABOUT => Self::About {
                 name: read_text(&mut body)?,
             },

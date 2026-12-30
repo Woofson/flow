@@ -42,7 +42,9 @@ impl<'a> Pen<'a> {
     pub fn new(fonts: &'a Fonts, size: (u32, u32), room: (f32, f32), scale: f32) -> Self {
         let (width, height) = (size.0 as f32, size.1 as f32);
         let mut canvas = Canvas::new(size.0 as usize, size.1 as usize);
-        canvas.fill(Area::new(0.0, 0.0, width, height), 0.0, |_, _| (VOID, 1.0));
+        canvas.fill(Area::new(0.0, 0.0, width, height), 0.0, |_, _| {
+            (theme().void, 1.0)
+        });
         Self {
             canvas,
             fonts,
@@ -56,7 +58,7 @@ impl<'a> Pen<'a> {
         self.canvas
             .logo(self.place(Area::new(edge, 20.0, 32.0, 32.0)));
         let letters = self.fonts.titles(17.0 * self.scale);
-        self.write(letters, title, (edge + 44.0, 20.0), 32.0, TEXT);
+        self.write(letters, title, (edge + 44.0, 20.0), 32.0, theme().text);
     }
 
     pub fn place(&self, area: Area) -> Area {
@@ -109,28 +111,39 @@ impl<'a> Pen<'a> {
 
     pub fn tick(&mut self, area: Area, text: &str, on: bool, hot: bool) {
         if hot {
-            self.fill(area, 6.0, HEADER);
+            self.fill(area, 6.0, theme().header);
         }
         let square = Area::new(area.left + 6.0, area.top + 5.0, 18.0, 18.0);
-        self.fill(square, 4.0, if on { AMBER } else { PANEL });
-        self.border(square, 4.0, 1.0, if on { AMBER } else { DIM });
+        self.fill(square, 4.0, if on { theme().amber } else { theme().panel });
+        self.border(
+            square,
+            4.0,
+            1.0,
+            if on { theme().amber } else { theme().dim },
+        );
         if on {
-            self.strokes(&CHECK, (square.left + 2.0, square.top + 2.0), 14.0, VOID);
+            self.strokes(&CHECK, (square.left + 2.0, square.top + 2.0), 14.0, INK);
         }
         let words = self.fonts.words(13.0 * self.scale);
-        self.write(words, text, (area.left + 34.0, area.top), 28.0, TEXT);
+        self.write(
+            words,
+            text,
+            (area.left + 34.0, area.top),
+            28.0,
+            theme().text,
+        );
     }
 
     pub fn button(&mut self, area: Area, text: &str, main: bool, hot: bool) {
         let (back, front) = match (main, hot) {
-            (true, false) => (AMBER, VOID),
-            (true, true) => (hex(0xfbbf24), VOID),
-            (false, false) => (PANEL, TEXT),
-            (false, true) => (ACTIVE, TEXT),
+            (true, false) => (theme().amber, INK),
+            (true, true) => (theme().bright, INK),
+            (false, false) => (theme().panel, theme().text),
+            (false, true) => (theme().active, theme().text),
         };
         self.fill(area, 6.0, back);
         if !main {
-            self.border(area, 6.0, 1.0, BORDER);
+            self.border(area, 6.0, 1.0, theme().border);
         }
         let letters = self.fonts.titles(13.0 * self.scale);
         let width = letters.width(text) / self.scale;
@@ -152,6 +165,6 @@ impl<'a> Pen<'a> {
             right: area.right + 2.0,
             bottom: area.bottom + 2.0,
         };
-        self.border(area, 8.0, 1.5, AMBER);
+        self.border(area, 8.0, 1.5, theme().amber);
     }
 }

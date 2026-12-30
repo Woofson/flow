@@ -2,18 +2,23 @@
 
 use std::{sync::OnceLock, time::Duration};
 
-use windows::Win32::{
-    Graphics::Dxgi::{
-        CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, IDXGIAdapter3, IDXGIFactory1,
+use windows::{
+    Win32::{
+        Graphics::Dxgi::{
+            CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, IDXGIAdapter3, IDXGIFactory1,
+        },
+        Media::timeBeginPeriod,
+        System::{
+            Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
+            ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
+            SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW},
+            Threading::GetCurrentProcess,
+        },
+        UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
     },
-    Media::timeBeginPeriod,
-    System::{
-        Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
-        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
-        Threading::GetCurrentProcess,
-    },
-    UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+    core::PWSTR,
 };
+use windows_registry::LOCAL_MACHINE;
 
 /// Lets this program wait for one millisecond instead of up to 16, until it ends.
 pub fn wait_precisely() {
@@ -51,9 +56,60 @@ pub(crate) fn at(ticks: i64) -> Duration {
     Duration::from_nanos(nanoseconds as u64)
 }
 
-/// The name of this computer, or nothing if Windows does not tell.
+/// What people call this Windows.
+pub fn system_name() -> String {
+    // Windows 11 still calls itself 10 in most places. Only this number is different.
+    let key = LOCAL_MACHINE.open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+    let value = |name| key.as_ref().ok()?.get_string(name).ok();
+    let build = value("CurrentBuildNumber").and_then(|build| build.parse().ok());
+    name_of(build, value("InstallationType").as_deref()).into()
+}
+
+fn name_of(build: Option<u32>, kind: Option<&str>) -> &'static str {
+    match (kind, build) {
+        // Its numbers are those of the others.
+        (Some(kind), _) if kind != "Client" => "Windows Server",
+        (_, Some(22000..)) => "Windows 11",
+        (_, Some(10240..)) => "Windows 10",
+        _ => "Windows",
+    }
+}
+
+#[test]
+fn every_windows_has_a_name() {
+    for (build, kind, name) in [
+        (Some(26200), Some("Client"), "Windows 11"),
+        (Some(19045), Some("Client"), "Windows 10"),
+        (Some(26100), Some("Server"), "Windows Server"),
+        (Some(20348), Some("Server Core"), "Windows Server"),
+        (Some(22000), None, "Windows 11"),
+        (None, None, "Windows"),
+    ] {
+        assert_eq!(name_of(build, kind), name);
+    }
+}
+
+/// The name of this computer as the user has typed it, or nothing if Windows does not tell.
 pub fn host_name() -> String {
-    std::env::var("COMPUTERNAME").unwrap_or_default()
+    // The other name, from the time before the internet, only has large letters.
+    let mut name = [0; 256];
+    let mut length = name.len() as u32;
+    let buffer = Some(PWSTR(name.as_mut_ptr()));
+    // SAFETY: the buffer has the length that is given, and outlives the call.
+    let asked =
+        unsafe { GetComputerNameExW(ComputerNamePhysicalDnsHostname, buffer, &raw mut length) };
+    match asked {
+        // Without the zero at the end.
+        Ok(()) if length > 0 => String::from_utf16_lossy(&name[..length as usize]),
+        _ => std::env::var("COMPUTERNAME").unwrap_or_default(),
+    }
+}
+
+#[test]
+fn the_name_is_the_same_except_for_its_letters() {
+    let old = std::env::var("COMPUTERNAME").unwrap();
+    // The old one has at most 15 letters.
+    assert!(host_name().to_uppercase().starts_with(&old));
 }
 
 /// Memory that only this program uses.

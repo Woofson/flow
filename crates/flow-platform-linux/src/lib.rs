@@ -19,6 +19,7 @@ pub mod private_files;
 pub mod shortcuts;
 pub mod sound;
 pub mod test_picture;
+pub mod theme;
 pub mod tray;
 mod wayland;
 
@@ -26,6 +27,42 @@ mod wayland;
 pub fn now() -> std::time::Duration {
     let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+}
+
+/// What people call this Linux, with its version if it has one.
+pub fn system_name() -> String {
+    let text = std::fs::read_to_string("/etc/os-release")
+        .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"));
+    name_in(&text.unwrap_or_default())
+}
+
+fn name_in(about: &str) -> String {
+    let value = |key: &str| {
+        let mut lines = about.lines();
+        let value = lines.find_map(|line| line.strip_prefix(key)?.strip_prefix('='))?;
+        let value = value.trim().trim_matches(['"', '\'']);
+        (!value.is_empty()).then(|| value.to_owned())
+    };
+    let name = value("NAME").unwrap_or_else(|| "Linux".into());
+    match value("VERSION_ID") {
+        Some(version) => format!("{name} {version}"),
+        None => name,
+    }
+}
+
+#[test]
+fn every_linux_has_a_name() {
+    for (about, name) in [
+        (
+            "NAME=\"CachyOS Linux\"\nPRETTY_NAME=\"CachyOS\"\n",
+            "CachyOS Linux",
+        ),
+        ("VERSION_ID='13'\nNAME=Debian\n", "Debian 13"),
+        ("PRETTY_NAME=\"x\"\nNAME=\nVERSION_ID=\"\"", "Linux"),
+        ("", "Linux"),
+    ] {
+        assert_eq!(name_in(about), name);
+    }
 }
 
 /// The name of this computer.

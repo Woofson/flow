@@ -98,7 +98,8 @@ The code works once, for 2 minutes, and ends after 3 wrong tries. Nobody else ca
 somebody who listens or sits in between. `remote-host pair laptop --may watch` gives the client a
 name and says what it may do.
 
-The three dots beside a machine in the window change its name or address, or delete it. In a
+The three dots beside a machine in the window change its name, address or icon, or delete it. The
+windows are light or dark like your desktop, and the button with the sun or moon switches. In a
 terminal, `remote-client machines` lists the machines and `remote-client forget NAME` deletes one.
 You can also exchange the keys by hand, with `remote-client add NAME HOST_ADDRESS HOST_KEY` on the
 client and `remote-host approve` on the host.
@@ -299,6 +300,10 @@ Copyright (C) 2026 Bolt J Woofson. Licensed under the GNU Affero General Public
 License, version 3 only: see [LICENSE](LICENSE). You may use, change and share it,
 but if you pass it on, or let others use a changed version over a network, you must
 share the source code under the same licence. There is no warranty.
+
+The letters are [Inter](https://rsms.me/inter/) and [JetBrains Mono](https://www.jetbrains.com/lp/mono/),
+and the icons are drawn after [Lucide](https://lucide.dev). Their licences are in `crates/flow-draw`.
+Logos of operating systems belong to their owners, so none are part of this program.
 
 `crates/flow-encode/src/nvidia/ffi.rs` is generated from NVIDIA and Khronos
 headers and keeps their notices.

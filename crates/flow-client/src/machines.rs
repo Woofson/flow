@@ -10,8 +10,9 @@ use std::{
 };
 
 use flow_core::{identity::Fingerprint, pairing::tidy_name};
+use flow_proto::control::System;
 
-use crate::system;
+use crate::{icons::Icon, system};
 
 /// Where hosts listen if nobody says otherwise.
 pub const PORT: u16 = 47600;
@@ -25,6 +26,10 @@ pub struct Machine {
     pub name: String,
     /// When it was used last, in seconds since 1970.
     pub used: Option<u64>,
+    /// What runs on it, if it has told that.
+    pub system: Option<System>,
+    /// What the user has picked.
+    pub icon: Option<Icon>,
 }
 
 /// Seconds since 1970.
@@ -65,8 +70,8 @@ impl Machines {
         self.folder.join("machines")
     }
 
-    /// Each line has a key, an address and a name, and after a tab the time of the last
-    /// connection.
+    /// Each line has a key, an address and a name. More comes after tabs: the time of the
+    /// last connection, which can be empty, and then what has a name, such as `icon=tv`.
     pub fn all(&self) -> Result<Vec<Machine>> {
         let file = self.file();
         let text = match fs::read_to_string(&file) {
@@ -77,16 +82,33 @@ impl Machines {
         let lines = text.lines().enumerate().filter(|(_, l)| !l.is_empty());
         let read = |line: &str| {
             // Names have no tabs.
-            let (line, used) = match line.split_once('\t') {
-                Some((line, used)) => (line, Some(used.parse().ok()?)),
-                None => (line, None),
+            let mut more = line.split('\t');
+            let line = more.next()?;
+            let used = match more.next() {
+                None | Some("") => None,
+                Some(used) => Some(used.parse().ok()?),
             };
+            let (mut system, mut icon) = (None, None);
+            for part in more {
+                match part.split_once('=')? {
+                    ("system", text) => {
+                        let (kind, name) = text.split_once(' ')?;
+                        let (kind, name) = (kind.parse().ok()?, name.to_owned());
+                        system = Some(System { kind, name });
+                    }
+                    ("icon", name) => icon = Icon::find(name),
+                    // From a newer version.
+                    _ => {}
+                }
+            }
             let mut parts = line.splitn(3, ' ');
             Some(Machine {
                 key: parts.next()?.parse().ok()?,
                 address: parts.next()?.parse().ok()?,
                 name: parts.next().unwrap_or_default().to_owned(),
                 used,
+                system,
+                icon,
             })
         };
         lines
@@ -105,6 +127,8 @@ impl Machines {
         let known = all.iter().find(|old| old.key == new.key);
         if let Some(known) = known {
             new.used = new.used.or(known.used);
+            new.system = new.system.or(known.system.clone());
+            new.icon = new.icon.or(known.icon);
             if !known.name.is_empty() {
                 new.name = known.name.clone();
             }
@@ -115,8 +139,14 @@ impl Machines {
         Ok(new)
     }
 
-    /// Changes what the machine with this key is called, and where it is.
-    pub fn change(&self, key: Fingerprint, name: &str, address: SocketAddr) -> Result<()> {
+    /// Changes what the machine with this key is called, where it is, and its icon.
+    pub fn change(
+        &self,
+        key: Fingerprint,
+        name: &str,
+        address: SocketAddr,
+        icon: Option<Icon>,
+    ) -> Result<()> {
         if name.is_empty() || name != tidy_name(name) {
             return Err("a name is one line of at most 64 letters".into());
         }
@@ -126,7 +156,7 @@ impl Machines {
         }
         let machine = all.iter_mut().find(|m| m.key == key);
         let machine = machine.ok_or("this machine is not on the list any more")?;
-        (machine.name, machine.address) = (name.into(), address);
+        (machine.name, machine.address, machine.icon) = (name.into(), address, icon);
         self.write(&all)
     }
 
@@ -146,10 +176,31 @@ impl Machines {
         self.write(&all)
     }
 
+    /// Remembers what runs on the machine with this key.
+    pub fn runs(&self, key: Fingerprint, system: &System) -> Result<()> {
+        let mut all = self.all()?;
+        let system = Some(System {
+            kind: system.kind,
+            name: tidy_name(&system.name),
+        });
+        let Some(machine) = all.iter_mut().find(|m| m.key == key && m.system != system) else {
+            return Ok(());
+        };
+        machine.system = system;
+        self.write(&all)
+    }
+
     fn write(&self, all: &[Machine]) -> Result<()> {
         let lines = all.iter().map(|m| {
-            let used = m.used.map(|used| format!("\t{used}")).unwrap_or_default();
-            format!("{} {} {}{used}\n", m.key, m.address, m.name)
+            let used = m.used.map(|used| used.to_string()).unwrap_or_default();
+            let mut line = format!("{} {} {}\t{used}", m.key, m.address, m.name);
+            if let Some(System { kind, name }) = &m.system {
+                line += &format!("\tsystem={kind} {name}");
+            }
+            if let Some(icon) = m.icon {
+                line += &format!("\ticon={}", icon.name());
+            }
+            line.trim_end_matches('\t').to_owned() + "\n"
         });
         let path = self.folder.join("machines.new");
         let _ = fs::remove_file(&path);
@@ -193,6 +244,8 @@ mod tests {
             address: super::address(address).unwrap(),
             name: name.into(),
             used: None,
+            system: None,
+            icon: None,
         }
     }
 
@@ -245,19 +298,63 @@ mod tests {
         let all = machines.all().unwrap();
         let (first, second) = (all[0].clone(), all[1].clone());
         let place = address("10.0.0.9").unwrap();
-        machines.change(first.key, "tv", place).unwrap();
+        machines.change(first.key, "tv", place, None).unwrap();
         assert_eq!(machines.find("tv").unwrap().address, place);
         let again = machines.keep(first.clone()).unwrap();
         assert_eq!((&*again.name, again.address), ("tv", first.address));
         for name in ["", " tv", "a\tb", "a\nb", &"x".repeat(65)] {
-            assert!(machines.change(first.key, name, place).is_err(), "{name:?}");
+            assert!(
+                machines.change(first.key, name, place, None).is_err(),
+                "{name:?}"
+            );
         }
-        assert!(machines.change(first.key, "tv", second.address).is_err());
+        assert!(
+            machines
+                .change(first.key, "tv", second.address, None)
+                .is_err()
+        );
+        // So does its icon, and what runs on it.
+        let system = |name: &str| System {
+            kind: System::LINUX,
+            name: name.into(),
+        };
+        for icon in Icon::ALL {
+            machines.change(first.key, "tv", place, Some(icon)).unwrap();
+            assert_eq!(machines.find("tv").unwrap().icon, Some(icon));
+        }
+        machines
+            .runs(first.key, &system("Lin\tux\n icon=x"))
+            .unwrap();
+        let again = machines.keep(first.clone()).unwrap();
+        assert_eq!(again.system, Some(system("Linux icon=x")));
+        assert_eq!(again.icon, Some(Icon::Home));
+        assert_eq!(machines.find("tv").unwrap(), again);
+        machines.runs(second.key, &system("")).unwrap();
+        assert_eq!(machines.all().unwrap()[0].system, Some(system("")));
+        machines.runs(first.key, &system("Arch")).unwrap();
+        machines.remove(second.key).unwrap();
+        machines.keep(second.clone()).unwrap();
         machines.remove(first.key).unwrap();
         assert_eq!(machines.all().unwrap(), std::slice::from_ref(&second));
-        assert!(machines.change(first.key, "tv", place).is_err());
+        assert!(machines.change(first.key, "tv", place, None).is_err());
         let text = fs::read_to_string(folder.join("machines")).unwrap();
         assert!(!text.contains(&first.key.to_string()));
+
+        // What a newer version writes does no harm.
+        let newer = format!("{} 10.0.0.1:1 a\t\tpicture=x\ticon=rocket\n", second.key);
+        fs::write(folder.join("machines"), newer).unwrap();
+        let all = machines.all().unwrap();
+        assert_eq!((all[0].used, all[0].icon), (None, None));
+        for wrong in [
+            "\tx",
+            "\t1\tsystem",
+            "\t1\tsystem=x y",
+            "\t1\tsystem=70000 y",
+        ] {
+            let text = format!("{} 10.0.0.1:1 a{wrong}\n", second.key);
+            fs::write(folder.join("machines"), text).unwrap();
+            assert!(machines.all().is_err(), "{wrong:?}");
+        }
 
         fs::write(folder.join("machines"), "nonsense\n").unwrap();
         assert!(machines.all().is_err());

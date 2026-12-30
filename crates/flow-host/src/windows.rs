@@ -62,6 +62,19 @@ use crate::{
     serve::{self, SHOWN, serve},
 };
 
+/// What runs on this computer.
+pub fn about() -> flow_proto::control::System {
+    flow_proto::control::System {
+        kind: flow_proto::control::System::WINDOWS,
+        name: flow_platform_windows::system::system_name(),
+    }
+}
+
+/// Whether the desktop is light.
+pub fn is_light(window: &winit::window::Window) -> bool {
+    window.theme() == Some(winit::window::Theme::Light)
+}
+
 /// Besides video, and input unless the user does not want that.
 /// `managed` is for the installed host, and only that can press Ctrl+Alt+Del.
 pub fn capabilities(managed: bool, ctrl_alt_del: bool) -> Vec<Capability> {

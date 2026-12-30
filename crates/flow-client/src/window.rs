@@ -3,6 +3,7 @@
 use std::{
     error::Error,
     net::SocketAddr,
+    path::PathBuf,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicU32, AtomicU64, Ordering},
@@ -39,6 +40,7 @@ use crate::{
     control::Control,
     identity,
     key_test::KeyTest,
+    light,
     load::Load,
     meter::Meter,
     say,
@@ -112,6 +114,7 @@ pub fn open((address, key): (SocketAddr, HostKey), args: Options) -> Result<(), 
         (None, None) => None,
     };
     let mut app = App {
+        folder: folder.clone(),
         sizes: Sizes::new(only, folder.join("size")),
         wishes: Arc::default(),
         specials: Specials::default(),
@@ -192,6 +195,8 @@ pub fn open((address, key): (SocketAddr, HostKey), args: Options) -> Result<(), 
 type HostKey = flow_core::identity::Fingerprint;
 
 struct App {
+    /// The settings.
+    folder: PathBuf,
     sizes: Sizes,
     wishes: Arc<Wishes>,
     specials: Specials,
@@ -253,6 +258,7 @@ impl App {
             .with_inner_size(PhysicalSize::new(size.0, size.1))
             .with_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
         let window = Arc::new(events.create_window(system::known_window(about))?);
+        light::dress(&window, &self.folder);
         self.size.set(window.inner_size().into());
         self.size.set_scale(window.scale_factor());
         let pane = Pane::new(window.clone())?;
@@ -378,6 +384,9 @@ impl App {
                 takes_input,
             };
             let end = view(session, mode, now, &wishes, |event| match event {
+                Event::System(system) if from_list => {
+                    start::tell(&start::News::System(system));
+                }
                 Event::Pointer(pointer) => {
                     let _ = quit.send_event(News::Pointer(pointer));
                 }
@@ -855,7 +864,7 @@ impl Receiver {
                 );
             }
             // Goes to the window or the speakers.
-            Event::Pointer(_) | Event::Held(_) | Event::Sound(..) => {}
+            Event::Pointer(_) | Event::Held(_) | Event::Sound(..) | Event::System(_) => {}
             Event::Name(name) => self.meter.host_is(&name),
             Event::Numbers(numbers) => self.meter.host_says(&numbers, now()),
             Event::Rate(every) => {

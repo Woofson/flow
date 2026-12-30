@@ -117,3 +117,8 @@ impl Shortcuts {
         }
     }
 }
+
+/// Whether the desktop is light.
+pub fn is_light(window: &Window) -> bool {
+    window.theme() == Some(winit::window::Theme::Light)
+}

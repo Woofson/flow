@@ -20,7 +20,7 @@ use flow_core::{
     show::{End, stream},
     view::{Event, Trouble, Wishes, view},
 };
-use flow_proto::control::{Capability, HostTimes, Mode};
+use flow_proto::control::{Capability, HostTimes, Mode, System};
 use tokio::{task, time};
 
 mod network;
@@ -145,6 +145,7 @@ struct Seen {
     rates: Vec<u16>,
     times: Vec<HostTimes>,
     lost: u64,
+    system: Option<System>,
 }
 
 impl Seen {
@@ -157,6 +158,7 @@ impl Seen {
             | Event::Sound(..) => return,
             Event::Trouble(trouble) => return self.troubles.push(trouble),
             Event::Name(name) => return self.name = name,
+            Event::System(system) => return self.system = Some(system),
             Event::Rate(every) => return self.rates.push(every),
             Event::Numbers(numbers) => {
                 self.lost = numbers.lost;
@@ -224,7 +226,11 @@ async fn run_with<F: Future<Output = ()>>(
     let live = Live::begin(at_host.unwrap(), max, now, network_end.nudge())
         .await
         .unwrap();
-    live.introduce("a host");
+    let system = System {
+        kind: 77,
+        name: "a system".into(),
+    };
+    live.introduce("a host", &system);
     let (stop, shown) = (
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicU32::new(0)),
@@ -293,6 +299,8 @@ async fn the_client_hears_how_the_host_is_doing() {
     .await;
     let seen = outcome.seen;
     assert_eq!(seen.name, "a host");
+    let system = seen.system.as_ref().unwrap();
+    assert_eq!((system.kind, &*system.name), (77, "a system"));
     // Four times, for every frame until then and in order.
     assert!(seen.times.len() > 200, "{}", seen.times.len());
     let in_order = |(at, times): (usize, &HostTimes)| times.number == at as u32;

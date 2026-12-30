@@ -276,6 +276,7 @@ impl ServeArgs {
             max_bits: self.bitrate * 1_000_000,
             capabilities,
             name: system::host_name(),
+            system: system::about(),
         }
     }
 }

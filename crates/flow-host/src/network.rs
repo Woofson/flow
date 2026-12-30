@@ -21,7 +21,7 @@ use flow_core::{
     link::{NetworkEnd, Nudge, ScreenEnd},
     live::{Ended, Live, NOBODY, Now, Report},
 };
-use flow_proto::control::Capability;
+use flow_proto::control::{Capability, System};
 use tokio::sync::Semaphore;
 
 use crate::{
@@ -47,6 +47,8 @@ pub struct Options {
     pub capabilities: Vec<Capability>,
     /// What clients call this host.
     pub name: String,
+    /// What runs on it.
+    pub system: System,
 }
 
 /// The network part, as the other part sees it. Dropping it ends it.
@@ -161,7 +163,7 @@ fn listen(
         }
         let key = live.peer.key;
         say(&format!("streaming {} to {key}", live.mode));
-        live.introduce(&options.name);
+        live.introduce(&options.name, &options.system);
         let (list, all, had) = (keys.clone(), offer.clone(), live.offered.clone());
         let mut unread = 0;
         live.ends_if(move || {

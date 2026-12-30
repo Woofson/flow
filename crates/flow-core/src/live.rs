@@ -15,6 +15,7 @@ use std::{
 use flow_proto::{
     control::{
         Capability, HostTimes, MAX_TEXT, MAX_TIMES, Message, Mode, Numbers, Pointer, Special,
+        System,
     },
     input::Input,
     link::{Frame, Start, State, ToNetwork, ToScreen},
@@ -276,13 +277,20 @@ impl Live {
         self.datagrams.end_reason()
     }
 
-    /// Tells the client what people call this computer.
-    pub fn introduce(&self, name: &str) {
-        let mut name = name.to_owned();
-        while name.len() > MAX_TEXT {
-            name.pop();
-        }
-        self.say(Message::About { name });
+    /// Tells the client what people call this computer, and what runs on it.
+    pub fn introduce(&self, name: &str, system: &System) {
+        let short = |text: &str| {
+            let mut text = text.to_owned();
+            while text.len() > MAX_TEXT {
+                text.pop();
+            }
+            text
+        };
+        self.say(Message::About { name: short(name) });
+        self.say(Message::System(System {
+            kind: system.kind,
+            name: short(&system.name),
+        }));
     }
 
     /// Tells the client now and then how this side is doing.

@@ -10,7 +10,7 @@ use flow_proto::{
     assemble::{Assembler, MAX_PENDING},
     control::{
         Capability, Cover, HostTimes, MAX_CAPABILITIES, MAX_POINTER, MAX_TEXT, MAX_TIMES, Message,
-        Mode, Numbers, Pointer, Special, VERSION,
+        Mode, Numbers, Pointer, Special, System, VERSION,
     },
     input::{self, At, Button, Input, Motion},
     link::{self, Frame, MAX_TO_NETWORK, MAX_TO_SCREEN, Start, State, ToNetwork, ToScreen},
@@ -91,7 +91,13 @@ fn control_messages() {
             refresh_hz: random.next() as u16,
         };
         let number = random.next() as u32;
-        let mut data = match random.below(18) {
+        let mut data = match random.below(19) {
+            18 => Message::System(System {
+                kind: number as u16,
+                name: "ø".repeat(random.below(99)),
+            })
+            .to_bytes()
+            .unwrap(),
             17 => Message::Proof([number as u8; 32]).to_bytes().unwrap(),
             16 => Message::Pair {
                 name: "ø".repeat(random.below(99)),
@@ -185,6 +191,7 @@ fn control_messages() {
                 }
                 Message::Refused { reason: text }
                 | Message::About { name: text }
+                | Message::System(System { name: text, .. })
                 | Message::Pair { name: text, .. } => {
                     assert!(text.len() <= MAX_TEXT);
                 }

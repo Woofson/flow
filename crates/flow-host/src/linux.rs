@@ -34,6 +34,19 @@ use flow_platform_linux::{
 };
 pub use flow_platform_linux::{host_name, menu, now, private_files::*, tray};
 
+/// What runs on this computer.
+pub fn about() -> flow_proto::control::System {
+    flow_proto::control::System {
+        kind: flow_proto::control::System::LINUX,
+        name: flow_platform_linux::system_name(),
+    }
+}
+
+/// Whether the desktop is light.
+pub fn is_light(_window: &winit::window::Window) -> bool {
+    flow_platform_linux::theme::is_light()
+}
+
 use flow_proto::control::{Capability, Special};
 
 use crate::{

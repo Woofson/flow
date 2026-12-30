@@ -159,9 +159,9 @@ impl View {
                     format!("Paired with {name}")
                 };
                 let text = format!("It may {}. You can change that later.", sentence(*rights));
-                result(&mut pen, GREEN, &CHECK, &title, &text);
+                result(&mut pen, theme().green, &CHECK, &title, &text);
             }
-            Stage::Over(why) => result(&mut pen, AMBER, &CROSS, "Not paired", why),
+            Stage::Over(why) => result(&mut pen, theme().amber, &CROSS, "Not paired", why),
         }
         for (spot, area) in self.spots() {
             let (hot, focus) = (self.under_mouse == Some(spot), self.focus == Some(spot));
@@ -198,11 +198,17 @@ impl View {
             "Type this code in Remote Client on the other machine.",
             (EDGE, 66.0),
             LINE,
-            MUTED,
+            theme().muted,
         );
         if self.place == Place::Here {
             let text = "The host was started for this machine only.";
-            pen.write(fonts.words(12.0 * scale), text, (EDGE, 88.0), LINE, RED);
+            pen.write(
+                fonts.words(12.0 * scale),
+                text,
+                (EDGE, 88.0),
+                LINE,
+                theme().red,
+            );
         }
         if let Place::At(address) = &self.place {
             pen.write(
@@ -210,39 +216,47 @@ impl View {
                 "The address of this one is",
                 (EDGE, 88.0),
                 LINE,
-                MUTED,
+                theme().muted,
             );
             let after = words.width("The address of this one is ") / scale + 2.0;
             let numbers = fonts.numbers(13.0 * scale);
-            pen.write(numbers, address, (EDGE + after, 88.0), LINE, TEXT);
+            pen.write(numbers, address, (EDGE + after, 88.0), LINE, theme().text);
         }
 
         let field = Area::new(EDGE, 120.0, INNER, 88.0);
-        pen.fill(field, 10.0, PANEL);
-        pen.border(field, 10.0, 1.0, BORDER);
+        pen.fill(field, 10.0, theme().panel);
+        pen.border(field, 10.0, 1.0, theme().border);
         let digits = fonts.numbers(46.0 * scale);
         let middle = WIDTH / 2.0 - digits.width(code) / scale / 2.0;
-        pen.write(digits, code, (middle, field.top), 82.0, AMBER);
+        pen.write(digits, code, (middle, field.top), 82.0, theme().amber);
         // How much time is left.
         let part = (left.as_secs_f32() / LIFE.as_secs_f32()).clamp(0.0, 1.0);
         let track = Area::new(EDGE + 14.0, 196.0, INNER - 28.0, 3.0);
-        pen.fill(track, 1.5, ACTIVE);
+        pen.fill(track, 1.5, theme().active);
         let rest = Area {
             right: track.left + (track.right - track.left) * part,
             ..track
         };
-        pen.fill(rest, 1.5, if left.as_secs() < 20 { RED } else { AMBER });
+        pen.fill(
+            rest,
+            1.5,
+            if left.as_secs() < 20 {
+                theme().red
+            } else {
+                theme().amber
+            },
+        );
 
         let seconds = left.as_millis().div_ceil(1000);
         let time = format!("{}:{:02} left", seconds / 60, seconds % 60);
-        pen.write(words, &time, (EDGE, 214.0), LINE, MUTED);
+        pen.write(words, &time, (EDGE, 214.0), LINE, theme().muted);
         if tries < TRIES {
             let text = match tries {
                 1 => "Wrong code. 1 try left".to_owned(),
                 _ => format!("Wrong code. {tries} tries left"),
             };
             let at = WIDTH - EDGE - words.width(&text) / scale;
-            pen.write(words, &text, (at, 214.0), LINE, RED);
+            pen.write(words, &text, (at, 214.0), LINE, theme().red);
         }
 
         pen.write(
@@ -250,10 +264,16 @@ impl View {
             "The new machine may",
             (EDGE, 246.0),
             LINE,
-            TEXT,
+            theme().text,
         );
         let always = "It can always see the screen and hear the sound.";
-        pen.write(fonts.words(12.0 * scale), always, (EDGE, 266.0), LINE, DIM);
+        pen.write(
+            fonts.words(12.0 * scale),
+            always,
+            (EDGE, 266.0),
+            LINE,
+            theme().dim,
+        );
     }
 }
 
@@ -275,8 +295,8 @@ fn result(pen: &mut Pen<'_>, colour: Colour, strokes: &[Stroke], title: &str, te
     let (fonts, scale) = (pen.fonts, pen.scale);
     let mut top = 172.0;
     for (letters, text, line, colour, most) in [
-        (fonts.titles(16.0 * scale), title, 24.0, TEXT, 3),
-        (fonts.words(13.0 * scale), text, LINE, MUTED, 5),
+        (fonts.titles(16.0 * scale), title, 24.0, theme().text, 3),
+        (fonts.words(13.0 * scale), text, LINE, theme().muted, 5),
     ] {
         for part in letters.wrap(text, INNER * scale, most) {
             let left = (WIDTH - letters.width(&part) / scale) / 2.0;
@@ -433,6 +453,7 @@ impl App {
             .with_inner_size(LogicalSize::new(WIDTH, HEIGHT))
             .with_resizable(false);
         let window = events.create_window(system::known_window(about))?;
+        set_light(system::is_light(&window));
         let screen = Face::new(events, window)?;
         let window = &screen.window;
         // Windows starts programs of administrators behind others, or minimized.
@@ -493,6 +514,10 @@ impl ApplicationHandler<Ended> for App {
                     self.error = Some(e);
                     events.exit();
                 }
+            }
+            WindowEvent::ThemeChanged(theme) => {
+                set_light(theme == winit::window::Theme::Light);
+                self.redraw();
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.redraw(),
             WindowEvent::ModifiersChanged(held) => self.held = held.state(),
@@ -606,10 +631,14 @@ mod tests {
             ),
             ("over", Stage::Over("There were 3 wrong codes.".into())),
         ];
-        for (name, stage) in stages {
-            let mut view = view(stage);
+        for (light, (name, stage)) in [false, true]
+            .into_iter()
+            .flat_map(|light| stages.iter().map(move |stage| (light, stage)))
+        {
+            set_light(light);
+            let mut view = view(stage.clone());
             view.step(false);
-            if name == "last-try" {
+            if *name == "last-try" {
                 view.place = Place::Here;
             }
             for (width, height, scale) in [
@@ -627,7 +656,11 @@ mod tests {
                         "P7\nWIDTH {width}\nHEIGHT {height}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n"
                     );
                     let picture = [header.as_bytes(), &canvas.bytes()].concat();
-                    std::fs::write(folder.join(format!("{name}.pam")), picture).unwrap();
+                    std::fs::write(
+                        folder.join(format!("{name}{}.pam", if light { "-light" } else { "" })),
+                        picture,
+                    )
+                    .unwrap();
                 }
             }
         }
