@@ -1,6 +1,6 @@
 # <img src="assets/RemoteNew.webp" alt="Remote logo" height="72" style="vertical-align: -18px; margin-right: 8px;" /> Remote Host and Client
 
-Use your powerful computer from another one, as if you were sitting in front of it.
+*Use your powerful computer from another one, as if you were sitting in front of it — By Woofson*
 
 This is the part of Remote for fast streaming, made for the two things that ordinary remote
 desktops struggle with: **games**, which need speed, and **CAD**, which needs sharp lines
@@ -43,7 +43,7 @@ goes directly between your two computers.
 | Clients for Linux and Windows | Done |
 | Mouse and keyboard on Linux and Windows hosts | Done |
 | Sound from Linux and Windows hosts | Done |
-| Pairing, saved computers, permissions and clipboard text | Next |
+| Pairing, saved machines, permissions and clipboard text | Next |
 | Gamepad, SpaceMouse, web client | Planned |
 | AMD and Intel graphics on the host | Planned |
 

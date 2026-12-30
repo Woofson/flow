@@ -131,7 +131,7 @@ Added while building it:
 
 `scripts/pass-test-1.sh`, 10 minutes at 1920x1080 and 120 fps, DP-1 only:
 one check
-failed, and Pup accepted that as a known driver problem. Milestone 1 counts as passed.
+failed, and Bolt J Woofson accepted that as a known driver problem. Milestone 1 counts as passed.
 
 - 71980 frames, none dropped. Capture p95 0.342 ms, encode p95 2.573 ms, shown to
   encoded p95 3.266 ms. The delay did not grow from minute to minute.

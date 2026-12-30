@@ -1,6 +1,6 @@
 # Remote Flow spec
 
-Dec 22, 2026 · Pup
+Dec 22, 2026 · By Bolt J Woofson
 
 Remote Flow is a self-written, low-latency streaming system for games and CAD. It extends Remote, and it also runs on its own. It has its own protocol, host agents and native clients for Linux and Windows, a lighter web client, and a USB gateway for a 3Dconnexion SpaceMouse. When Remote is present, it organises hosts and users but never carries the video.
 
@@ -151,7 +151,7 @@ The native client is the full product. The web client covers convenience and lig
 - A key combination always releases the mouse and keyboard. Ctrl+Alt+Shift+F switches full screen on and off.
 - A toolbar like the one of Remote does the same with the mouse, and also switches the sound off and disconnects. It can be moved, hidden and shrunk to a button. Clicks on it never reach the host, and drawing it never holds up the video.
 - The host has an icon next to the clock, or in the bar. It shows whether a client is connected, disconnects it, and stops the host. It runs as a program of its own, so that it cannot disturb the stream.
-- Without a connection, the window shows the logo on a dark background, also after disconnecting. Later, the list of hosts goes there.
+- Without a connection, the window shows the logo on a dark background, also after disconnecting. The list of saved hosts goes there in milestone 5. On the screen it is called "Machines".
 - The window opens at once. When something takes long or goes wrong, it says what, in plain words.
 - Messages, colours, icons and sizes are those of Remote and Brum: short messages at the top, and a card in the middle for longer waits.
 - Clients report their decoders at connect, and the host never sends a format the client cannot decode.
@@ -272,7 +272,7 @@ The codebase has one writer. Two local models on Griffon review risky parts and 
 
 | Who | Does |
 | --- | --- |
-| Pup | Decides scope, runs hardware tests, approves merges and driver installs |
+| Bolt J Woofson | Decides scope, runs hardware tests, approves merges and driver installs |
 | Developer | Plans, writes code and tests, reviews the whole branch before a merge, fixes findings |
 | Qwen3.8 27B and Gemma 4 31B, local | Review risky parts only: code that reads network data, unsafe code, keys and access rights |
 
@@ -283,7 +283,7 @@ The codebase has one writer. Two local models on Griffon review risky parts and 
 3. The developer reviews the whole branch separately, and runs tests that try to break it: bad data, lost connections, long runs, demanding pictures.
 4. If the change touches a risky part, Qwen and Gemma review it one after the other, without seeing each other's answer.
 5. The developer checks each finding against the code, then fixes it or records why it is wrong.
-6. Pup runs the hardware test and merges.
+6. Bolt J Woofson runs the hardware test and merges.
 
 ## Milestones
 
