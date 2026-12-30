@@ -24,7 +24,10 @@ use flow_core::{
 use flow_proto::control::Capability;
 use tokio::sync::Semaphore;
 
-use crate::{keys::Keys, say, system};
+use crate::{
+    keys::{Client, Keys},
+    say, system,
+};
 
 /// Connections that are being set up at once. Others have to try again.
 const MAX_UNFINISHED: usize = 16;
@@ -33,6 +36,8 @@ const LOG_LINES: u32 = 10;
 const LOG_PERIOD: Duration = Duration::from_secs(10);
 /// It says goodbye to the client and ends by itself in this time.
 const PATIENCE: Duration = Duration::from_secs(4);
+/// After so many failures in a row, a list that cannot be read ends the session.
+const MAX_UNREAD: u32 = 3;
 
 pub struct Options {
     pub listen: SocketAddr,
@@ -125,12 +130,9 @@ fn listen(
     let name = identity.fingerprint();
     // Read again for every connection, so that a change works at once. A list that
     // cannot be read lets nobody in.
-    let list = keys.clone();
-    let approved = move |key: &Fingerprint| {
-        list.clients()
-            .is_ok_and(|clients| clients.iter().any(|c| c.key == *key))
-    };
-    let host = Arc::new(Host::listen(options.listen, identity, offer, approved)?);
+    let (list, all) = (keys.clone(), offer.clone());
+    let offers = move |key: &Fingerprint| Some(find(&list, *key).ok()??.rights.limit(&all));
+    let host = Arc::new(Host::listen_with(options.listen, identity, offers)?);
     say(&format!("this host has the key {name}"));
     say(&format!("approved clients: {count}"));
     say(&format!("listening on {}", host.address()?));
@@ -146,7 +148,7 @@ fn listen(
         end.nudge(),
     ));
     while !end.is_closed() {
-        let live = match clients.recv_timeout(Duration::from_millis(50)) {
+        let mut live = match clients.recv_timeout(Duration::from_millis(50)) {
             Ok(live) => live,
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => return Err("no more clients can come".into()),
@@ -157,6 +159,20 @@ fn listen(
         let key = live.peer.key;
         say(&format!("streaming {} to {key}", live.mode));
         live.introduce(&options.name);
+        let (list, all, had) = (keys.clone(), offer.clone(), live.offered.clone());
+        let mut unread = 0;
+        live.ends_if(move || {
+            let client = find(&list, key).inspect_err(|e| {
+                if unread == 0 {
+                    say(&format!("the list of clients cannot be read: {e}"));
+                }
+            });
+            // Somebody may be writing it.
+            unread = if client.is_err() { unread + 1 } else { 0 };
+            let why = may_not_stay(client.ok(), unread, &all, &had)?;
+            say(&format!("ending the session of {key}: {why}"));
+            Some(why.to_owned())
+        });
         let start = Instant::now();
         let Ok((ended, report)) = live.relay(end, &name_of(key, keys)) else {
             break;
@@ -172,12 +188,41 @@ fn listen(
     Ok(())
 }
 
-/// The name that the user gave this client, or the start of its key.
+fn find(list: &Keys, key: Fingerprint) -> Result<Option<Client>, Box<dyn Error>> {
+    Ok(list.clients()?.into_iter().find(|c| c.key == key))
+}
+
+/// Why a client has to go during its session, if so. `client` is what the list says now, or
+/// `None` if it could not be read, `unread` times in a row. The client was offered `had`.
+fn may_not_stay(
+    client: Option<Option<Client>>,
+    unread: u32,
+    all: &Offer,
+    had: &[Capability],
+) -> Option<&'static str> {
+    match client {
+        None if unread < MAX_UNREAD => None,
+        None => Some("the host cannot read its list of clients"),
+        Some(None) => Some("the host has removed this computer from its list"),
+        Some(Some(client)) if client.rights.limit(all).capabilities != had => {
+            Some("the host has changed what this computer may do. Connect again")
+        }
+        Some(Some(_)) => None,
+    }
+}
+
+/// The name that the user gave this client, or the start of its key, and whether it may only
+/// watch.
 fn name_of(key: Fingerprint, list: &Keys) -> String {
-    let clients = list.clients().unwrap_or_default();
-    let name = clients.into_iter().find(|c| c.key == key).map(|c| c.name);
-    name.filter(|name| !name.is_empty())
-        .unwrap_or_else(|| key.to_string().chars().take(8).collect())
+    let client = find(list, key).ok().flatten();
+    let watches = client.as_ref().is_some_and(|c| !c.rights.control);
+    let name = client.map(|c| c.name).filter(|name| !name.is_empty());
+    let name = name.unwrap_or_else(|| key.to_string().chars().take(8).collect());
+    if watches {
+        format!("{name} (watches)")
+    } else {
+        name
+    }
 }
 
 /// The client that has the screen, or is about to get it.
@@ -219,7 +264,14 @@ async fn accept(
                     "{address} turned away: the host is in use, key {key}"
                 ));
             };
-            say(&format!("{address} connected, key {key}"));
+            say(&format!(
+                "{address} connected, {} the mouse and keyboard, key {key}",
+                if session.offered.contains(&Capability::INPUT) {
+                    "with"
+                } else {
+                    "without"
+                }
+            ));
             match Live::begin(session, max_bits, now, nudge).await {
                 // Fails only while the host is stopping.
                 Ok(live) => drop(ready.send(live)),
@@ -325,7 +377,40 @@ fn print(report: &Report, elapsed: Duration) {
 
 #[cfg(test)]
 mod tests {
+    use flow_core::rights::Rights;
+
     use super::*;
+
+    #[test]
+    fn a_client_stays_only_while_nothing_changes() {
+        let key = flow_core::identity::Identity::generate()
+            .unwrap()
+            .0
+            .fingerprint();
+        let client = |rights| {
+            let name = String::new();
+            Some(Some(Client { key, name, rights }))
+        };
+        let all = Offer::new(vec![Capability::HEVC, Capability::INPUT]);
+        let had = &all.capabilities;
+        let watch = [Capability::HEVC];
+        let why = |client, unread, had: &[Capability]| may_not_stay(client, unread, &all, had);
+        assert_eq!(why(client(Rights::ALL), 0, had), None);
+        assert_eq!(why(client(Rights::WATCH), 0, &watch), None);
+        assert!(
+            why(client(Rights::WATCH), 0, had)
+                .unwrap()
+                .contains("changed")
+        );
+        assert!(
+            why(client(Rights::ALL), 0, &watch)
+                .unwrap()
+                .contains("changed")
+        );
+        assert!(why(Some(None), 0, had).unwrap().contains("removed"));
+        assert_eq!(why(None, 1, had), None);
+        assert!(why(None, MAX_UNREAD, had).unwrap().contains("read"));
+    }
 
     #[test]
     fn the_log_leaves_lines_out_and_says_so() {

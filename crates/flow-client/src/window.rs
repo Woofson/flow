@@ -920,6 +920,9 @@ impl Receiver {
                     if self.takes_input {
                         let text = "gives the mouse and keyboard back";
                         board.say_keys(Tone::Info, RELEASE_KEYS, text, now());
+                    } else {
+                        let text = "You can watch this computer, but not control it";
+                        board.say(Tone::Info, text, now());
                     }
                 }
                 let arrived = Arrived {

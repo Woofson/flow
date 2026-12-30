@@ -3,7 +3,7 @@
 use std::{error::Error, net::SocketAddr, path::PathBuf, process::ExitCode};
 
 use clap::{Args, Parser, Subcommand};
-use flow_core::{display::DisplayMode, identity::Fingerprint, link::NetworkEnd};
+use flow_core::{display::DisplayMode, identity::Fingerprint, link::NetworkEnd, rights::Rights};
 use flow_proto::control::Capability;
 use keys::Keys;
 
@@ -40,9 +40,9 @@ enum Command {
     Serve(ServeArgs),
     /// Show the key of this host, which its clients need.
     Key(KeyArgs),
-    /// Let a client connect from now on.
+    /// Let a client connect from now on, or change its name and what it may do.
     Approve(ApproveArgs),
-    /// Do not let a client connect any more. A running session goes on.
+    /// Do not let a client connect any more. A running session ends.
     Forget(ForgetArgs),
     /// List the approved clients.
     Clients(KeyArgs),
@@ -153,8 +153,12 @@ struct ApproveArgs {
     /// The key that the client shows, 64 digits and letters.
     client: Fingerprint,
     /// A name for it, such as "laptop".
-    #[arg(default_value = "")]
-    name: String,
+    name: Option<String>,
+    /// What it may do besides watching: `control` for the mouse and keyboard, and `clipboard`,
+    /// with a comma between them. `watch` allows nothing else. Normally everything, and for a
+    /// client that is on the list already, the same as before.
+    #[arg(long)]
+    may: Option<Rights>,
     #[command(flatten)]
     keys: KeyArgs,
 }
@@ -333,8 +337,9 @@ fn show_key(args: KeyArgs) -> Result<(), Box<dyn Error>> {
 }
 
 fn approve(args: &ApproveArgs) -> Result<(), Box<dyn Error>> {
-    Keys::new(args.keys.settings.clone())?.approve(args.client, &args.name)?;
-    say(&format!("{} may connect", args.client));
+    let keys = Keys::new(args.keys.settings.clone())?;
+    let rights = keys.approve(args.client, args.name.as_deref(), args.may)?;
+    say(&format!("{} may connect: {rights}", args.client));
     Ok(())
 }
 
@@ -348,7 +353,7 @@ fn forget(args: &ForgetArgs) -> Result<(), Box<dyn Error>> {
 
 fn list_clients(args: KeyArgs) -> Result<(), Box<dyn Error>> {
     for client in Keys::new(args.settings)?.clients()? {
-        println!("{} {}", client.key, client.name);
+        println!("{} {} {}", client.key, client.rights, client.name);
     }
     Ok(())
 }

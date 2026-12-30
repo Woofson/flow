@@ -10,6 +10,7 @@ use std::{
 use flow_core::{
     identity::{Fingerprint, Identity},
     key_file::load_or_create,
+    rights::Rights,
 };
 
 use crate::system;
@@ -26,6 +27,7 @@ pub struct Keys {
 pub struct Client {
     pub key: Fingerprint,
     pub name: String,
+    pub rights: Rights,
 }
 
 impl Keys {
@@ -43,6 +45,8 @@ impl Keys {
         load_or_create(&path, system::create_private_file, system::check_private)
     }
 
+    /// Each line has a key, a name, and after a tab what the client may do. Lines from before
+    /// there were rights end after the name, and those clients may do everything.
     pub fn clients(&self) -> Result<Vec<Client>> {
         let text = match fs::read_to_string(self.list()) {
             Ok(text) => text,
@@ -52,30 +56,49 @@ impl Keys {
         let lines = text.lines().enumerate().filter(|(_, l)| !l.is_empty());
         lines
             .map(|(number, line)| {
-                let (key, name) = line.split_once(' ').unwrap_or((line, ""));
-                let key = key
-                    .parse()
-                    .map_err(|e| format!("{}, line {}: {e}", self.list().display(), number + 1))?;
+                let wrong =
+                    |e: &dyn Error| format!("{}, line {}: {e}", self.list().display(), number + 1);
+                let (who, rights) = match line.split_once('\t') {
+                    Some((who, rights)) => (who, rights.parse().map_err(|e| wrong(&e))?),
+                    None => (line, Rights::ALL),
+                };
+                let (key, name) = who.split_once(' ').unwrap_or((who, ""));
                 Ok(Client {
-                    key,
+                    key: key.parse().map_err(|e| wrong(&e))?,
                     name: name.to_owned(),
+                    rights,
                 })
             })
             .collect()
     }
 
-    /// Lets a client connect from now on. A client that is on the list gets a new name.
-    pub fn approve(&self, key: Fingerprint, name: &str) -> Result<()> {
-        if name.len() > MAX_NAME || name.chars().any(char::is_control) {
+    /// Lets a client connect from now on, and returns what it may do. A client that is on the
+    /// list keeps its name and its rights where nothing new is given. A new one may do
+    /// everything then.
+    pub fn approve(
+        &self,
+        key: Fingerprint,
+        name: Option<&str>,
+        rights: Option<Rights>,
+    ) -> Result<Rights> {
+        if name.is_some_and(|n| n.len() > MAX_NAME || n.chars().any(char::is_control)) {
             return Err(format!("a name is one line of at most {MAX_NAME} letters").into());
         }
         let mut clients = self.clients()?;
+        // The first one counts, if somebody has written it there twice.
+        let old = clients.iter().find(|c| c.key == key);
+        let (old_name, old_rights) = old.map_or((String::new(), Rights::ALL), |old| {
+            (old.name.clone(), old.rights)
+        });
         clients.retain(|c| c.key != key);
+        let rights = rights.unwrap_or(old_rights);
         clients.push(Client {
             key,
-            name: name.to_owned(),
+            name: name.map_or(old_name, str::to_owned),
+            rights,
         });
-        self.save(&clients)
+        self.save(&clients)?;
+        Ok(rights)
     }
 
     /// Returns false if the client was not on the list.
@@ -91,7 +114,9 @@ impl Keys {
     }
 
     fn save(&self, clients: &[Client]) -> Result<()> {
-        let lines = clients.iter().map(|c| format!("{} {}\n", c.key, c.name));
+        let lines = clients
+            .iter()
+            .map(|c| format!("{} {}\t{}\n", c.key, c.name, c.rights));
         let new = self.folder.join("clients.new");
         // A host that reads the list now sees the old one or the new one, never half.
         let _ = fs::remove_file(&new);
@@ -125,10 +150,12 @@ mod tests {
 
         let (laptop, tablet) = (key(), key());
         assert!(open().clients().unwrap().is_empty());
-        open().approve(laptop, "my old laptop").unwrap();
-        open().approve(tablet, "").unwrap();
-        open().approve(laptop, "laptop").unwrap();
-        assert!(open().approve(key(), "two\nlines").is_err());
+        let approve = |key, name| open().approve(key, name, None);
+        approve(laptop, Some("my old laptop")).unwrap();
+        approve(tablet, None).unwrap();
+        approve(laptop, Some("laptop")).unwrap();
+        assert!(approve(key(), Some("two\nlines")).is_err());
+        assert!(approve(key(), Some("a\twatch")).is_err());
         let names = |keys: Keys| -> Vec<_> {
             let clients = keys.clients().unwrap().into_iter();
             clients.map(|c| (c.key, c.name)).collect()
@@ -145,6 +172,45 @@ mod tests {
         assert!(open().clients().is_err());
         fs::write(folder.join("host.key"), "nonsense").unwrap();
         assert!(open().identity().is_err());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn rights_stay_until_somebody_changes_them() {
+        let folder = std::env::temp_dir().join(format!("flow-rights-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let keys = Keys::new(Some(folder.clone())).unwrap();
+        let list = folder.join("clients");
+        let (old, new) = (key(), key());
+        // From before there were rights.
+        fs::write(&list, format!("{old} my laptop\n")).unwrap();
+        assert_eq!(keys.clients().unwrap()[0].rights, Rights::ALL);
+
+        assert_eq!(keys.approve(new, None, None).unwrap(), Rights::ALL);
+        let watch = Some(Rights::WATCH);
+        assert_eq!(keys.approve(old, None, watch).unwrap(), Rights::WATCH);
+        // Another name gives no rights back.
+        assert_eq!(keys.approve(old, Some("tv"), None).unwrap(), Rights::WATCH);
+        let clients = keys.clients().unwrap();
+        let clients: Vec<_> = clients
+            .iter()
+            .map(|c| (c.key, &*c.name, c.rights))
+            .collect();
+        assert_eq!(
+            clients,
+            [(new, "", Rights::ALL), (old, "tv", Rights::WATCH)]
+        );
+
+        // Nothing is left of a line that was there twice.
+        fs::write(&list, format!("{old} tv\twatch\n{old} tv\n")).unwrap();
+        assert_eq!(keys.approve(old, None, None).unwrap(), Rights::WATCH);
+        assert_eq!(keys.clients().unwrap().len(), 1);
+
+        // Whatever is wrong with a line, nobody gets more than they should.
+        for wrong in ["\t", "\tall", "\twatch\tcontrol", "\tcontrol "] {
+            fs::write(&list, format!("{old} tv{wrong}\n")).unwrap();
+            assert!(keys.clients().is_err(), "{wrong:?}");
+        }
         fs::remove_dir_all(&folder).unwrap();
     }
 

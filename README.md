@@ -210,8 +210,17 @@ opens the Xbox Game Bar unless you remove that. The client cannot catch these tw
 
 If the connection is lost, the host lets go of every key and button after one second.
 
-Every client that you have approved can use the mouse and keyboard. Start the host with
-`--view-only` if they should only watch.
+Every client that you have approved can use the mouse and keyboard, unless you say otherwise:
+
+```sh
+remote-host approve CLIENT_KEY --may watch      # it can only watch
+remote-host approve CLIENT_KEY --may control    # it can use the mouse and keyboard
+remote-host clients                             # who may do what
+remote-host forget CLIENT_KEY                   # it may not connect any more
+```
+
+This also works while the client is connected. Its session ends within a second then, and it can
+connect again if it still may. Start the host with `--view-only` if nobody should do more than watch.
 
 A Linux host needs Hyprland, and your user must be allowed to write to `/dev/uinput`. The
 pointer is always an ordinary arrow for now, because Hyprland 0.57 does not tell what it

@@ -18,6 +18,7 @@ pub mod logo;
 pub mod picture;
 pub mod place;
 mod resample;
+pub mod rights;
 pub mod show;
 pub mod sound;
 pub mod stats;

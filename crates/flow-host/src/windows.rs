@@ -81,7 +81,7 @@ fn act(client: &Show, options: &serve::Options, manager: Option<&Manager>) {
     for special in client.specials() {
         let result = match (special, manager) {
             // The network part should not have passed it on.
-            _ if options.view_only => return,
+            _ if options.view_only || !client.controls => return,
             (Special::Lock, _) => desktop::lock().map_err(|e| e.to_string()),
             (Special::CtrlAltDel, Some(manager)) => {
                 manager.ask(Question::CtrlAltDel).map_err(|e| e.to_string())

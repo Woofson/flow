@@ -184,33 +184,44 @@ pub struct Session {
     pub datagrams: Datagrams,
 }
 
-type Approved = dyn Fn(&Fingerprint) -> bool + Send + Sync;
+/// What a client is offered, or `None` if it is not approved.
+type Offers = dyn Fn(&Fingerprint) -> Option<Offer> + Send + Sync;
 
 /// Waits for clients.
 pub struct Host {
     endpoint: Endpoint,
     identity: Identity,
-    offer: Offer,
-    approved: Arc<Approved>,
+    offers: Arc<Offers>,
 }
 
 impl Host {
-    /// Listens on `address` only. `approved` is asked again for every connection. Has
-    /// to be called within a Tokio runtime.
+    /// Offers the same to every client. `approved` is asked again for every connection.
     pub fn listen(
         address: SocketAddr,
         identity: Identity,
         offer: Offer,
         approved: impl Fn(&Fingerprint) -> bool + Send + Sync + 'static,
     ) -> Result<Self, Error> {
-        let approved: Arc<Approved> = Arc::new(approved);
-        let (config, _) = host_config(&identity, &approved);
+        Self::listen_with(address, identity, move |key| {
+            approved(key).then(|| offer.clone())
+        })
+    }
+
+    /// Listens on `address` only. `offers` says what a client is offered, or nothing if it is
+    /// not approved, and is asked again for every connection. Has to be called within a
+    /// Tokio runtime.
+    pub fn listen_with(
+        address: SocketAddr,
+        identity: Identity,
+        offers: impl Fn(&Fingerprint) -> Option<Offer> + Send + Sync + 'static,
+    ) -> Result<Self, Error> {
+        let offers: Arc<Offers> = Arc::new(offers);
+        let (config, _) = host_config(&identity, &offers);
         let endpoint = Endpoint::server(config, address).map_err(Error::Address)?;
         Ok(Self {
             endpoint,
             identity,
-            offer,
-            approved,
+            offers,
         })
     }
 
@@ -221,12 +232,12 @@ impl Host {
     /// The next computer that tries to connect. `None` after `close`.
     pub async fn next(&self) -> Option<Attempt> {
         let incoming = self.endpoint.accept().await?;
-        let (config, claimed) = host_config(&self.identity, &self.approved);
+        let (config, claimed) = host_config(&self.identity, &self.offers);
         Some(Attempt {
             incoming,
             config,
             claimed,
-            offer: self.offer.clone(),
+            offers: self.offers.clone(),
         })
     }
 
@@ -242,7 +253,7 @@ pub struct Attempt {
     incoming: quinn::Incoming,
     config: quinn::ServerConfig,
     claimed: Rejected,
-    offer: Offer,
+    offers: Arc<Offers>,
 }
 
 impl Attempt {
@@ -257,10 +268,13 @@ impl Attempt {
             incoming,
             config,
             claimed,
-            offer,
+            offers,
         } = self;
         let setup = async {
             let connection = incoming.accept_with(Arc::new(config))?.await?;
+            let key = peer_key(&connection)?;
+            // The list may have changed since the check.
+            let offer = offers(&key).ok_or(Error::UnknownClient(key))?;
             let (send, receive) = connection.accept_bi().await?;
             let (mut sender, mut receiver) = (Sender(send), Receiver::new(receive));
             let (version, capabilities) = receiver.hello().await?;
@@ -284,6 +298,14 @@ impl Attempt {
             .unwrap_or(Err(Error::TimedOut));
         result.map_err(|error| claimed.take().map_or(error, Error::UnknownClient))
     }
+}
+
+/// Who the other side is, which it has proved.
+fn peer_key(connection: &quinn::Connection) -> Result<Fingerprint, Error> {
+    let identity = connection.peer_identity();
+    let keys = identity.and_then(|i| i.downcast::<Vec<CertificateDer<'static>>>().ok());
+    let key = keys.and_then(|keys| Fingerprint::from_der(keys.first()?));
+    key.ok_or(Error::Protocol("key"))
 }
 
 fn client_socket(address: SocketAddr) -> io::Result<UdpSocket> {
@@ -342,12 +364,8 @@ impl Session {
         version: Version,
         capabilities: Vec<Capability>,
     ) -> Result<Self, Error> {
-        let identity = connection.peer_identity();
-        let keys = identity.and_then(|i| i.downcast::<Vec<CertificateDer<'static>>>().ok());
-        let key = keys.and_then(|keys| Fingerprint::from_der(keys.first()?));
-        let key = key.ok_or(Error::Protocol("key"))?;
         let peer = Peer {
-            key,
+            key: peer_key(&connection)?,
             address: connection.remote_address(),
             version,
             capabilities,
@@ -609,11 +627,11 @@ fn provider() -> CryptoProvider {
 }
 
 /// A new one for every connection, so that each can tell which key it turned away.
-fn host_config(identity: &Identity, approved: &Arc<Approved>) -> (quinn::ServerConfig, Rejected) {
+fn host_config(identity: &Identity, offers: &Arc<Offers>) -> (quinn::ServerConfig, Rejected) {
     let rejected = Rejected::default();
-    let approved = Arc::clone(approved);
+    let offers = Arc::clone(offers);
     let check = Check {
-        accept: Box::new(move |key| approved(key)),
+        accept: Box::new(move |key| offers(key).is_some()),
         rejected: rejected.clone(),
     };
     let mut tls = rustls::ServerConfig::builder_with_provider(provider().into())

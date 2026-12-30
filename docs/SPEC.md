@@ -231,7 +231,7 @@ A paired client controls the whole machine, so every connection is encrypted and
 - Only quantum-resistant cryptography is accepted, without a fallback. The key exchange is X25519 combined with ML-KEM-768, so a session that is recorded today stays secret. The keys that identify computers are ML-DSA-65. People and lists use their fingerprint, the SHA-256 of the public key.
 - Browsers decide for themselves what they support. Before the web client is built, check which ones can do this.
 - Hosts linked to Remote hold only its public key, so a stolen host cannot create tokens.
-- Permissions are separate per user and host: view, input, clipboard, USB, and starting programs.
+- Permissions are separate per user and host: view, input, clipboard, USB, and starting programs. The network part offers a client only what it may do, and drops everything else that it sends. A change of the permissions ends a running session, and the client can connect again with the new ones.
 - Pairing attempts are rate-limited, and the code expires after 2 minutes.
 - Revoking a client ends its running sessions immediately.
 - The host shows a visible sign while someone is connected.

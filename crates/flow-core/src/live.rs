@@ -42,6 +42,8 @@ const STREAM: u16 = 1;
 const EXTRA_PERCENT: usize = 20;
 /// How long a client may take to say what it wants.
 const START_LIMIT: Duration = Duration::from_secs(5);
+/// A client that may not stay has this long to read why.
+const FAREWELL: Duration = Duration::from_millis(500);
 /// Without a new frame for this long, the picture counts as still.
 const STILL: Duration = Duration::from_millis(30);
 /// Packets that wait this long to leave show that the bitrate is too high.
@@ -62,6 +64,8 @@ const ALIVE: Duration = Duration::from_millis(100);
 /// A client waits this long for a new part with the screen when the old one is gone. The
 /// computer may be slow while somebody signs in.
 const ALONE: Duration = Duration::from_secs(60);
+/// How often to ask whether the client may still be here.
+const CHECK: Duration = Duration::from_millis(250);
 const STOPPED: &str = "the host has stopped";
 /// Why there is no picture for a client.
 pub const NOBODY: &str = "nobody is signed in on that computer";
@@ -77,6 +81,8 @@ enum Order {
 /// A client that has asked for video. Dropping it ends the connection.
 pub struct Live {
     pub peer: Peer,
+    /// What this side has offered to the client.
+    pub offered: Vec<Capability>,
     pub mode: DisplayMode,
     datagrams: Datagrams,
     orders: mpsc::Sender<Order>,
@@ -104,7 +110,11 @@ pub struct Live {
     last_told: Duration,
     inputs: Option<Inputs>,
     mouse: MouseNews,
+    check: Option<Check>,
 }
+
+/// Says why the client may not stay, if that is so.
+type Check = Box<dyn FnMut() -> Option<String> + Send>;
 
 type NewSize = Arc<Mutex<Option<Mode>>>;
 /// Each at most once.
@@ -180,7 +190,11 @@ impl Live {
         let controls = [&offered, &peer.capabilities]
             .iter()
             .all(|side| side.contains(&Capability::INPUT));
-        let allowed = if controls { offered } else { Vec::new() };
+        let allowed = if controls {
+            offered.clone()
+        } else {
+            Vec::new()
+        };
         let (orders, inbox) = mpsc::channel(8);
         let (look, looks) = watch::channel(None);
         let (held, holds) = watch::channel(None);
@@ -190,7 +204,8 @@ impl Live {
         };
         let heard = Heard::default();
         heard.set(now());
-        let inputs = peer.capabilities.contains(&Capability::INPUT).then(|| {
+        // What others send all the same is never read.
+        let inputs = controls.then(|| {
             let (sender, arrived) = sync_channel(input::MAX_WAITING);
             let receive = input::receive(datagrams.clone(), sender, heard.clone(), now);
             let datagrams = datagrams.clone();
@@ -224,6 +239,7 @@ impl Live {
         );
         Ok(Self {
             peer,
+            offered,
             mode,
             datagrams,
             orders,
@@ -246,7 +262,13 @@ impl Live {
             last_told: now(),
             inputs,
             mouse,
+            check: None,
         })
+    }
+
+    /// Asks `check` now and then during the session, which ends when that gives a reason.
+    pub fn ends_if(&mut self, check: impl FnMut() -> Option<String> + Send + 'static) {
+        self.check = Some(Box::new(check));
     }
 
     /// Why the client is gone, if it is.
@@ -426,7 +448,7 @@ impl Live {
             self.end(NOBODY);
             return Ok((Ended::Here(NOBODY.into()), report));
         }
-        let route = Route(Arc::new(Mutex::new(writer_of(&screen))));
+        let route = Route(Arc::new(Mutex::new(Some(writer_of(&screen)))));
         let hands = self.inputs.take().map(|inputs| {
             let route = route.clone();
             let run = move || forward(&inputs, &route);
@@ -435,6 +457,10 @@ impl Live {
         let hands = hands.transpose()?;
         let mut gone = None;
         let mut busy = false;
+        let mut check = self.check.take();
+        let mut checked = None;
+        // Since when the client may not be here any more.
+        let mut ended: Option<Duration> = None;
         let reason = loop {
             let wait = if busy { BUSY } else { CALM };
             let mut left = false;
@@ -446,14 +472,21 @@ impl Live {
                     match message {
                         ToNetwork::Frame(frame, data) => {
                             side.state.taken = side.state.taken.wrapping_add(1);
-                            if gone.is_none() && other.is_none() && (frame.key || !stale) {
+                            if gone.is_none()
+                                && ended.is_none()
+                                && other.is_none()
+                                && (frame.key || !stale)
+                            {
                                 stale = false;
                                 report.skipped = frame.skipped;
                                 report.left_out = frame.left_out;
                                 self.show(&frame, &data, &mut report);
                             }
                         }
-                        ToNetwork::Sound(packet) => drop(self.datagrams.send(packet)),
+                        ToNetwork::Sound(packet) if ended.is_none() => {
+                            drop(self.datagrams.send(packet));
+                        }
+                        ToNetwork::Sound(_) => {}
                         ToNetwork::Look(new) => {
                             if other.is_none() {
                                 put(&self.mouse.look, new.clone());
@@ -547,7 +580,7 @@ impl Live {
                         match message {
                             ToNetwork::Frame(frame, data) => {
                                 side.state.taken = side.state.taken.wrapping_add(1);
-                                if gone.is_none() {
+                                if gone.is_none() && ended.is_none() {
                                     self.show(&frame, &data, &mut report);
                                 }
                             }
@@ -568,6 +601,24 @@ impl Live {
             }
             if gone.is_some() {
                 continue;
+            }
+            let time = now();
+            if checked.is_none_or(|last| time.saturating_sub(last) >= CHECK) {
+                checked = Some(time);
+                if let Some(reason) = check.as_mut().and_then(|check| check()) {
+                    check = None;
+                    ended = Some(time);
+                    // From here on, nothing of the client gets through, whatever it does.
+                    route.shut();
+                    let _ = self.orders.try_send(Order::End(reason));
+                }
+            }
+            if ended.is_some() {
+                lock(&self.specials).clear();
+                lock(&self.new_size).take();
+            }
+            if ended.is_some_and(|since| time.saturating_sub(since) > FAREWELL) {
+                self.datagrams.close();
             }
             // After an error, this knows more.
             let end_reason = self.end_reason();
@@ -605,7 +656,6 @@ impl Live {
                     None => break String::new(),
                 }
             }
-            let time = now();
             if alone.is_some_and(|since| time.saturating_sub(since) > ALONE) {
                 break "nothing shows the screen of that computer any more".into();
             }
@@ -868,20 +918,29 @@ fn writer_of(side: &Option<Side>) -> Writer {
 
 /// Leads to the part that gets the mouse and keyboard.
 #[derive(Clone)]
-struct Route(Arc<Mutex<Writer>>);
+struct Route(Arc<Mutex<Option<Writer>>>);
 
 impl Route {
     /// Nothing stays held in the part that had them before.
     fn lead_to(&self, writer: Writer) {
-        let mut to = lock(&self.0);
-        let _ = to.to_screen(&ToScreen::Input(Input::ReleaseAll));
-        *to = writer;
+        if let Some(to) = &mut *lock(&self.0) {
+            let _ = to.to_screen(&ToScreen::Input(Input::ReleaseAll));
+            *to = writer;
+        }
+    }
+
+    /// Nothing stays held, and nothing gets through any more.
+    fn shut(&self) {
+        if let Some(to) = lock(&self.0).take() {
+            let _ = to.to_screen(&ToScreen::Input(Input::ReleaseAll));
+        }
     }
 
     /// If this fails, that part is gone, and whoever watches it knows what to do.
     fn send(&self, message: &ToScreen) {
-        let to = lock(&self.0);
-        let _ = to.to_screen(message);
+        if let Some(to) = &*lock(&self.0) {
+            let _ = to.to_screen(message);
+        }
     }
 }
 

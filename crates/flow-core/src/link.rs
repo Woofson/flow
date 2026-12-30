@@ -487,6 +487,8 @@ pub struct Show {
     pub mode: DisplayMode,
     /// What the user calls the client.
     pub name: String,
+    /// The client may use the mouse and keyboard.
+    pub controls: bool,
     pub(crate) now: Now,
     /// Also right after a stream has ended and another one begins.
     pub(crate) counts: Cell<Counts>,
@@ -532,6 +534,7 @@ impl Show {
         let show = Self {
             mode,
             name: start.name,
+            controls: start.input,
             now,
             counts: Cell::default(),
             sound: start.sound,

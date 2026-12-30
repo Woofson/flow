@@ -85,7 +85,7 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
                 // Before the display, so that it is dropped after it in any case.
                 let mut lock = LockWatch::start(
                     &Hyprland::from_env()?,
-                    !args.view_only,
+                    !args.view_only && client.controls,
                     guard.line()?,
                     locked_again,
                 )?;
@@ -147,7 +147,7 @@ fn show(
         let end = stream(client, &mut capture, &mut encoder, || {
             for special in client.specials() {
                 // The network part should not have passed it on.
-                if !options.view_only {
+                if !options.view_only && client.controls {
                     act(special, client, lock);
                 }
             }

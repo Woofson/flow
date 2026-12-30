@@ -4,7 +4,11 @@ use std::{
     convert::Infallible,
     io::{self, Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    sync::{Arc, Mutex, OnceLock, atomic::AtomicBool, mpsc::TryRecvError},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc::TryRecvError,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -16,6 +20,7 @@ use flow_core::{
     input::{Controls, Hands, send},
     link::{NetworkEnd, ScreenEnd},
     live::{Ended, Live, NOBODY},
+    rights::Rights,
     view::{Event, Wishes, view},
 };
 use flow_proto::{
@@ -1065,4 +1070,120 @@ fn nonsense_ends_the_link_and_nothing_else() {
     let (mut network, end, _other) = raw();
     network.write_all(&key(true)).unwrap();
     assert!(end.next(SOON).is_err());
+}
+
+/// A client that ignores what it was offered and keeps typing gets nothing through.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_may_only_watch_cannot_type() {
+    let local = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+    let all = Offer::new(vec![Capability::HEVC, Capability::INPUT, Capability::LOCK]);
+    let offers = move |_: &_| Some(Rights::WATCH.limit(&all));
+    let host = Host::listen_with(local, host_key(), offers).unwrap();
+    let address = host.address().unwrap();
+    let id = Identity::generate().unwrap().0;
+    let seen = Seen::default();
+    let (session, _viewing, hands) = client_that_sees(&host, address, &id, seen.clone()).await;
+    let (input, output, mut first) = part();
+    let end = NetworkEnd::new(input, output).unwrap();
+    let live = Live::begin(session, 1_000_000, now, end.nudge());
+    let live = live.await.unwrap();
+    let relay = task::spawn_blocking(move || live.relay(&end, "me").map(|_| ()));
+    let steps = task::spawn_blocking(move || {
+        let start = first.wait_for(|m| matches!(m, ToScreen::Start(_)));
+        assert!(matches!(start, ToScreen::Start(start) if !start.input));
+        for _ in 0..20 {
+            hands.key(30, true);
+            hands.button(Button::Left, true);
+            hands.moved(5.0, 5.0);
+            hands.place(0.5, 0.5);
+            thread::sleep(Duration::from_millis(10));
+        }
+        // The picture is not affected.
+        first.frame("picture", true);
+        seen.wait_for("picture key");
+        while let Ok(message) = first.heard.try_recv() {
+            assert!(
+                !matches!(message, ToScreen::Input(_) | ToScreen::Motion(_)),
+                "{message:?}"
+            );
+        }
+        first.say(&ToNetwork::End("enough".into()));
+    });
+    steps.await.unwrap();
+    relay.await.unwrap().unwrap();
+}
+
+/// Also if the client does not want to go: it reads nothing and keeps typing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_client_is_gone_at_once() {
+    for polite in [true, false] {
+        let (host, address) = host();
+        let id = Identity::generate().unwrap().0;
+        let offer = Offer::new(vec![Capability::HEVC, Capability::INPUT]);
+        let key = host_key().fingerprint();
+        let (session, client) = tokio::join!(
+            async { host.next().await.unwrap().finish().await },
+            connect(address, key, &id, &offer)
+        );
+        let mut client = client.unwrap();
+        let datagrams = client.datagrams.clone();
+        let (hands, outbox) = Hands::new();
+        tokio::spawn(send(datagrams.clone(), outbox));
+        let start = Message::Start { mode: MODE };
+        client.sender.send(&start).await.unwrap();
+
+        let (input, output, mut first) = part();
+        let end = NetworkEnd::new(input, output).unwrap();
+        let live = Live::begin(session.unwrap(), 1_000_000, now, end.nudge());
+        let mut live = live.await.unwrap();
+        let removed = Arc::new(AtomicBool::new(false));
+        let check = removed.clone();
+        live.ends_if(move || {
+            check
+                .load(Ordering::Relaxed)
+                .then(|| "this computer was removed".to_owned())
+        });
+        let relay = task::spawn_blocking(move || live.relay(&end, "me").unwrap().0);
+        // Only this one reads what it is told.
+        let reading = polite.then(|| {
+            tokio::spawn(async move {
+                loop {
+                    match client.receiver.next().await {
+                        Ok(Message::Refused { reason }) => return reason,
+                        Ok(_) => {}
+                        Err(e) => return e.to_string(),
+                    }
+                }
+            })
+        });
+        let steps = task::spawn_blocking(move || {
+            first.wait_for(|m| matches!(m, ToScreen::Start(_)));
+            hands.key(30, true);
+            first.wait_for(|m| is_key(m, 30));
+            removed.store(true, Ordering::Relaxed);
+            let since = Instant::now();
+            first.wait_for(|m| matches!(m, ToScreen::Input(Input::ReleaseAll)));
+            let mut code = 31;
+            loop {
+                hands.key(code, true);
+                code = 31 + (code + 1) % 20;
+                match first.heard.recv_timeout(Duration::from_millis(5)) {
+                    Ok(ToScreen::Gone(_)) => break,
+                    Ok(message) => assert!(
+                        !matches!(message, ToScreen::Input(Input::Key { .. })),
+                        "{message:?}"
+                    ),
+                    Err(_) => assert!(since.elapsed() < Duration::from_secs(1), "still there"),
+                }
+            }
+            assert!(since.elapsed() < Duration::from_secs(1));
+            first.say(&ToNetwork::End(String::new()));
+        });
+        steps.await.unwrap();
+        assert!(matches!(relay.await.unwrap(), Ended::Gone(_)));
+        if let Some(reading) = reading {
+            assert_eq!(reading.await.unwrap(), "this computer was removed");
+        }
+        assert!(datagrams.end_reason().is_some());
+    }
 }
