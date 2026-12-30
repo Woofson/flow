@@ -4,6 +4,7 @@
 use std::{
     error::Error,
     io::{self, BufRead, BufReader, Read, Write},
+    mem::discriminant,
     net::SocketAddr,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -13,7 +14,7 @@ use std::{
 
 use flow_core::pairing::Code;
 use flow_draw::{
-    canvas::{Area, Canvas, Fonts, Letters, Stroke},
+    canvas::{Area, Canvas, Colour, Fonts, Letters, Stroke},
     pen::{Pen, under},
     surface::Face,
     theme::*,
@@ -42,10 +43,16 @@ const LINE: f32 = 20.0;
 const TOP: f32 = 72.0;
 const ROW: f32 = 60.0;
 const GAP: f32 = 8.0;
+/// The button beside a machine.
+const MORE: f32 = 32.0;
 /// "5 minutes ago" gets old.
 const REFRESH: Duration = Duration::from_secs(30);
 /// Longer lines are cut.
 const LONGEST: u64 = 2000;
+/// The second half of a double click is not for the page that has just appeared.
+const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+/// As long as names can be.
+const MAX_NAME: usize = 64;
 /// The longest address is shorter than this.
 const MAX_ADDRESS: usize = 60;
 
@@ -53,6 +60,8 @@ const MAX_ADDRESS: usize = 60;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum News {
     Connected,
+    /// Another host is at the address of the machine.
+    OtherKey,
     /// Why there is no connection, or no longer.
     Failed(String),
 }
@@ -61,6 +70,7 @@ impl News {
     fn to_line(&self) -> String {
         match self {
             Self::Connected => "connected".into(),
+            Self::OtherKey => "other-key".into(),
             Self::Failed(why) => {
                 // Some of it comes from the host.
                 let clean = |c: char| if c.is_control() { ' ' } else { c };
@@ -72,6 +82,7 @@ impl News {
     fn from_line(line: &str) -> Option<Self> {
         match line.split_once(' ') {
             None if line == "connected" => Some(Self::Connected),
+            None if line == "other-key" => Some(Self::OtherKey),
             Some(("failed", why)) => Some(Self::Failed(why.into())),
             _ => None,
         }
@@ -84,10 +95,16 @@ pub fn tell(news: &News) {
     let _ = writeln!(out, "{}", news.to_line()).and_then(|()| out.flush());
 }
 
+/// Why a picture has ended, if the user did not want that.
+enum End {
+    OtherKey,
+    Failed(String),
+}
+
 /// Runs the picture of a machine until its window is closed. Returns why it has ended, if
 /// the user did not want that.
-fn show(machine: &Machine, folder: &Path, connected: impl Fn()) -> Result<(), String> {
-    let run = || -> io::Result<(Option<String>, bool)> {
+fn show(machine: &Machine, folder: &Path, connected: impl Fn()) -> Result<(), End> {
+    let run = || -> io::Result<(Option<End>, bool)> {
         let mut command = Command::new(std::env::current_exe()?);
         command
             .arg("connect")
@@ -108,7 +125,11 @@ fn show(machine: &Machine, folder: &Path, connected: impl Fn()) -> Result<(), St
                 }
                 match News::from_line(String::from_utf8_lossy(&line).trim_end()) {
                     Some(News::Connected) => connected(),
-                    Some(News::Failed(text)) => why = Some(text),
+                    Some(News::OtherKey) => why = Some(End::OtherKey),
+                    // It comes after the other one, and says less.
+                    Some(News::Failed(text)) => {
+                        why.get_or_insert(End::Failed(text));
+                    }
                     None => {}
                 }
             }
@@ -118,8 +139,12 @@ fn show(machine: &Machine, folder: &Path, connected: impl Fn()) -> Result<(), St
     match run() {
         Ok((Some(why), _)) => Err(why),
         Ok((None, true)) => Ok(()),
-        Ok((None, false)) => Err("The window with the picture has stopped by itself".into()),
-        Err(e) => Err(format!("The window with the picture cannot be opened: {e}")),
+        Ok((None, false)) => Err(End::Failed(
+            "The window with the picture has stopped by itself".into(),
+        )),
+        Err(e) => Err(End::Failed(format!(
+            "The window with the picture cannot be opened: {e}"
+        ))),
     }
 }
 
@@ -139,15 +164,23 @@ fn ago(used: Option<u64>, now: u64) -> String {
     format!("used {count} {unit}{many} ago")
 }
 
+const NO_ADDRESS: &str = "Type the address that the other machine shows, such as 192.168.1.10";
+
 /// What can be clicked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Spot {
     /// Opens the page for pairing.
     Pair,
     Machine(usize),
+    /// Opens the page of this machine.
+    More(usize),
+    Name,
     Address,
     Code,
+    /// The main button of a page.
     Go,
+    /// Asks whether to delete the machine.
+    Delete,
     Back,
 }
 
@@ -163,6 +196,19 @@ struct Form {
 enum Page {
     List,
     Pair(Form),
+    Edit(Edit),
+    /// Asks before it is gone.
+    Delete(Machine),
+    /// Another host is where this machine was.
+    OtherKey(Machine),
+}
+
+/// What the user changes about a machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Edit {
+    machine: Machine,
+    name: String,
+    address: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,9 +263,11 @@ impl View {
                 let shown = (self.first..self.machines.len()).take(self.room(fonts));
                 let row = |(line, machine): (usize, usize)| {
                     let top = top + line as f32 * (ROW + GAP);
-                    (Spot::Machine(machine), Area::new(EDGE, top, INNER, ROW))
+                    let card = Area::new(EDGE, top, INNER - MORE - GAP, ROW);
+                    let more = Area::new(WIDTH - EDGE - MORE, top, MORE, ROW);
+                    [(Spot::Machine(machine), card), (Spot::More(machine), more)]
                 };
-                let mut spots: Vec<_> = shown.enumerate().map(row).collect();
+                let mut spots: Vec<_> = shown.enumerate().flat_map(row).collect();
                 spots.push((Spot::Pair, button(0.0, 20.0, 84.0)));
                 spots
             }
@@ -235,6 +283,17 @@ impl View {
                     back,
                 ]
             }
+            Page::Edit(_) => vec![
+                (Spot::Name, Area::new(EDGE, top + 24.0, INNER, 40.0)),
+                (Spot::Address, Area::new(EDGE, top + 104.0, INNER, 40.0)),
+                (Spot::Go, button(92.0, HEIGHT - 52.0, 84.0)),
+                (Spot::Back, button(0.0, HEIGHT - 52.0, 84.0)),
+                (Spot::Delete, Area::new(EDGE, HEIGHT - 52.0, 84.0, 32.0)),
+            ],
+            Page::Delete(_) | Page::OtherKey(_) => vec![
+                (Spot::Go, button(92.0, HEIGHT - 52.0, 100.0)),
+                (Spot::Back, button(0.0, HEIGHT - 52.0, 84.0)),
+            ],
         }
     }
 
@@ -244,15 +303,20 @@ impl View {
         found.map(|(spot, _)| spot)
     }
 
-    /// What the keyboard reaches next. The list moves along.
-    fn step(&mut self, fonts: &Fonts, back: bool) {
-        let mut spots: Vec<_> = if self.page == Page::List {
-            (0..self.machines.len()).map(Spot::Machine).collect()
-        } else {
-            Vec::new()
-        };
+    /// What the keyboard reaches next. The list moves along. The arrow keys leave out what
+    /// is beside the machines.
+    fn step(&mut self, fonts: &Fonts, back: bool, arrow: bool) {
+        let mut spots = Vec::new();
+        if self.page == Page::List {
+            for machine in 0..self.machines.len() {
+                spots.push(Spot::Machine(machine));
+                if !arrow || self.focus == Some(Spot::More(machine)) {
+                    spots.push(Spot::More(machine));
+                }
+            }
+        }
         let others = self.spots(fonts).into_iter().map(|(spot, _)| spot);
-        spots.extend(others.filter(|spot| !matches!(spot, Spot::Machine(_))));
+        spots.extend(others.filter(|spot| !matches!(spot, Spot::Machine(_) | Spot::More(_))));
         let now = self.focus.and_then(|f| spots.iter().position(|s| *s == f));
         let next = match (now, back) {
             (None, false) => 0,
@@ -261,7 +325,7 @@ impl View {
             (Some(at), true) => (at + spots.len() - 1) % spots.len(),
         };
         self.focus = spots.get(next).copied();
-        if let Some(Spot::Machine(machine)) = self.focus {
+        if let Some(Spot::Machine(machine) | Spot::More(machine)) = self.focus {
             let room = self.room(fonts).max(1);
             self.first = self
                 .first
@@ -279,39 +343,40 @@ impl View {
         self.first = next.min(last);
     }
 
+    /// The text that the keyboard writes to.
+    fn field(&mut self) -> Option<&mut String> {
+        match (&mut self.page, self.focus?) {
+            (Page::Pair(form), _) if form.busy => None,
+            (Page::Pair(form), Spot::Address) => Some(&mut form.address),
+            (Page::Pair(form), Spot::Code) => Some(&mut form.code),
+            (Page::Edit(edit), Spot::Name) => Some(&mut edit.name),
+            (Page::Edit(edit), Spot::Address) => Some(&mut edit.address),
+            _ => None,
+        }
+    }
+
     /// Adds a letter to the field with the keyboard, if it can be part of it.
     fn typed(&mut self, letter: char) {
-        let Page::Pair(form) = &mut self.page else {
-            return;
+        let (fits, most) = match self.focus {
+            Some(Spot::Name) => (!letter.is_control(), MAX_NAME),
+            Some(Spot::Address) => (
+                letter.is_ascii_hexdigit() || ".:[]%".contains(letter),
+                MAX_ADDRESS,
+            ),
+            Some(Spot::Code) => (letter.is_ascii_digit(), 6),
+            _ => return,
         };
-        match self.focus {
-            _ if form.busy => {}
-            Some(Spot::Address) if form.address.len() < MAX_ADDRESS => {
-                if letter.is_ascii_hexdigit() || ".:[]%".contains(letter) {
-                    form.address.push(letter);
-                }
-            }
-            Some(Spot::Code) if form.code.len() < 6 && letter.is_ascii_digit() => {
-                form.code.push(letter);
-            }
-            _ => {}
+        let field = self.field();
+        if let Some(field) = field.filter(|f| fits && f.len() + letter.len_utf8() <= most) {
+            field.push(letter);
         }
     }
 
     fn erase(&mut self, all: bool) {
-        let Page::Pair(form) = &mut self.page else {
-            return;
-        };
-        let field = match self.focus {
-            _ if form.busy => return,
-            Some(Spot::Address) => &mut form.address,
-            Some(Spot::Code) => &mut form.code,
-            _ => return,
-        };
-        if all {
-            field.clear();
-        } else {
-            field.pop();
+        match self.field() {
+            Some(field) if all => field.clear(),
+            Some(field) => drop(field.pop()),
+            None => {}
         }
     }
 
@@ -320,8 +385,7 @@ impl View {
         let Page::Pair(form) = &self.page else {
             return Err((Spot::Pair, ""));
         };
-        let wrong = "Type the address that the other machine shows, such as 192.168.1.10";
-        let address = machines::address(&form.address).ok_or((Spot::Address, wrong))?;
+        let address = machines::address(&form.address).ok_or((Spot::Address, NO_ADDRESS))?;
         let wrong = "The code has 6 digits";
         let code = form.code.parse().map_err(|_| (Spot::Code, wrong))?;
         Ok((address, code))
@@ -332,6 +396,9 @@ impl View {
         let title = match self.page {
             Page::List => "Machines",
             Page::Pair(_) => "Pair a new machine",
+            Page::Edit(_) => "Change a machine",
+            Page::Delete(_) => "Delete a machine",
+            Page::OtherKey(_) => "Another machine answered",
         };
         pen.header(EDGE, title);
         self.draw_message(&mut pen);
@@ -343,6 +410,14 @@ impl View {
             }
             Page::List => {}
             Page::Pair(form) => draw_form(&mut pen, form, top),
+            Page::Edit(edit) => draw_edit(&mut pen, edit, top),
+            Page::Delete(_) | Page::OtherKey(_) => {
+                explain(&self.page, fonts)
+                    .iter()
+                    .fold(top, |top, (text, colour)| {
+                        paragraph(&mut pen, text, top, *colour)
+                    });
+            }
         }
         for (spot, area) in self.spots(fonts) {
             let (hot, focus) = (self.under_mouse == Some(spot), self.focus == Some(spot));
@@ -353,7 +428,25 @@ impl View {
                     }
                 }
                 (Spot::Pair, _) => pen.button(area, "Pair", self.machines.is_empty(), hot),
-                (Spot::Go, _) => pen.button(area, "Pair", true, hot),
+                (Spot::More(_), _) => draw_dots(&mut pen, area, hot),
+                (Spot::Go, page) => {
+                    let text = match page {
+                        Page::Edit(_) => "Save",
+                        Page::Delete(_) => "Delete",
+                        Page::OtherKey(_) => "Pair again",
+                        Page::List | Page::Pair(_) => "Pair",
+                    };
+                    pen.button(area, text, true, hot);
+                }
+                (Spot::Delete, _) => pen.button(area, "Delete", false, hot),
+                (Spot::Name, Page::Edit(edit)) => {
+                    let letters = fonts.words(15.0 * scale);
+                    draw_field(&mut pen, area, letters, &edit.name, focus);
+                }
+                (Spot::Address, Page::Edit(edit)) => {
+                    let letters = fonts.numbers(15.0 * scale);
+                    draw_field(&mut pen, area, letters, &edit.address, focus);
+                }
                 (Spot::Back, _) => pen.button(area, "Back", false, hot),
                 (Spot::Address, Page::Pair(form)) => {
                     let letters = fonts.numbers(15.0 * scale);
@@ -363,7 +456,8 @@ impl View {
                     let letters = fonts.numbers(28.0 * scale);
                     draw_field(&mut pen, area, letters, &form.code, focus);
                 }
-                (Spot::Address | Spot::Code, Page::List) => {}
+                // No other page has them.
+                (Spot::Name | Spot::Address | Spot::Code, _) => {}
             }
             if focus {
                 pen.focus(area);
@@ -445,17 +539,8 @@ fn draw_machine(pen: &mut Pen<'_>, area: Area, machine: &Machine, now: u64, hot:
     let left = area.left + 60.0;
     let room = area.right - 16.0 - left;
     let titles = pen.fonts.titles(15.0 * pen.scale);
-    let address = if machine.address.port() == machines::PORT {
-        machine.address.ip().to_string()
-    } else {
-        machine.address.to_string()
-    };
-    let name = if machine.name.is_empty() {
-        &address
-    } else {
-        &machine.name
-    };
-    let name = shortened(titles, name, room * pen.scale);
+    let address = machines::short(machine.address);
+    let name = shortened(titles, &label(machine), room * pen.scale);
     pen.write(titles, &name, (left, area.top + 9.0), 22.0, TEXT);
     let words = pen.fonts.words(12.0 * pen.scale);
     let about = format!("{address}, {}", ago(machine.used, now));
@@ -484,6 +569,92 @@ fn draw_form(pen: &mut Pen<'_>, form: &Form, top: f32) {
     }
     line("Address", 92.0, TEXT);
     line("Code", 172.0, TEXT);
+}
+
+fn draw_edit(pen: &mut Pen<'_>, edit: &Edit, top: f32) {
+    let words = pen.fonts.words(13.0 * pen.scale);
+    for (text, at) in [("Name", 0.0), ("Address", 80.0), ("Key", 160.0)] {
+        pen.write(words, text, (EDGE, top + at), LINE, TEXT);
+    }
+    let numbers = pen.fonts.numbers(12.0 * pen.scale);
+    let key = edit.machine.key.to_string();
+    let (first, second) = key.split_at(key.len() / 2);
+    pen.write(numbers, first, (EDGE, top + 184.0), LINE, MUTED);
+    pen.write(numbers, second, (EDGE, top + 204.0), LINE, MUTED);
+}
+
+/// The text of a page that explains something, in paragraphs.
+fn explain(page: &Page, fonts: &Fonts) -> Vec<(String, Colour)> {
+    // A long name must not push the text over the buttons.
+    let name = |machine: &Machine| shortened(fonts.words(13.0), &label(machine), 160.0);
+    match page {
+        Page::Delete(machine) => {
+            let name = name(machine);
+            let gone = format!(
+                "This client forgets {name}: its name, its address and its key. To use it again, \
+                 you have to pair again."
+            );
+            let stays = format!(
+                "{name} still has this client on its own list. If it should not be able to \
+                 connect any more, remove it there too."
+            );
+            vec![(gone, TEXT), (stays, MUTED)]
+        }
+        Page::OtherKey(machine) => {
+            let (name, place) = (name(machine), machine.address.ip());
+            let what = format!(
+                "The machine at {place} is not the {name} that you have paired with. It has \
+                 another key. This client has not connected."
+            );
+            let why = format!(
+                "That is normal if Remote Host was installed anew on {name}, or if another \
+                 machine has this address now. Otherwise, somebody may be pretending to be {name}."
+            );
+            let pair = format!(
+                "Pairing again is safe: only the machine that shows the code can use it. It takes \
+                 the place of {name} in your list."
+            );
+            let moved = format!(
+                "If {name} only has a new address, go back and change it with the three dots."
+            );
+            vec![(what, TEXT), (why, MUTED), (pair, MUTED), (moved, MUTED)]
+        }
+        Page::List | Page::Pair(_) | Page::Edit(_) => Vec::new(),
+    }
+}
+
+/// What to call a machine, also if it has no name.
+fn label(machine: &Machine) -> String {
+    if machine.name.is_empty() {
+        machines::short(machine.address)
+    } else {
+        machine.name.clone()
+    }
+}
+
+/// Returns where the next one begins.
+fn paragraph(pen: &mut Pen<'_>, text: &str, mut top: f32, colour: Colour) -> f32 {
+    let words = pen.fonts.words(13.0 * pen.scale);
+    for line in words.wrap(text, INNER * pen.scale, 8) {
+        pen.write(words, &line, (EDGE, top), LINE, colour);
+        top += LINE;
+    }
+    top + 12.0
+}
+
+/// Three dots above each other.
+fn draw_dots(pen: &mut Pen<'_>, area: Area, hot: bool) {
+    if hot {
+        pen.fill(area, 8.0, ACTIVE);
+    }
+    let (x, y) = (
+        (area.left + area.right) / 2.0,
+        (area.top + area.bottom) / 2.0,
+    );
+    for dot in [-7.0, 0.0, 7.0] {
+        let dot = Area::new(x - 2.0, y + dot - 2.0, 4.0, 4.0);
+        pen.fill(dot, 2.0, if hot { TEXT } else { MUTED });
+    }
 }
 
 fn draw_field(pen: &mut Pen<'_>, area: Area, letters: Letters<'_>, text: &str, focus: bool) {
@@ -525,7 +696,7 @@ fn shortened(letters: Letters<'_>, text: &str, room: f32) -> String {
 enum Told {
     Connected(Machine),
     /// The window with the picture is closed.
-    Back(Result<(), String>),
+    Back(Machine, Result<(), End>),
     /// The try with this number has ended.
     Paired(usize, Result<Machine, String>),
 }
@@ -542,6 +713,8 @@ struct App {
     tries: usize,
     mouse: (f64, f64),
     held: ModifiersState,
+    /// When a click has opened another page.
+    turned: Option<Instant>,
     error: Option<Box<dyn Error>>,
 }
 
@@ -568,6 +741,7 @@ pub fn run(folder: PathBuf) -> Result<(), Box<dyn Error>> {
         tries: 0,
         mouse: (0.0, 0.0),
         held: ModifiersState::empty(),
+        turned: None,
         error: None,
     };
     app.load();
@@ -607,7 +781,7 @@ impl App {
         if let Some(screen) = &self.screen {
             screen.window.request_redraw();
             screen.window.set_cursor(match self.view.under_mouse {
-                Some(Spot::Address | Spot::Code) => CursorIcon::Text,
+                Some(Spot::Name | Spot::Address | Spot::Code) => CursorIcon::Text,
                 Some(_) => CursorIcon::Pointer,
                 None => CursorIcon::Default,
             });
@@ -623,16 +797,82 @@ impl App {
     fn pick(&mut self, spot: Spot) {
         match spot {
             Spot::Machine(at) => return self.connect(at),
-            Spot::Pair => {
-                self.view.page = Page::Pair(Form::default());
-                self.view.message = None;
-                self.view.focus = Some(Spot::Address);
+            Spot::Pair => self.turn(Page::Pair(Form::default()), Some(Spot::Address)),
+            Spot::More(at) => {
+                if let Some(machine) = self.view.machines.get(at).cloned() {
+                    let edit = Edit {
+                        name: machine.name.clone(),
+                        address: machines::short(machine.address),
+                        machine,
+                    };
+                    self.turn(Page::Edit(edit), Some(Spot::Name));
+                }
             }
-            Spot::Address | Spot::Code => self.view.focus = Some(spot),
-            Spot::Go => self.pair(),
+            Spot::Name | Spot::Address | Spot::Code => self.view.focus = Some(spot),
+            Spot::Delete => {
+                if let Page::Edit(edit) = &self.view.page {
+                    // Enter must not delete anything by accident.
+                    self.turn(Page::Delete(edit.machine.clone()), Some(Spot::Back));
+                }
+            }
+            Spot::Go => self.go(),
             Spot::Back => self.back(),
         }
         self.redraw();
+    }
+
+    fn turn(&mut self, page: Page, focus: Option<Spot>) {
+        self.view.page = page;
+        self.view.message = None;
+        self.view.focus = focus;
+    }
+
+    /// The main button.
+    fn go(&mut self) {
+        match self.view.page.clone() {
+            Page::List => {}
+            Page::Pair(_) => self.pair(),
+            Page::Edit(edit) => self.save(&edit),
+            Page::Delete(machine) => {
+                let result = Machines::new(&self.folder).remove(machine.key);
+                self.done(result, &format!("{} is deleted", label(&machine)));
+            }
+            Page::OtherKey(machine) => {
+                let form = Form {
+                    address: machines::short(machine.address),
+                    ..Form::default()
+                };
+                self.turn(Page::Pair(form), Some(Spot::Code));
+            }
+        }
+    }
+
+    fn save(&mut self, edit: &Edit) {
+        let Some(address) = machines::address(&edit.address) else {
+            self.view.focus = Some(Spot::Address);
+            return self.complain(NO_ADDRESS);
+        };
+        let name = edit.name.trim();
+        if name.is_empty() {
+            self.view.focus = Some(Spot::Name);
+            return self.complain("The machine needs a name");
+        }
+        let result = Machines::new(&self.folder).change(edit.machine.key, name, address);
+        self.done(result, &format!("{name} is saved"));
+    }
+
+    /// Goes back to the list, if that worked.
+    fn done(&mut self, result: Result<(), Box<dyn Error>>, text: &str) {
+        match result {
+            Ok(()) => {
+                self.back();
+                self.view.message = Some(Message {
+                    good: true,
+                    text: text.into(),
+                });
+            }
+            Err(e) => self.complain(&sentence(&e.to_string())),
+        }
     }
 
     fn back(&mut self) {
@@ -684,7 +924,7 @@ impl App {
                 if let Some(at) = self.view.machines.iter().position(new) {
                     // As if the keyboard had come from the one before.
                     self.view.focus = at.checked_sub(1).map(Spot::Machine);
-                    self.view.step(&self.fonts, false);
+                    self.view.step(&self.fonts, false, true);
                 }
             }
             Err(why) => {
@@ -710,8 +950,7 @@ impl App {
                     let _ = news.send_event(Told::Connected(machine.clone()));
                 };
                 let result = show(&machine, &folder, connected);
-                let result = result.map_err(|why| format!("{}: {why}", machine.name));
-                let _ = news.send_event(Told::Back(result));
+                let _ = news.send_event(Told::Back(machine, result));
             });
         if let Err(e) = started {
             self.complain(&sentence(&e.to_string()));
@@ -724,16 +963,22 @@ impl App {
     }
 
     fn key(&mut self, event: &KeyEvent) {
-        let typing = matches!(self.view.focus, Some(Spot::Address | Spot::Code));
+        let typing = matches!(
+            self.view.focus,
+            Some(Spot::Name | Spot::Address | Spot::Code)
+        );
         match &event.logical_key {
             Key::Named(NamedKey::Backspace) => self.view.erase(self.held.control_key()),
             // Holding one of the others must not do it again and again.
             _ if event.repeat => return,
-            Key::Named(NamedKey::Tab) => self.view.step(&self.fonts, self.held.shift_key()),
-            Key::Named(NamedKey::ArrowDown) => self.view.step(&self.fonts, false),
-            Key::Named(NamedKey::ArrowUp) => self.view.step(&self.fonts, true),
+            Key::Named(NamedKey::Tab) => {
+                self.view.step(&self.fonts, self.held.shift_key(), false);
+            }
+            Key::Named(NamedKey::ArrowDown) => self.view.step(&self.fonts, false, true),
+            Key::Named(NamedKey::ArrowUp) => self.view.step(&self.fonts, true, true),
             Key::Named(NamedKey::Escape) if self.view.page != Page::List => self.back(),
-            Key::Named(NamedKey::Enter) if typing => self.pair(),
+            Key::Named(NamedKey::Enter) if typing => self.go(),
+            Key::Named(NamedKey::Space) if typing => self.view.typed(' '),
             Key::Named(NamedKey::Enter | NamedKey::Space) => {
                 if let Some(spot) = self.view.focus {
                     return self.pick(spot);
@@ -796,11 +1041,13 @@ impl ApplicationHandler<Told> for App {
                 // Only the order of the list depends on it.
                 let _ = Machines::new(&self.folder).used(machine.key);
             }
-            Told::Back(result) => {
+            Told::Back(machine, result) => {
                 self.away = false;
                 self.load();
-                if let Err(why) = result {
-                    self.complain(&why);
+                match result {
+                    Ok(()) => {}
+                    Err(End::Failed(why)) => self.complain(&format!("{}: {why}", label(&machine))),
+                    Err(End::OtherKey) => self.view.page = Page::OtherKey(machine),
                 }
                 self.view.now = today();
                 self.open(events);
@@ -868,11 +1115,18 @@ impl ApplicationHandler<Told> for App {
                 button: MouseButton::Left,
                 ..
             } => {
+                if self.turned.is_some_and(|at| at.elapsed() < DOUBLE_CLICK) {
+                    return;
+                }
                 if let Some(spot) = self.under_mouse() {
                     if self.view.page == Page::List {
                         self.view.focus = None;
                     }
+                    let page = discriminant(&self.view.page);
                     self.pick(spot);
+                    if discriminant(&self.view.page) != page {
+                        self.turned = Some(Instant::now());
+                    }
                 }
             }
             _ => {}
@@ -931,7 +1185,11 @@ mod tests {
 
     #[test]
     fn news_arrive_as_they_were_sent() {
-        for news in [News::Connected, News::Failed("it is gone".into())] {
+        for news in [
+            News::Connected,
+            News::OtherKey,
+            News::Failed("it is gone".into()),
+        ] {
             assert_eq!(News::from_line(&news.to_line()), Some(news));
         }
         let evil = News::Failed("a\nconnected\n\u{1b}[2J".into());
@@ -988,6 +1246,35 @@ mod tests {
     }
 
     #[test]
+    fn names_are_typed_as_they_are() {
+        let mut view = view(1);
+        let machine = view.machines[0].clone();
+        view.page = Page::Edit(Edit {
+            name: String::new(),
+            address: String::new(),
+            machine,
+        });
+        view.focus = Some(Spot::Name);
+        "Bølgen 2\u{1b}\n".chars().for_each(|c| view.typed(c));
+        view.focus = Some(Spot::Address);
+        "10.0.0.7 x".chars().for_each(|c| view.typed(c));
+        let texts = |view: &View| match &view.page {
+            Page::Edit(edit) => (edit.name.clone(), edit.address.clone()),
+            _ => unreachable!(),
+        };
+        assert_eq!(texts(&view), ("Bølgen 2".into(), "10.0.0.7".into()));
+        view.focus = Some(Spot::Name);
+        "ø".repeat(99).chars().for_each(|c| view.typed(c));
+        assert!(texts(&view).0.len() <= MAX_NAME);
+        // Buttons take no letters.
+        view.focus = Some(Spot::Delete);
+        let before = texts(&view);
+        view.typed('a');
+        view.erase(true);
+        assert_eq!(texts(&view), before);
+    }
+
+    #[test]
     fn every_machine_can_be_reached() {
         let fonts = Fonts::new();
         let mut view = view(20);
@@ -998,7 +1285,7 @@ mod tests {
         let room = view.room(&fonts);
         assert!((3..8).contains(&room), "{room}");
         for machine in 0..20 {
-            view.step(&fonts, false);
+            view.step(&fonts, false, true);
             assert_eq!(view.focus, Some(Spot::Machine(machine)));
             let spots = view.spots(&fonts);
             let (spot, area) = spots.iter().find(|(s, _)| Some(*s) == view.focus).unwrap();
@@ -1008,9 +1295,17 @@ mod tests {
                 Some(*spot)
             );
         }
-        view.step(&fonts, false);
+        view.step(&fonts, false, true);
         assert_eq!(view.focus, Some(Spot::Pair));
-        view.step(&fonts, false);
+        view.step(&fonts, false, true);
+        assert_eq!((view.focus, view.first), (Some(Spot::Machine(0)), 0));
+        // Tab also reaches what is beside them, and the arrows go on from there.
+        view.step(&fonts, false, false);
+        assert_eq!(view.focus, Some(Spot::More(0)));
+        view.step(&fonts, false, true);
+        assert_eq!(view.focus, Some(Spot::Machine(1)));
+        view.step(&fonts, true, false);
+        view.step(&fonts, true, true);
         assert_eq!((view.focus, view.first), (Some(Spot::Machine(0)), 0));
         (0..99).for_each(|_| view.scroll(&fonts, true));
         assert_eq!(view.first, 20 - room);
@@ -1019,8 +1314,35 @@ mod tests {
         // Without machines, nothing goes wrong either.
         let mut empty = self::view(0);
         empty.scroll(&fonts, true);
-        empty.step(&fonts, true);
+        empty.step(&fonts, true, true);
         assert_eq!(empty.focus, Some(Spot::Pair));
+    }
+
+    #[test]
+    fn long_names_stay_above_the_buttons() {
+        let fonts = Fonts::new();
+        let mut machine = view(1).machines.remove(0);
+        machine.address = "[2001:db8:1111:2222:3333:4444:5555:6666]:50000"
+            .parse()
+            .unwrap();
+        for name in ["W".repeat(64), "WWWW ".repeat(12), String::new()] {
+            machine.name = name;
+            for page in [
+                Page::Delete(machine.clone()),
+                Page::OtherKey(machine.clone()),
+            ] {
+                let texts = explain(&page, &fonts);
+                assert!(!texts.is_empty());
+                let height = |text: &str| {
+                    let lines = fonts.words(13.0).wrap(text, INNER, 99).len();
+                    assert!(lines <= 8, "{text}");
+                    lines as f32 * LINE + 12.0
+                };
+                let all: f32 = texts.iter().map(|(text, _)| height(text)).sum();
+                // With a message of two lines above it.
+                assert!(TOP + 68.0 + all <= HEIGHT - 52.0, "{all}: {page:?}");
+            }
+        }
     }
 
     /// `FLOW_PICTURES` names a folder for the pictures, to look at them.
@@ -1039,10 +1361,23 @@ mod tests {
             ("long", view(30)),
             ("form", view(0)),
             ("busy", view(0)),
+            ("edit", view(0)),
+            ("delete", view(0)),
+            ("other", view(0)),
         ];
+        let machine = view(1).machines.remove(0);
+        pages[5].1.page = Page::Edit(Edit {
+            name: "Viggen in the workshop".into(),
+            address: "192.168.1.20".into(),
+            machine: machine.clone(),
+        });
+        pages[5].1.focus = Some(Spot::Name);
+        pages[6].1.page = Page::Delete(machine.clone());
+        pages[6].1.focus = Some(Spot::Back);
+        pages[7].1.page = Page::OtherKey(machine);
         pages[1].1.message = message(true, "Paired with VIGGEN. Click it to connect.");
         pages[2].1.message = message(false, "VIGGEN: The other computer did not answer in time");
-        pages[2].1.step(&fonts, false);
+        pages[2].1.step(&fonts, false, true);
         pages[3].1.page = form("192.168.1.20", "4829");
         pages[3].1.focus = Some(Spot::Code);
         pages[4].1.page = Page::Pair(Form {

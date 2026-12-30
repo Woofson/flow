@@ -315,6 +315,9 @@ impl App {
             let session = match connection::connect(address, key, &own, &offer).await {
                 Ok(session) => session,
                 Err(e) => {
+                    if from_list && matches!(e, connection::Error::WrongHost(_)) {
+                        start::tell(&start::News::OtherKey);
+                    }
                     let _ = quit.send_event(News::Lost(reason(e)));
                     return;
                 }

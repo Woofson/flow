@@ -9,7 +9,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use flow_core::identity::Fingerprint;
+use flow_core::{identity::Fingerprint, pairing::tidy_name};
 
 use crate::system;
 
@@ -37,6 +37,17 @@ pub fn today() -> u64 {
 pub fn address(text: &str) -> Option<SocketAddr> {
     let alone = |ip: IpAddr| SocketAddr::new(ip, PORT);
     text.parse().ok().or_else(|| text.parse().ok().map(alone))
+}
+
+/// The address as people write it: without the port, if that is the usual one.
+pub fn short(address: SocketAddr) -> String {
+    // Some addresses only work together with the network card, which is a part of them.
+    let card = matches!(address, SocketAddr::V6(v6) if v6.scope_id() != 0);
+    if address.port() == PORT && !card {
+        address.ip().to_string()
+    } else {
+        address.to_string()
+    }
 }
 
 pub struct Machines {
@@ -87,12 +98,42 @@ impl Machines {
     }
 
     /// Keeps a machine, instead of what was known about the one with this key or address.
-    pub fn keep(&self, mut new: Machine) -> Result<()> {
+    /// A machine that is known already keeps the name that the user has given it. Returns
+    /// what is on the list now.
+    pub fn keep(&self, mut new: Machine) -> Result<Machine> {
         let mut all = self.all()?;
         let known = all.iter().find(|old| old.key == new.key);
-        new.used = new.used.or(known.and_then(|old| old.used));
+        if let Some(known) = known {
+            new.used = new.used.or(known.used);
+            if !known.name.is_empty() {
+                new.name = known.name.clone();
+            }
+        }
         all.retain(|old| old.key != new.key && old.address != new.address);
-        all.push(new);
+        all.push(new.clone());
+        self.write(&all)?;
+        Ok(new)
+    }
+
+    /// Changes what the machine with this key is called, and where it is.
+    pub fn change(&self, key: Fingerprint, name: &str, address: SocketAddr) -> Result<()> {
+        if name.is_empty() || name != tidy_name(name) {
+            return Err("a name is one line of at most 64 letters".into());
+        }
+        let mut all = self.all()?;
+        if let Some(other) = all.iter().find(|m| m.address == address && m.key != key) {
+            return Err(format!("{} has this address already", other.name).into());
+        }
+        let machine = all.iter_mut().find(|m| m.key == key);
+        let machine = machine.ok_or("this machine is not on the list any more")?;
+        (machine.name, machine.address) = (name.into(), address);
+        self.write(&all)
+    }
+
+    /// Forgets everything about the machine with this key.
+    pub fn remove(&self, key: Fingerprint) -> Result<()> {
+        let mut all = self.all()?;
+        all.retain(|m| m.key != key);
         self.write(&all)
     }
 
@@ -172,6 +213,9 @@ mod tests {
         }
         assert_eq!(machines.find("My Griffon").unwrap(), griffon);
         assert!(machines.find("10.0.0.2:1").is_err());
+        for text in ["10.0.0.2", "10.0.0.2:5000", "fd00::1", "[fe80::1%3]:47600"] {
+            assert_eq!(short(address(text).unwrap()), text);
+        }
 
         // The time stays when the machine is paired again.
         machines.used(viggen.key).unwrap();
@@ -196,6 +240,24 @@ mod tests {
         machines.keep(other.clone()).unwrap();
         assert_eq!(machines.all().unwrap(), [griffon, other]);
         assert!(machines.find("my griffon").is_err());
+
+        // What the user changes stays, also when the machine is paired again.
+        let all = machines.all().unwrap();
+        let (first, second) = (all[0].clone(), all[1].clone());
+        let place = address("10.0.0.9").unwrap();
+        machines.change(first.key, "tv", place).unwrap();
+        assert_eq!(machines.find("tv").unwrap().address, place);
+        let again = machines.keep(first.clone()).unwrap();
+        assert_eq!((&*again.name, again.address), ("tv", first.address));
+        for name in ["", " tv", "a\tb", "a\nb", &"x".repeat(65)] {
+            assert!(machines.change(first.key, name, place).is_err(), "{name:?}");
+        }
+        assert!(machines.change(first.key, "tv", second.address).is_err());
+        machines.remove(first.key).unwrap();
+        assert_eq!(machines.all().unwrap(), std::slice::from_ref(&second));
+        assert!(machines.change(first.key, "tv", place).is_err());
+        let text = fs::read_to_string(folder.join("machines")).unwrap();
+        assert!(!text.contains(&first.key.to_string()));
 
         fs::write(folder.join("machines"), "nonsense\n").unwrap();
         assert!(machines.all().is_err());

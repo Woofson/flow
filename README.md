@@ -96,8 +96,12 @@ while you are connected, and comes back afterwards.
 
 The code works once, for 2 minutes, and ends after 3 wrong tries. Nobody else can use it, not even
 somebody who listens or sits in between. `remote-host pair laptop --may watch` gives the client a
-name and says what it may do. `remote-client machines` lists the hosts that the client knows. You can
-also exchange the keys by hand, with `remote-host approve` and `remote-client connect --key`.
+name and says what it may do.
+
+The three dots beside a machine in the window change its name or address, or delete it. In a
+terminal, `remote-client machines` lists the machines and `remote-client forget NAME` deletes one.
+You can also exchange the keys by hand, with `remote-client add NAME HOST_ADDRESS HOST_KEY` on the
+client and `remote-host approve` on the host.
 
 The host's screen gets the size of your window, and follows when you change that. The button with
 the screen in the toolbar opens a menu with other choices: the size of your monitor, or a fixed one.

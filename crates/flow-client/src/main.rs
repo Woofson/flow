@@ -13,7 +13,7 @@ use flow_core::{
     display::DisplayMode,
     identity::{Fingerprint, Identity},
     key_file::load_or_create,
-    pairing::{Code, pair},
+    pairing::{Code, pair, tidy_name},
 };
 use machines::{Machine, Machines};
 
@@ -67,6 +67,11 @@ enum Command {
     Pair(PairArgs),
     /// List the hosts that this client has paired with.
     Machines(KeyArgs),
+    /// Remember a host without pairing. It has to approve this client with
+    /// `remote-host approve`.
+    Add(AddArgs),
+    /// Forget a host. It still has this client on its own list.
+    Forget(ForgetArgs),
     /// Connect to a host and show its screen.
     Connect(ConnectArgs),
     /// Add the client to the menu of programs, to start it without a terminal.
@@ -95,6 +100,27 @@ struct PairArgs {
     /// Address of the host, such as 192.168.1.10, and its port if that is not 47600.
     #[arg(value_parser = read_address)]
     host: SocketAddr,
+    #[command(flatten)]
+    keys: KeyArgs,
+}
+
+#[derive(Args)]
+struct AddArgs {
+    /// What to call it.
+    name: String,
+    /// Address of the host, such as 192.168.1.10, and its port if that is not 47600.
+    #[arg(value_parser = read_address)]
+    host: SocketAddr,
+    /// The key that `remote-host key` shows on the host.
+    key: Fingerprint,
+    #[command(flatten)]
+    keys: KeyArgs,
+}
+
+#[derive(Args)]
+struct ForgetArgs {
+    /// Name or address of the host.
+    host: String,
     #[command(flatten)]
     keys: KeyArgs,
 }
@@ -157,6 +183,8 @@ fn main() -> ExitCode {
         Some(Command::Key(args)) => identity(args).map(|own| println!("{}", own.fingerprint())),
         Some(Command::Pair(args)) => pair_with(args),
         Some(Command::Machines(args)) => list_machines(args),
+        Some(Command::Add(args)) => add(args),
+        Some(Command::Forget(args)) => forget(args),
         Some(Command::Connect(args)) => connect(args),
         Some(Command::AddToMenu) => add_to_menu(),
         Some(Command::RemoveFromMenu) => remove_from_menu(),
@@ -214,6 +242,36 @@ fn list_machines(args: KeyArgs) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn add(args: AddArgs) -> Result<(), Box<dyn Error>> {
+    let folder = args.keys.folder()?;
+    let own = identity_in(&folder)?.fingerprint();
+    let machines = Machines::new(&folder);
+    let known = |m: &Machine| m.key == args.key || m.address == args.host;
+    if let Some(old) = machines.all()?.iter().find(|m| known(m)) {
+        return Err(format!("{} has this key or address already", old.name).into());
+    }
+    if args.name.is_empty() || args.name != tidy_name(&args.name) {
+        return Err("a name is one line of at most 64 letters".into());
+    }
+    let machine = machines.keep(Machine {
+        key: args.key,
+        address: args.host,
+        name: args.name,
+        used: None,
+    })?;
+    say(&format!("\"{}\" is one of your machines now", machine.name));
+    say(&format!("on that machine: remote-host approve {own}"));
+    Ok(())
+}
+
+fn forget(args: ForgetArgs) -> Result<(), Box<dyn Error>> {
+    let machines = Machines::new(&args.keys.folder()?);
+    let machine = machines.find(&args.host)?;
+    machines.remove(machine.key)?;
+    say(&format!("\"{}\" is forgotten", machine.name));
+    Ok(())
+}
+
 fn pair_with(args: PairArgs) -> Result<(), Box<dyn Error>> {
     let folder = args.keys.folder()?;
     let machines = Machines::new(&folder);
@@ -242,8 +300,7 @@ fn meet(folder: &Path, address: SocketAddr, code: &Code) -> Result<Machine, Box<
         name,
         used: None,
     };
-    Machines::new(folder).keep(machine.clone())?;
-    Ok(machine)
+    Machines::new(folder).keep(machine)
 }
 
 fn ask_for_code() -> Result<Code, Box<dyn Error>> {

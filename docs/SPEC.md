@@ -152,6 +152,7 @@ The native client is the full product. The web client covers convenience and lig
 - A toolbar like the one of Remote does the same with the mouse, and also switches the sound off and disconnects. It can be moved, hidden and shrunk to a button. Clicks on it never reach the host, and drawing it never holds up the video.
 - The host has an icon next to the clock, or in the bar. It shows whether a client is connected, disconnects it, and stops the host. It runs as a program of its own, so that it cannot disturb the stream.
 - The saved hosts have a window of their own, called "Machines". The picture of a host opens in another window and another program, so that the list cannot disturb the video. The list goes away while connected and comes back afterwards, with the reason if the connection was lost. A client that was started from a terminal shows the logo on a dark background after disconnecting.
+- "Machines" also changes the name and address of a host, and deletes it after asking. If a host answers with another key than the saved one, the client does not connect, says so, and offers to pair again.
 - The window opens at once. When something takes long or goes wrong, it says what, in plain words.
 - Messages, colours, icons and sizes are those of Remote and Brum: short messages at the top, and a card in the middle for longer waits.
 - Clients report their decoders at connect, and the host never sends a format the client cannot decode.
