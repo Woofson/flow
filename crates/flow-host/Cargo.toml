@@ -20,7 +20,6 @@ flow-core.workspace = true
 flow-draw.workspace = true
 flow-encode.workspace = true
 flow-proto.workspace = true
-softbuffer.workspace = true
 tokio.workspace = true
 winit.workspace = true
 

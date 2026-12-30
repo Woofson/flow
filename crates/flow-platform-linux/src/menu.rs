@@ -1,4 +1,4 @@
-//! The entry in the menu of programs, to start the host without a terminal.
+//! The entry in the menu of programs, to start a program of ours without a terminal.
 
 use std::{
     fs, io,
@@ -7,7 +7,27 @@ use std::{
 
 const PICTURE: &[u8] = include_bytes!("../../../assets/RemoteIcon-256.png");
 
-fn files() -> io::Result<[PathBuf; 2]> {
+/// What people see there.
+#[derive(Clone, Copy)]
+pub struct Entry {
+    /// The name of the files, and of the windows, so that the desktop finds the icon.
+    pub(crate) file: &'static str,
+    pub(crate) name: &'static str,
+    about: &'static str,
+}
+
+pub const HOST: Entry = Entry {
+    file: "remote-host",
+    name: "Remote Host",
+    about: "Let your other computers use this one",
+};
+pub const CLIENT: Entry = Entry {
+    file: "remote-client",
+    name: "Remote Client",
+    about: "Use your other computers from this one",
+};
+
+fn files(what: Entry) -> io::Result<[PathBuf; 2]> {
     let set = |name| std::env::var_os(name).map(PathBuf::from);
     let folder = set("XDG_DATA_HOME").filter(|path| path.is_absolute());
     let home = || {
@@ -21,20 +41,20 @@ fn files() -> io::Result<[PathBuf; 2]> {
         .or_else(home)
         .ok_or_else(|| io::Error::other("there is no folder for programs"))?;
     Ok([
-        folder.join("applications/remote-host.desktop"),
-        folder.join("icons/hicolor/256x256/apps/remote-host.png"),
+        folder.join(format!("applications/{}.desktop", what.file)),
+        folder.join(format!("icons/hicolor/256x256/apps/{}.png", what.file)),
     ])
 }
 
 /// Adds the entry, or replaces it. It runs `program` with `options`. Returns where it is.
-pub fn add(program: &Path, options: &[String]) -> io::Result<PathBuf> {
+pub fn add(what: Entry, program: &Path, options: &[String]) -> io::Result<PathBuf> {
     let program = program
         .to_str()
         .ok_or_else(|| io::Error::other("the program has a name that is not text"))?;
-    let [entry, picture] = files()?;
+    let [entry, picture] = files(what)?;
     for (path, bytes) in [
         (&picture, PICTURE),
-        (&entry, text(program, options).as_bytes()),
+        (&entry, text(what, program, options).as_bytes()),
     ] {
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
@@ -45,8 +65,8 @@ pub fn add(program: &Path, options: &[String]) -> io::Result<PathBuf> {
 }
 
 /// Returns false if there was no entry.
-pub fn remove() -> io::Result<bool> {
-    let [entry, picture] = files()?;
+pub fn remove(what: Entry) -> io::Result<bool> {
+    let [entry, picture] = files(what)?;
     let mut found = false;
     for path in [entry, picture] {
         match fs::remove_file(path) {
@@ -58,19 +78,22 @@ pub fn remove() -> io::Result<bool> {
     Ok(found)
 }
 
-fn text(program: &str, options: &[String]) -> String {
+fn text(what: Entry, program: &str, options: &[String]) -> String {
     let words = std::iter::once(program).chain(options.iter().map(String::as_str));
     let command: Vec<_> = words.map(quoted).collect();
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
-         Name=Remote Host\n\
-         Comment=Let your other computers use this one\n\
+         Name={}\n\
+         Comment={}\n\
          Exec={}\n\
-         Icon=remote-host\n\
+         Icon={}\n\
          Terminal=false\n\
          Categories=Network;RemoteAccess;\n",
-        command.join(" ")
+        what.name,
+        what.about,
+        command.join(" "),
+        what.file
     )
 }
 
@@ -102,7 +125,11 @@ mod tests {
         assert_eq!(quoted("a\"$`b"), r#""a\\"\\$\\`b""#);
         assert_eq!(quoted("a\\b"), r#""a\\\\b""#);
         assert_eq!(quoted("100%f"), "\"100%%f\"");
-        let text = text("/a\nExec=evil", &["--listen".into(), "0.0.0.0:1".into()]);
+        let text = text(
+            CLIENT,
+            "/a\nExec=evil",
+            &["--listen".into(), "0.0.0.0:1".into()],
+        );
         assert_eq!(text.lines().filter(|l| l.starts_with("Exec=")).count(), 1);
         assert!(text.contains("\"--listen\" \"0.0.0.0:1\"\n"));
     }

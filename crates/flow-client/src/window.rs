@@ -45,6 +45,7 @@ use crate::{
     show::{Arrived, MOST, Pace, Shared, Size, show},
     size::{Choice, Line, Sizes},
     special::{Specials, Way},
+    start,
     system::{self, Speaker, now},
     toolbar::{Press, Status, Toolbar},
 };
@@ -83,18 +84,14 @@ enum News {
     Sound,
 }
 
-/// Opens the window, and connects to the host if there is one: its address and key.
-pub fn open(host: Option<(SocketAddr, HostKey)>, args: Options) -> Result<(), Box<dyn Error>> {
+/// Opens the window, and connects to the host with this address and key.
+pub fn open((address, key): (SocketAddr, HostKey), args: Options) -> Result<(), Box<dyn Error>> {
     let method = args.decoder.as_deref().map(str::parse::<Method>);
     let method = method.transpose()?;
     let folder = args.keys.clone().folder()?;
     system::create_private_folder(&folder)?;
-    let title = host.map(|(address, _)| format!("{NAME} - {address}"));
-    let name = host.map_or_else(String::new, |(address, _)| address.ip().to_string());
-    let host = match host {
-        Some((address, key)) => Some((address, key, identity(args.keys)?)),
-        None => None,
-    };
+    let name = address.ip().to_string();
+    let host = Some((address, key, identity(args.keys)?));
     system::prepare();
     let runtime = Runtime::new()?;
 
@@ -120,9 +117,10 @@ pub fn open(host: Option<(SocketAddr, HostKey)>, args: Options) -> Result<(), Bo
         specials: Specials::default(),
         monitor: None,
         on: None,
-        connected: host.is_some(),
+        connected: true,
         host,
-        title: title.unwrap_or_else(|| NAME.into()),
+        from_list: args.from_list,
+        title: format!("{NAME} - {address}"),
         mode: args.mode,
         fullscreen: args.fullscreen,
         method,
@@ -205,6 +203,8 @@ struct App {
     host: Option<(SocketAddr, HostKey, Identity)>,
     /// There is a connection, or there will be one soon.
     connected: bool,
+    /// The window with the machines comes back when this one is gone.
+    from_list: bool,
     title: String,
     /// What the user asked for, if anything.
     mode: Option<DisplayMode>,
@@ -252,7 +252,7 @@ impl App {
             .with_title(&self.title)
             .with_inner_size(PhysicalSize::new(size.0, size.1))
             .with_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
-        let window = Arc::new(events.create_window(about)?);
+        let window = Arc::new(events.create_window(system::known_window(about))?);
         self.size.set(window.inner_size().into());
         self.size.set_scale(window.scale_factor());
         let pane = Pane::new(window.clone())?;
@@ -303,7 +303,7 @@ impl App {
         let (quit, link) = (self.quit.clone(), self.link.clone());
         let (explain, measures) = (self.fullscreen, self.key_test.is_some());
         let (meter, sound) = (self.meter.clone(), self.sound.clone());
-        let window = self.size.clone();
+        let (window, from_list) = (self.size.clone(), self.from_list);
         let task = self.runtime.spawn(async move {
             // Frames that come before the decoder is open would only be thrown away.
             let (Ok(()), Ok((usual, choice))) = (started.await, wanted.await) else {
@@ -320,6 +320,9 @@ impl App {
                 }
             };
             say(&format!("connected to {address}"));
+            if from_list {
+                start::tell(&start::News::Connected);
+            }
             let _ = link.set(session.datagrams.clone());
             // The window has found its place by now.
             let resizes = session.peer.capabilities.contains(&Capability::RESIZE);
@@ -610,6 +613,7 @@ impl App {
             Tool::Stats => self.meter.switch(),
             Tool::FullScreen => self.switch_fullscreen(),
             Tool::Hide => self.hide_toolbar(true),
+            Tool::Disconnect if self.from_list => events.exit(),
             Tool::Disconnect => self.disconnect(),
             Tool::Quit => events.exit(),
             // The toolbar does these itself.
@@ -995,6 +999,9 @@ impl ApplicationHandler<News> for App {
                 self.board.over(Some(("The connection ended", &text)));
                 self.end = Some(why);
                 self.has_ended();
+                if self.from_list {
+                    events.exit();
+                }
             }
             News::Hands(hands, picture, specials) => {
                 self.specials = specials;

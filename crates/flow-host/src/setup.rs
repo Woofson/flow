@@ -3,7 +3,9 @@
 use std::{error::Error, ffi::OsString, fs, net::SocketAddr, path::PathBuf};
 
 use clap::Args;
-use flow_platform_windows::{desktop::Lock, installed, rights::is_administrator, service, tray};
+use flow_platform_windows::{
+    desktop::Lock, installed, menu, rights::is_administrator, service, tray,
+};
 
 use crate::{keys::Keys, say};
 
@@ -71,7 +73,7 @@ impl Tell {
             }
             (Err(e), tell) => {
                 if tell {
-                    let _ = tray::tell(&e.to_string());
+                    let _ = tray::tell(menu::HOST, &e.to_string());
                 }
                 Err(e)
             }

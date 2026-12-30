@@ -6,6 +6,7 @@ use std::{
     io::{self, Write},
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use flow_core::identity::Fingerprint;
@@ -13,7 +14,7 @@ use flow_core::identity::Fingerprint;
 use crate::system;
 
 /// Where hosts listen if nobody says otherwise.
-const PORT: u16 = 47600;
+pub const PORT: u16 = 47600;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -22,6 +23,14 @@ pub struct Machine {
     pub key: Fingerprint,
     pub address: SocketAddr,
     pub name: String,
+    /// When it was used last, in seconds since 1970.
+    pub used: Option<u64>,
+}
+
+/// Seconds since 1970.
+pub fn today() -> u64 {
+    let time = SystemTime::now().duration_since(UNIX_EPOCH);
+    time.map_or(0, |time| time.as_secs())
 }
 
 /// An address with or without a port.
@@ -45,7 +54,8 @@ impl Machines {
         self.folder.join("machines")
     }
 
-    /// Each line has a key, an address and a name.
+    /// Each line has a key, an address and a name, and after a tab the time of the last
+    /// connection.
     pub fn all(&self) -> Result<Vec<Machine>> {
         let file = self.file();
         let text = match fs::read_to_string(&file) {
@@ -55,11 +65,17 @@ impl Machines {
         };
         let lines = text.lines().enumerate().filter(|(_, l)| !l.is_empty());
         let read = |line: &str| {
+            // Names have no tabs.
+            let (line, used) = match line.split_once('\t') {
+                Some((line, used)) => (line, Some(used.parse().ok()?)),
+                None => (line, None),
+            };
             let mut parts = line.splitn(3, ' ');
             Some(Machine {
                 key: parts.next()?.parse().ok()?,
                 address: parts.next()?.parse().ok()?,
                 name: parts.next().unwrap_or_default().to_owned(),
+                used,
             })
         };
         lines
@@ -71,13 +87,29 @@ impl Machines {
     }
 
     /// Keeps a machine, instead of what was known about the one with this key or address.
-    pub fn keep(&self, new: Machine) -> Result<()> {
+    pub fn keep(&self, mut new: Machine) -> Result<()> {
         let mut all = self.all()?;
+        let known = all.iter().find(|old| old.key == new.key);
+        new.used = new.used.or(known.and_then(|old| old.used));
         all.retain(|old| old.key != new.key && old.address != new.address);
         all.push(new);
-        let lines = all
-            .iter()
-            .map(|m| format!("{} {} {}\n", m.key, m.address, m.name));
+        self.write(&all)
+    }
+
+    /// Remembers that the machine with this key was used now.
+    pub fn used(&self, key: Fingerprint) -> Result<()> {
+        let mut all = self.all()?;
+        for machine in all.iter_mut().filter(|m| m.key == key) {
+            machine.used = Some(today());
+        }
+        self.write(&all)
+    }
+
+    fn write(&self, all: &[Machine]) -> Result<()> {
+        let lines = all.iter().map(|m| {
+            let used = m.used.map(|used| format!("\t{used}")).unwrap_or_default();
+            format!("{} {} {}{used}\n", m.key, m.address, m.name)
+        });
         let path = self.folder.join("machines.new");
         let _ = fs::remove_file(&path);
         let mut file = system::create_private_file(&path)?;
@@ -119,6 +151,7 @@ mod tests {
             key: Identity::generate().unwrap().0.fingerprint(),
             address: super::address(address).unwrap(),
             name: name.into(),
+            used: None,
         }
     }
 
@@ -139,6 +172,18 @@ mod tests {
         }
         assert_eq!(machines.find("My Griffon").unwrap(), griffon);
         assert!(machines.find("10.0.0.2:1").is_err());
+
+        // The time stays when the machine is paired again.
+        machines.used(viggen.key).unwrap();
+        let time = machines.find("viggen").unwrap().used;
+        assert!(time.is_some_and(|time| time.abs_diff(today()) < 60));
+        assert_eq!(machines.find("my griffon").unwrap(), griffon);
+        machines.keep(viggen.clone()).unwrap();
+        assert_eq!(machines.find("viggen").unwrap().used, time);
+        let viggen = Machine {
+            used: time,
+            ..viggen
+        };
 
         // The same machine at another address, and another one at the old address.
         let moved = Machine {

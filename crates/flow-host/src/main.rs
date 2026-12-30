@@ -337,7 +337,7 @@ fn main() -> ExitCode {
         Command::Start(tell) => setup::start(&tell),
         Command::Serve(args) if args.from_menu => run(Command::Serve(args)).inspect_err(|e| {
             let text = format!("The host stopped: {e}");
-            if let Err(e) = system::tray::tell(&text) {
+            if let Err(e) = system::tray::tell(system::menu::HOST, &text) {
                 say(&format!("the desktop shows no messages: {e}"));
             }
         }),
@@ -443,7 +443,11 @@ fn add_to_menu(args: &ServeArgs) -> Result<(), Box<dyn Error>> {
     let options = ["serve".into(), "--from-menu".into()]
         .into_iter()
         .chain(options);
-    let place = system::menu::add(&std::env::current_exe()?, &options.collect::<Vec<_>>())?;
+    let place = system::menu::add(
+        system::menu::HOST,
+        &std::env::current_exe()?,
+        &options.collect::<Vec<_>>(),
+    )?;
     say(&format!(
         "added to the menu of programs: {}",
         place.display()
@@ -455,7 +459,7 @@ fn add_to_menu(args: &ServeArgs) -> Result<(), Box<dyn Error>> {
 }
 
 fn remove_from_menu() -> Result<(), Box<dyn Error>> {
-    if !system::menu::remove()? {
+    if !system::menu::remove(system::menu::HOST)? {
         return Err("it was not in the menu of programs".into());
     }
     say("removed from the menu of programs");

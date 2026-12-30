@@ -90,6 +90,10 @@ remote-client connect HOST_NAME                 # from then on, this is enough
 Instead of `remote-host pair`, you can pick "Pair a new machine" in the menu of the host's icon. Its
 window shows the code, and what the new machine may do. An installed host asks for an administrator.
 
+Without a command, `remote-client` opens a window with your machines: a click connects, and "Pair"
+adds a new one. `remote-client add-to-menu` puts it into the menu of programs. The window goes away
+while you are connected, and comes back afterwards.
+
 The code works once, for 2 minutes, and ends after 3 wrong tries. Nobody else can use it, not even
 somebody who listens or sits in between. `remote-host pair laptop --may watch` gives the client a
 name and says what it may do. `remote-client machines` lists the hosts that the client knows. You can

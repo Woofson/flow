@@ -11,6 +11,8 @@ publish.workspace = true
 [dependencies]
 ab_glyph.workspace = true
 flow-core.workspace = true
+softbuffer.workspace = true
+winit.workspace = true
 
 [lints]
 workspace = true

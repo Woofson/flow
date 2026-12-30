@@ -5,12 +5,14 @@ use std::sync::Arc;
 use flow_core::input::Hands;
 use flow_core::place::Place;
 use flow_encode::nvidia::{Error, Wish, ask_driver};
-use flow_platform_windows::{area, refresh::Refreshes, shortcuts};
-pub use flow_platform_windows::{private_files::*, sound::Speaker, system::host_name, system::now};
+use flow_platform_windows::{area, refresh::Refreshes, shortcuts, tray};
+pub use flow_platform_windows::{
+    menu, private_files::*, sound::Speaker, system::host_name, system::now, tray::tell,
+};
 use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
-    window::Window,
+    window::{Icon, Window, WindowAttributes},
 };
 
 use crate::{
@@ -20,6 +22,26 @@ use crate::{
 
 /// Whether this client can play sound.
 pub const SOUND: bool = true;
+
+/// Lets a program of ours go on without the terminal of this one.
+pub fn keep_apart(command: &mut std::process::Command) {
+    tray::keep_apart(command);
+    // There may be no terminal that could take it.
+    command.stderr(std::process::Stdio::null());
+}
+
+/// Closes the terminal that Windows opens for a program that is started with the mouse.
+pub fn leave_own_terminal() {
+    if tray::is_alone_in_terminal() {
+        tray::leave_terminal();
+    }
+}
+
+/// Gives a window the icon of this program.
+pub fn known_window(about: WindowAttributes) -> WindowAttributes {
+    let picture = flow_core::logo::icon(32, false);
+    about.with_window_icon(Icon::from_rgba(picture, 32, 32).ok())
+}
 
 /// Has to be called before the first use of the graphics chip. Without this, video still
 /// works, but with NVIDIA cards, every picture may be visible later.

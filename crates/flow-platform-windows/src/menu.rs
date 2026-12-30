@@ -1,4 +1,4 @@
-//! The entry in the Start menu, to start the host without a terminal.
+//! The entry in the Start menu, to start a program of ours without a terminal.
 
 use std::{
     fs, io,
@@ -16,41 +16,62 @@ use windows::{
             WindowsAndMessaging::SW_SHOWMINNOACTIVE,
         },
     },
-    core::{HSTRING, Interface, w},
+    core::{HSTRING, Interface},
 };
 
 use crate::{private_files::folder_of_user, quote::quoted};
 
 const PICTURE: &[u8] = include_bytes!("../../../assets/RemoteIcon-256.png");
 
+/// What people see there.
+#[derive(Clone, Copy)]
+pub struct Entry {
+    pub(crate) name: &'static str,
+    about: &'static str,
+    picture: &'static str,
+}
+
+pub const HOST: Entry = Entry {
+    name: "Remote Host",
+    about: "Let your other computers use this one",
+    picture: "host.ico",
+};
+pub const CLIENT: Entry = Entry {
+    name: "Remote Client",
+    about: "Use your other computers from this one",
+    picture: "client.ico",
+};
+
 /// The entry, and its picture.
-fn files() -> io::Result<[PathBuf; 2]> {
+fn files(what: Entry) -> io::Result<[PathBuf; 2]> {
     let settings = folder_of_user();
     let missing = || io::Error::other("there is no folder for programs");
     let settings = settings.ok_or_else(missing)?;
     let programs = settings
         .with_file_name("Microsoft")
         .join(r"Windows\Start Menu\Programs");
-    Ok([programs.join("Remote Host.lnk"), settings.join("host.ico")])
+    let entry = programs.join(format!("{}.lnk", what.name));
+    Ok([entry, settings.join(what.picture)])
 }
 
 /// Adds the entry, or replaces it. It runs `program` with `options` and the rights of the
 /// user. Returns where it is.
-pub fn add(program: &Path, options: &[String]) -> io::Result<PathBuf> {
-    let [entry, picture] = files()?;
+pub fn add(what: Entry, program: &Path, options: &[String]) -> io::Result<PathBuf> {
+    let [entry, picture] = files(what)?;
     for path in [&picture, &entry] {
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }
     }
     fs::write(&picture, picture_file())?;
-    link(&entry, program, options, &picture, false)?;
+    link(what, &entry, program, options, &picture, false)?;
     Ok(entry)
 }
 
 /// Makes an entry that starts `program`. With `administrator`, Windows asks for those rights
 /// each time.
 pub(crate) fn link(
+    what: Entry,
     entry: &Path,
     program: &Path,
     options: &[String],
@@ -65,9 +86,9 @@ pub(crate) fn link(
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         link.SetPath(&HSTRING::from(program))?;
         link.SetArguments(&HSTRING::from(options.join(" ")))?;
-        link.SetDescription(w!("Let your other computers use this one"))?;
+        link.SetDescription(&HSTRING::from(what.about))?;
         link.SetIconLocation(&HSTRING::from(picture), 0)?;
-        // The terminal window is there for a moment, until the host closes it.
+        // The terminal window is there for a moment, until the program closes it.
         link.SetShowCmd(SW_SHOWMINNOACTIVE)?;
         if administrator {
             let data: IShellLinkDataList = link.cast()?;
@@ -80,9 +101,9 @@ pub(crate) fn link(
 }
 
 /// Returns false if there was no entry.
-pub fn remove() -> io::Result<bool> {
+pub fn remove(what: Entry) -> io::Result<bool> {
     let mut found = false;
-    for path in files()? {
+    for path in files(what)? {
         match fs::remove_file(path) {
             Ok(()) => found = true,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}

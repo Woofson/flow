@@ -4,7 +4,7 @@ use std::{
     error::Error,
     io::{BufRead, Write},
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
@@ -30,6 +30,7 @@ mod meter;
 mod show;
 mod size;
 mod special;
+mod start;
 mod toolbar;
 mod window;
 #[cfg(windows)]
@@ -47,12 +48,15 @@ compile_error!("Remote Flow clients run on Linux and Windows only");
 #[command(
     version,
     name = "remote-client",
-    about = "Remote Client: shows the screen of a host"
+    about = "Remote Client: shows the screen of a host",
+    args_conflicts_with_subcommands = true
 )]
 struct Cli {
-    /// Without one, the window opens and is not connected to anything.
+    /// Without one, a window shows your machines.
     #[command(subcommand)]
     command: Option<Command>,
+    #[command(flatten)]
+    keys: KeyArgs,
 }
 
 #[derive(Subcommand)]
@@ -65,6 +69,10 @@ enum Command {
     Machines(KeyArgs),
     /// Connect to a host and show its screen.
     Connect(ConnectArgs),
+    /// Add the client to the menu of programs, to start it without a terminal.
+    AddToMenu,
+    /// Remove the client from the menu of programs.
+    RemoveFromMenu,
 }
 
 #[derive(Args, Clone, Default)]
@@ -134,21 +142,36 @@ struct Options {
     /// Do not play the sound of the host. Its own speakers play it then.
     #[arg(long)]
     no_sound: bool,
+    /// Started by the window with the machines, which hears how it goes: see `start::News`.
+    #[arg(long, hide = true)]
+    from_list: bool,
     #[command(flatten)]
     keys: KeyArgs,
 }
 
 fn main() -> ExitCode {
-    let result = match Cli::parse().command {
+    let cli = Cli::parse();
+    let from_list = matches!(&cli.command, Some(Command::Connect(args)) if args.options.from_list);
+    let shows_list = cli.command.is_none();
+    let result = match cli.command {
         Some(Command::Key(args)) => identity(args).map(|own| println!("{}", own.fingerprint())),
         Some(Command::Pair(args)) => pair_with(args),
         Some(Command::Machines(args)) => list_machines(args),
         Some(Command::Connect(args)) => connect(args),
-        None => window::open(None, Options::default()),
+        Some(Command::AddToMenu) => add_to_menu(),
+        Some(Command::RemoveFromMenu) => remove_from_menu(),
+        None => cli.keys.folder().map_err(Into::into).and_then(start::run),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
+            if from_list {
+                start::tell(&start::News::Failed(e.to_string()));
+            }
+            if shows_list {
+                // It may come from the menu, and then nobody sees a terminal.
+                let _ = system::tell(system::menu::CLIENT, &format!("This has stopped: {e}"));
+            }
             say(&format!("error: {e}"));
             ExitCode::FAILURE
         }
@@ -164,7 +187,24 @@ fn connect(args: ConnectArgs) -> Result<(), Box<dyn Error>> {
             (machine.address, machine.key)
         }
     };
-    window::open(Some(host), args.options)
+    window::open(host, args.options)
+}
+
+fn add_to_menu() -> Result<(), Box<dyn Error>> {
+    let place = system::menu::add(system::menu::CLIENT, &std::env::current_exe()?, &[])?;
+    say(&format!(
+        "added to the menu of programs: {}",
+        place.display()
+    ));
+    Ok(())
+}
+
+fn remove_from_menu() -> Result<(), Box<dyn Error>> {
+    if !system::menu::remove(system::menu::CLIENT)? {
+        return Err("it was not in the menu of programs".into());
+    }
+    say("removed from the menu of programs");
+    Ok(())
 }
 
 fn list_machines(args: KeyArgs) -> Result<(), Box<dyn Error>> {
@@ -175,26 +215,35 @@ fn list_machines(args: KeyArgs) -> Result<(), Box<dyn Error>> {
 }
 
 fn pair_with(args: PairArgs) -> Result<(), Box<dyn Error>> {
-    let own = identity(args.keys.clone())?;
-    let machines = Machines::new(&args.keys.folder()?);
+    let folder = args.keys.folder()?;
+    let machines = Machines::new(&folder);
     // A list that cannot be read would only be noticed when the host knows us.
     machines.all()?;
     let code = ask_for_code()?;
-    let runtime = tokio::runtime::Runtime::new()?;
-    let paired = runtime.block_on(pair(args.host, &own, &system::host_name(), &code))?;
-    let name = if paired.name.is_empty() {
-        args.host.ip().to_string()
-    } else {
-        paired.name
-    };
-    machines.keep(Machine {
-        key: paired.host,
-        address: args.host,
-        name: name.clone(),
-    })?;
+    let name = meet(&folder, args.host, &code)?.name;
     say(&format!("paired with \"{name}\""));
     say(&format!("to see it: remote-client connect \"{name}\""));
     Ok(())
+}
+
+/// Pairs with the host at `address`, and remembers it.
+fn meet(folder: &Path, address: SocketAddr, code: &Code) -> Result<Machine, Box<dyn Error>> {
+    let own = identity_in(folder)?;
+    let runtime = tokio::runtime::Runtime::new()?;
+    let paired = runtime.block_on(pair(address, &own, &system::host_name(), code))?;
+    let name = if paired.name.is_empty() {
+        address.ip().to_string()
+    } else {
+        paired.name
+    };
+    let machine = Machine {
+        key: paired.host,
+        address,
+        name,
+        used: None,
+    };
+    Machines::new(folder).keep(machine.clone())?;
+    Ok(machine)
 }
 
 fn ask_for_code() -> Result<Code, Box<dyn Error>> {
@@ -215,8 +264,11 @@ fn ask_for_code() -> Result<Code, Box<dyn Error>> {
 
 /// Reads this client's key, or makes one the first time.
 fn identity(args: KeyArgs) -> Result<Identity, Box<dyn Error>> {
-    let folder = args.folder()?;
-    system::create_private_folder(&folder)?;
+    identity_in(&args.folder()?)
+}
+
+fn identity_in(folder: &Path) -> Result<Identity, Box<dyn Error>> {
+    system::create_private_folder(folder)?;
     load_or_create(
         &folder.join("client.key"),
         system::create_private_file,

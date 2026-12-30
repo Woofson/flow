@@ -159,7 +159,10 @@ fn pair(settings: Option<PathBuf>, listen: Option<SocketAddr>, open: &Arc<Atomic
                 options.extend(["--listen".into(), listen.to_string().into()]);
             }
             if let Err(e) = system::open_window(&options) {
-                let _ = tray::tell(&format!("The window for pairing cannot be opened: {e}"));
+                let _ = tray::tell(
+                    system::menu::HOST,
+                    &format!("The window for pairing cannot be opened: {e}"),
+                );
             }
             done.store(false, Ordering::Relaxed);
         });

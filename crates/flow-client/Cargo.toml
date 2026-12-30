@@ -18,6 +18,7 @@ clap.workspace = true
 ctrlc.workspace = true
 flow-core.workspace = true
 flow-decode.workspace = true
+flow-draw.workspace = true
 flow-proto.workspace = true
 tokio.workspace = true
 winit.workspace = true

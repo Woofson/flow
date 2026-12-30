@@ -18,8 +18,8 @@ use windows::{
         Graphics::Gdi::{CreateBitmap, DeleteObject},
         System::{
             Console::{
-                FreeConsole, GetConsoleMode, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
-                STD_OUTPUT_HANDLE, SetStdHandle,
+                FreeConsole, GetConsoleMode, GetConsoleProcessList, GetStdHandle, STD_ERROR_HANDLE,
+                STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
             },
             LibraryLoader::GetModuleHandleW,
         },
@@ -46,7 +46,10 @@ use windows::{
     core::{HSTRING, PCWSTR, w},
 };
 
-use crate::Error;
+use crate::{
+    Error,
+    menu::{Entry, HOST},
+};
 
 // From the Windows documentation, "Process Creation Flags".
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
@@ -328,6 +331,13 @@ pub fn keep_apart(command: &mut Command) {
     command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
 }
 
+/// Whether Windows opened a terminal for this program alone, and nobody works in it.
+pub fn is_alone_in_terminal() -> bool {
+    let mut programs = [0; 2];
+    // SAFETY: the list is valid for writing, and its length goes along.
+    unsafe { GetConsoleProcessList(&mut programs) == 1 }
+}
+
 /// Closes the terminal window that Windows opened for this program alone.
 pub fn leave_terminal() {
     // SAFETY: `mode` is valid for writing. What belongs to the terminal is not used after
@@ -343,19 +353,19 @@ pub fn leave_terminal() {
     }
 }
 
-/// Shows a message on the desktop, and waits until the user has closed it.
-pub fn tell(text: &str) -> Result<(), Error> {
-    message(text, MB_OK | MB_ICONERROR).map(drop)
+/// Shows a message of this program on the desktop, and waits until the user has closed it.
+pub fn tell(who: Entry, text: &str) -> Result<(), Error> {
+    message(who, text, MB_OK | MB_ICONERROR).map(drop)
 }
 
 /// The same, but nothing is wrong.
 pub fn inform(text: &str) -> Result<(), Error> {
-    message(text, MB_OK | MB_ICONINFORMATION).map(drop)
+    message(HOST, text, MB_OK | MB_ICONINFORMATION).map(drop)
 }
 
 /// Yes or no, or `None` if the user wants neither. No is what comes first.
 pub fn ask(text: &str) -> Result<Option<bool>, Error> {
-    let answer = message(text, MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2)?;
+    let answer = message(HOST, text, MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2)?;
     Ok(match answer {
         IDYES => Some(true),
         IDNO => Some(false),
@@ -363,10 +373,11 @@ pub fn ask(text: &str) -> Result<Option<bool>, Error> {
     })
 }
 
-fn message(text: &str, style: MESSAGEBOX_STYLE) -> Result<MESSAGEBOX_RESULT, Error> {
+fn message(who: Entry, text: &str, style: MESSAGEBOX_STYLE) -> Result<MESSAGEBOX_RESULT, Error> {
     let style = style | MB_SETFOREGROUND;
     // SAFETY: both texts outlive the call.
-    let answer = unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Remote Host"), style) };
+    let answer =
+        unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(who.name), style) };
     if answer.0 == 0 {
         let e = windows::core::Error::from_thread();
         return Err(Error::Graphics("show a message", e));

@@ -14,6 +14,8 @@ use ksni::{
 };
 use zbus::{Connection, Variant};
 
+use crate::menu::Entry;
+
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 const NAME: &str = "Remote Host";
@@ -112,21 +114,14 @@ pub fn keep_apart(command: &mut Command) {
     command.process_group(0);
 }
 
-/// Shows a message on the desktop.
-pub fn tell(text: &str) -> Result<(), Error> {
+/// Shows a message of this program on the desktop.
+pub fn tell(who: Entry, text: &str) -> Result<(), Error> {
     let options = HashMap::<&str, Variant<'_>>::new();
     let actions: &[&str] = &[];
     let desktop = "org.freedesktop.Notifications";
     // Name, what it replaces, icon, title, text, buttons, options, and how long it stays.
     let message = (
-        NAME,
-        0_u32,
-        "remote-host",
-        NAME,
-        text,
-        actions,
-        options,
-        -1_i32,
+        who.name, 0_u32, who.file, who.name, text, actions, options, -1_i32,
     );
     zbus::block_on(async {
         let bus = Connection::session().await?;

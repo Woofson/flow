@@ -4,8 +4,6 @@
 use std::{
     error::Error,
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
-    num::NonZeroU32,
-    rc::Rc,
     sync::Arc,
     thread,
     time::{Duration, Instant},
@@ -16,15 +14,16 @@ use flow_core::{
     rights::Rights,
 };
 use flow_draw::{
-    canvas::{Area, Canvas, Colour, Fonts, Letters, Stroke},
+    canvas::{Area, Canvas, Colour, Fonts, Stroke},
+    pen::{CHECK, CROSS, Pen, under},
+    surface::Face,
     theme::*,
 };
-use softbuffer::{Context, Surface};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
     event::{ElementState, MouseButton, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy, OwnedDisplayHandle},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{Key, ModifiersState, NamedKey},
     window::{CursorIcon, Window, WindowId},
 };
@@ -148,28 +147,9 @@ impl View {
         self.focus = spots.get(next).copied();
     }
 
-    fn draw(&self, fonts: &Fonts, (width, height): (u32, u32), scale: f32) -> Canvas {
-        let mut canvas = Canvas::new(width as usize, height as usize);
-        let whole = Area::new(0.0, 0.0, width as f32, height as f32);
-        canvas.fill(whole, 0.0, |_, _| (VOID, 1.0));
-        // The desktop may give the window another size.
-        let left = ((width as f32 - WIDTH * scale) / 2.0).max(0.0).round();
-        let top = ((height as f32 - HEIGHT * scale) / 2.0).max(0.0).round();
-        let mut pen = Pen {
-            canvas,
-            fonts,
-            scale,
-            corner: (left, top),
-        };
-        pen.canvas
-            .logo(pen.place(Area::new(EDGE, 20.0, 32.0, 32.0)));
-        pen.write(
-            fonts.titles(17.0 * scale),
-            TITLE,
-            (EDGE + 44.0, 20.0),
-            32.0,
-            TEXT,
-        );
+    fn draw(&self, fonts: &Fonts, size: (u32, u32), scale: f32) -> Canvas {
+        let mut pen = Pen::new(fonts, size, (WIDTH, HEIGHT), scale);
+        pen.header(EDGE, TITLE);
         match &self.stage {
             Stage::Code { code, left, tries } => self.draw_code(&mut pen, code, *left, *tries),
             Stage::Paired { name, rights } => {
@@ -179,9 +159,9 @@ impl View {
                     format!("Paired with {name}")
                 };
                 let text = format!("It may {}. You can change that later.", sentence(*rights));
-                pen.result(GREEN, &CHECK, &title, &text);
+                result(&mut pen, GREEN, &CHECK, &title, &text);
             }
-            Stage::Over(why) => pen.result(AMBER, &CROSS, "Not paired", why),
+            Stage::Over(why) => result(&mut pen, AMBER, &CROSS, "Not paired", why),
         }
         for (spot, area) in self.spots() {
             let (hot, focus) = (self.under_mouse == Some(spot), self.focus == Some(spot));
@@ -204,13 +184,7 @@ impl View {
                 }
             }
             if focus {
-                let area = Area {
-                    left: area.left - 2.0,
-                    top: area.top - 2.0,
-                    right: area.right + 2.0,
-                    bottom: area.bottom + 2.0,
-                };
-                pen.border(area, 8.0, 1.5, AMBER);
+                pen.focus(area);
             }
         }
         pen.canvas
@@ -293,126 +267,23 @@ fn sentence(rights: Rights) -> &'static str {
     }
 }
 
-const CHECK: [Stroke; 2] = [
-    Stroke::Line([4.0, 12.0, 9.0, 17.0]),
-    Stroke::Line([9.0, 17.0, 20.0, 6.0]),
-];
-const CROSS: [Stroke; 2] = [
-    Stroke::Line([6.0, 6.0, 18.0, 18.0]),
-    Stroke::Line([18.0, 6.0, 6.0, 18.0]),
-];
-
-/// Draws in units of the design.
-struct Pen<'a> {
-    canvas: Canvas,
-    fonts: &'a Fonts,
-    scale: f32,
-    corner: (f32, f32),
-}
-
-impl Pen<'_> {
-    fn place(&self, area: Area) -> Area {
-        let (x, y) = self.corner;
-        Area {
-            left: x + area.left * self.scale,
-            top: y + area.top * self.scale,
-            right: x + area.right * self.scale,
-            bottom: y + area.bottom * self.scale,
+/// How it has ended, in the middle of the window.
+fn result(pen: &mut Pen<'_>, colour: Colour, strokes: &[Stroke], title: &str, text: &str) {
+    let ring = Area::new(WIDTH / 2.0 - 28.0, 96.0, 56.0, 56.0);
+    pen.border(ring, 28.0, 2.0, colour);
+    pen.strokes(strokes, (WIDTH / 2.0 - 14.0, 110.0), 28.0, colour);
+    let (fonts, scale) = (pen.fonts, pen.scale);
+    let mut top = 172.0;
+    for (letters, text, line, colour, most) in [
+        (fonts.titles(16.0 * scale), title, 24.0, TEXT, 3),
+        (fonts.words(13.0 * scale), text, LINE, MUTED, 5),
+    ] {
+        for part in letters.wrap(text, INNER * scale, most) {
+            let left = (WIDTH - letters.width(&part) / scale) / 2.0;
+            pen.write(letters, &part, (left, top), line, colour);
+            top += line;
         }
-    }
-
-    fn fill(&mut self, area: Area, radius: f32, colour: Colour) {
-        let area = self.place(area);
-        self.canvas
-            .fill(area, radius * self.scale, |_, _| (colour, 1.0));
-    }
-
-    fn border(&mut self, area: Area, radius: f32, width: f32, colour: Colour) {
-        let (area, scale) = (self.place(area), self.scale);
-        self.canvas
-            .border(area, radius * scale, width * scale, colour, 1.0);
-    }
-
-    fn write(
-        &mut self,
-        letters: Letters<'_>,
-        text: &str,
-        (x, y): (f32, f32),
-        height: f32,
-        colour: Colour,
-    ) {
-        let at = (
-            self.corner.0 + x * self.scale,
-            self.corner.1 + y * self.scale,
-        );
-        self.canvas
-            .write(letters, text, at, height * self.scale, colour);
-    }
-
-    fn strokes(&mut self, strokes: &[Stroke], (x, y): (f32, f32), size: f32, colour: Colour) {
-        let at = (
-            self.corner.0 + x * self.scale,
-            self.corner.1 + y * self.scale,
-        );
-        let strokes = strokes.iter().map(|stroke| (*stroke, 1.0));
-        self.canvas
-            .icon(at, size * self.scale, 2.5, colour, strokes);
-    }
-
-    fn tick(&mut self, area: Area, text: &str, on: bool, hot: bool) {
-        if hot {
-            self.fill(area, 6.0, HEADER);
-        }
-        let square = Area::new(EDGE, area.top + 5.0, 18.0, 18.0);
-        self.fill(square, 4.0, if on { AMBER } else { PANEL });
-        self.border(square, 4.0, 1.0, if on { AMBER } else { DIM });
-        if on {
-            self.strokes(&CHECK, (square.left + 2.0, square.top + 2.0), 14.0, VOID);
-        }
-        let words = self.fonts.words(13.0 * self.scale);
-        self.write(words, text, (EDGE + 28.0, area.top), 28.0, TEXT);
-    }
-
-    fn button(&mut self, area: Area, text: &str, main: bool, hot: bool) {
-        let (back, front) = match (main, hot) {
-            (true, false) => (AMBER, VOID),
-            (true, true) => (hex(0xfbbf24), VOID),
-            (false, false) => (PANEL, TEXT),
-            (false, true) => (ACTIVE, TEXT),
-        };
-        self.fill(area, 6.0, back);
-        if !main {
-            self.border(area, 6.0, 1.0, BORDER);
-        }
-        let letters = self.fonts.titles(13.0 * self.scale);
-        let width = letters.width(text) / self.scale;
-        let left = (area.left + area.right - width) / 2.0;
-        self.write(
-            letters,
-            text,
-            (left, area.top),
-            area.bottom - area.top,
-            front,
-        );
-    }
-
-    fn result(&mut self, colour: Colour, strokes: &[Stroke], title: &str, text: &str) {
-        let ring = Area::new(WIDTH / 2.0 - 28.0, 96.0, 56.0, 56.0);
-        self.border(ring, 28.0, 2.0, colour);
-        self.strokes(strokes, (WIDTH / 2.0 - 14.0, 110.0), 28.0, colour);
-        let (fonts, scale) = (self.fonts, self.scale);
-        let mut top = 172.0;
-        for (letters, text, line, colour, most) in [
-            (fonts.titles(16.0 * scale), title, 24.0, TEXT, 3),
-            (fonts.words(13.0 * scale), text, LINE, MUTED, 5),
-        ] {
-            for part in letters.wrap(text, INNER * scale, most) {
-                let left = (WIDTH - letters.width(&part) / scale) / 2.0;
-                self.write(letters, &part, (left, top), line, colour);
-                top += line;
-            }
-            top += 8.0;
-        }
+        top += 8.0;
     }
 }
 
@@ -428,11 +299,6 @@ fn own_address() -> Option<IpAddr> {
 /// A desk has ended: which one, and how.
 struct Ended(usize, Result<Guest, String>);
 
-struct Screen {
-    window: Rc<Window>,
-    surface: Surface<OwnedDisplayHandle, Rc<Window>>,
-}
-
 struct App {
     keys: Keys,
     news: EventLoopProxy<Ended>,
@@ -441,7 +307,7 @@ struct App {
     desk: Option<Arc<Desk>>,
     /// Counts the desks, so that an old one cannot say anything about a new one.
     number: usize,
-    screen: Option<Screen>,
+    screen: Option<Face>,
     mouse: (f64, f64),
     held: ModifiersState,
     error: Option<Box<dyn Error>>,
@@ -519,22 +385,10 @@ impl App {
         }
     }
 
-    fn scale(&self) -> f32 {
-        let screen = self.screen.as_ref();
-        screen.map_or(1.0, |s| s.window.scale_factor() as f32)
-    }
-
     fn under_mouse(&self) -> Option<Spot> {
-        let size = self.screen.as_ref()?.window.inner_size();
-        let scale = self.scale();
-        let place = |at: f64, room: u32, needed: f32| {
-            let edge = ((room as f32 - needed * scale) / 2.0).max(0.0).round();
-            (at as f32 - edge) / scale
-        };
-        self.view.at(
-            place(self.mouse.0, size.width, WIDTH),
-            place(self.mouse.1, size.height, HEIGHT),
-        )
+        let screen = self.screen.as_ref()?;
+        let (x, y) = under(self.mouse, screen.size(), (WIDTH, HEIGHT), screen.scale());
+        self.view.at(x, y)
     }
 
     fn pick(&mut self, spot: Spot, events: &ActiveEventLoop) {
@@ -567,29 +421,10 @@ impl App {
     }
 
     fn show(&mut self) -> Result<(), Box<dyn Error>> {
-        let scale = self.scale();
-        let Some(screen) = &mut self.screen else {
-            return Ok(());
-        };
-        let size = screen.window.inner_size();
-        let (Some(width), Some(height)) =
-            (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
-        else {
-            // It is minimized.
-            return Ok(());
-        };
-        let picture = self
-            .view
-            .draw(&self.fonts, (size.width, size.height), scale);
-        screen.surface.resize(width, height)?;
-        let mut buffer = screen.surface.buffer_mut()?;
-        let bytes = picture.bytes();
-        for (to, [red, green, blue, _]) in buffer.iter_mut().zip(bytes.as_chunks::<4>().0) {
-            *to = u32::from_be_bytes([0, *red, *green, *blue]);
-        }
-        screen.window.pre_present_notify();
-        buffer.present()?;
-        Ok(())
+        let (view, fonts) = (&self.view, &self.fonts);
+        self.screen.as_mut().map_or(Ok(()), |screen| {
+            screen.show(|size, scale| view.draw(fonts, size, scale))
+        })
     }
 
     fn create(&mut self, events: &ActiveEventLoop) -> Result<(), Box<dyn Error>> {
@@ -597,14 +432,14 @@ impl App {
             .with_title(TITLE)
             .with_inner_size(LogicalSize::new(WIDTH, HEIGHT))
             .with_resizable(false);
-        let window = Rc::new(events.create_window(system::known_window(about))?);
-        let context = Context::new(events.owned_display_handle())?;
-        let surface = Surface::new(&context, window.clone())?;
+        let window = events.create_window(system::known_window(about))?;
+        let screen = Face::new(events, window)?;
+        let window = &screen.window;
         // Windows starts programs of administrators behind others, or minimized.
         window.set_minimized(false);
         window.focus_window();
         window.request_redraw();
-        self.screen = Some(Screen { window, surface });
+        self.screen = Some(screen);
         Ok(())
     }
 }

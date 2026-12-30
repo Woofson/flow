@@ -1,6 +1,6 @@
 //! What only Linux clients need.
 
-pub use flow_platform_linux::{host_name, now, private_files::*, sound::Speaker};
+pub use flow_platform_linux::{host_name, menu, now, private_files::*, sound::Speaker, tray::tell};
 
 /// Whether this client can play sound.
 pub const SOUND: bool = true;
@@ -9,9 +9,26 @@ use std::sync::Arc;
 
 use flow_core::input::Hands;
 use flow_platform_linux::{hyprland::Hyprland, shortcuts};
-use winit::{dpi::PhysicalSize, window::Window};
+use winit::{
+    dpi::PhysicalSize,
+    window::{Window, WindowAttributes},
+};
 
 use crate::{hold::Clock, say};
+
+/// Lets a program of ours go on without the terminal of this one.
+pub fn keep_apart(command: &mut std::process::Command) {
+    flow_platform_linux::tray::keep_apart(command);
+}
+
+/// There is no terminal that belongs to this program alone.
+pub fn leave_own_terminal() {}
+
+/// Lets the desktop find the icon of this program for a window.
+pub fn known_window(about: WindowAttributes) -> WindowAttributes {
+    use winit::platform::wayland::WindowAttributesExtWayland;
+    about.with_name("remote-client", "")
+}
 
 /// There is nothing to do before the first use of the graphics chip.
 pub fn prepare() {}

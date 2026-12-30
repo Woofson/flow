@@ -202,6 +202,7 @@ pub fn install(options: Vec<OsString>, version: &str, allow: bool) -> io::Result
     fs::write(&picture, menu::picture_file())?;
     service::register(program.clone(), options)?;
     menu::link(
+        menu::HOST,
         &known(&FOLDERID_CommonPrograms)?.join(ENTRY),
         &program,
         &["start".into(), "--tell".into()],
