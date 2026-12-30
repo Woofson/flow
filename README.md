@@ -1,6 +1,8 @@
-# <img src="assets/RemoteNew.webp" alt="Remote logo" height="72" style="vertical-align: -18px; margin-right: 8px;" /> Remote Host and Client
-
-*Use your powerful computer from another one, as if you were sitting in front of it — By Woofson*
+<div align="center">
+  <img src="assets/remotefull.webp" alt="Remote" width="600" />
+  <h1>Remote Host and Client</h1>
+  <p><em>Use your powerful computer from another one, as if you were sitting in front of it — By Woofson</em></p>
+</div>
 
 This is the part of Remote for fast streaming, made for the two things that ordinary remote
 desktops struggle with: **games**, which need speed, and **CAD**, which needs sharp lines
