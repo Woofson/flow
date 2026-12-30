@@ -162,6 +162,38 @@ grew by 7.6 MB, the known driver problem.
 **Still not tested on Hawk:** real CAD work, 4:4:4 together with capture, Ctrl+C and
 closing the window, signing out, and restarting Windows while the display is on.
 
+## The slow copy during a game, 2026-12-30
+
+In the final test of milestone 4, "copy on the GPU" took 8.6 ms (median) on the RTX 3050
+during Farming Simulator 25, and 0.3 ms without a game. At 1920x1200, the whole way from
+shown to drawn then has a p95 of 21.7 ms. The budget is 21.
+
+**Cause:** the graphics card is busy with the game, and all other work waits in line.
+
+- A measuring version of the host split the time (heavy scenery, 1920x1200): 9.2 ms
+  (median) and 13.1 ms (p95) until the card comes to our work, 0.08 ms from there until the
+  picture is copied, and 0.08 ms for the copying alone.
+- An unrelated program that made the same kind of copy during the same drive waited just as
+  long: 5.6 to 11.2 ms (median), for each 10 seconds of the drive. It is not the capture.
+
+**What does not help:**
+
+- A higher graphics priority, for the whole process or also for the device. Set from the
+  start of a program, the median was 7.9 ms with normal priority, 8.2 ms with "high", and
+  8.6 ms with "high" and thread priority 7. Changing it on the running host made no
+  difference either. "Realtime" was not tried: there are reports that NVENC can freeze.
+- Saving the copy, or capturing in another way: the copy itself takes almost no time.
+- The card's memory was not full (5.0 of 6.1 GB), and the processor was about a third busy.
+
+**What helps:** a game that leaves the card some room. In lighter scenery, where it held about
+60 pictures per second, shown to drawn had a median of about 9 ms instead of 16.
+
+**Not reproduced without the game:** with made-up work, computing or drawing, the copy waited
+for about 1 ms (median) or less. A test of this needs a real game.
+
+**Not tested:** other games, AMD and Intel cards, and Windows' setting that lets the graphics
+card plan its own work.
+
 ## Pipeline plan
 
 1. **Virtual display:** switch it on and off, make it the only one, and restore the
