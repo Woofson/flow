@@ -29,6 +29,7 @@ pub struct Keys {
     folder: PathBuf,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Client {
     pub key: Fingerprint,
     pub name: String,
@@ -112,6 +113,32 @@ impl Keys {
         });
         self.save(&clients)?;
         Ok(rights)
+    }
+
+    /// Changes a client where something new is given. One that somebody has removed meanwhile
+    /// stays away.
+    pub fn change(
+        &self,
+        key: Fingerprint,
+        name: Option<&str>,
+        rights: Option<Rights>,
+    ) -> Result<()> {
+        if name.is_some_and(|n| !is_name(n)) {
+            return Err(NOT_A_NAME.into());
+        }
+        let mut clients = self.clients()?;
+        let mut found = false;
+        for client in clients.iter_mut().filter(|c| c.key == key) {
+            if let Some(name) = name {
+                client.name = name.to_owned();
+            }
+            client.rights = rights.unwrap_or(client.rights);
+            found = true;
+        }
+        if !found {
+            return Err("this machine is not on the list any more".into());
+        }
+        self.save(&clients)
     }
 
     /// Returns false if the client was not on the list.
@@ -222,6 +249,24 @@ mod tests {
         // Nothing is left of a line that was there twice.
         fs::write(&list, format!("{old} tv\twatch\n{old} tv\n")).unwrap();
         assert_eq!(keys.approve(old, None, None).unwrap(), Rights::WATCH);
+        assert_eq!(keys.clients().unwrap().len(), 1);
+
+        // A change keeps the order, and brings nobody back.
+        assert_eq!(keys.approve(new, Some("z13"), None).unwrap(), Rights::ALL);
+        keys.change(old, Some("television"), Some(Rights::ALL))
+            .unwrap();
+        let clients = keys.clients().unwrap();
+        assert_eq!(
+            (&*clients[0].name, clients[0].rights),
+            ("television", Rights::ALL)
+        );
+        assert_eq!((clients[1].key, &*clients[1].name), (new, "z13"));
+        assert!(keys.change(old, Some("a\twatch"), None).is_err());
+        assert!(keys.forget(old).unwrap());
+        assert!(
+            keys.change(old, Some("television"), Some(Rights::ALL))
+                .is_err()
+        );
         assert_eq!(keys.clients().unwrap().len(), 1);
 
         // Whatever is wrong with a line, nobody gets more than they should.

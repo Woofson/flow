@@ -85,6 +85,7 @@ impl<F: Fn(Choice) + Send + 'static> Tray for HostTray<F> {
             status.into(),
             Separator,
             item(Choice::Pair, true),
+            item(Choice::Clients, true),
             item(Choice::Disconnect, self.status.is_connected()),
             item(Choice::Stop, true),
         ]

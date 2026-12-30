@@ -3,6 +3,7 @@
 
 use std::{
     error::Error,
+    ffi::{OsStr, OsString},
     io::{self, BufRead, BufReader, Read, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -25,9 +26,6 @@ use crate::{
 
 /// Longer lines are no lines of ours.
 const LONGEST: u64 = 1000;
-/// The window has ended with an error, which nobody has seen.
-pub const NO_WINDOW: &str =
-    "it has stopped; try \"remote-host pair\" in a terminal, which says why";
 /// It takes the icon away by itself in this time. Windows would keep a dead one.
 const PATIENCE: Duration = Duration::from_secs(1);
 
@@ -127,48 +125,56 @@ fn lines<T>(input: impl Read) -> impl FnMut(fn(&str) -> Option<T>) -> Option<T> 
 
 /// Runs in the program of the icon. Returns when the host is gone.
 pub fn run(settings: Option<PathBuf>, listen: Option<SocketAddr>) -> Result<(), Box<dyn Error>> {
-    let open = Arc::new(AtomicBool::new(false));
+    // Which windows are open.
+    let (pairing, clients) = <(Arc<AtomicBool>, Arc<AtomicBool>)>::default();
     let mut news = lines(io::stdin());
     let choose = move |choice: Choice| {
-        if choice == Choice::Pair {
-            return pair(settings.clone(), listen, &open);
+        let (command, open) = match choice {
+            Choice::Pair => ("pair", &pairing),
+            Choice::Clients => ("clients", &clients),
+            Choice::Disconnect | Choice::Stop => {
+                // If the host is gone, so is this program soon.
+                let mut output = io::stdout();
+                let _ = writeln!(output, "{}", choice.to_line()).and_then(|()| output.flush());
+                return;
+            }
+        };
+        let mut options = vec![command.into(), "--window".into()];
+        if let Some(settings) = &settings {
+            options.extend(["--settings".into(), settings.clone().into_os_string()]);
         }
-        // If the host is gone, so is this program soon.
-        let mut output = io::stdout();
-        let _ = writeln!(output, "{}", choice.to_line()).and_then(|()| output.flush());
+        if let Some(listen) = listen.filter(|_| choice == Choice::Pair) {
+            options.extend(["--listen".into(), listen.to_string().into()]);
+        }
+        open_window(choice.text(), options, open);
     };
     tray::run(move || news(Status::from_line), choose)
         .map_err(|e| format!("the icon cannot be shown: {e}").into())
 }
 
-/// Opens the window for pairing, if there is none. Never waits: on an installed host, Windows
-/// asks the user first.
-fn pair(settings: Option<PathBuf>, listen: Option<SocketAddr>, open: &Arc<AtomicBool>) {
+/// Opens a window of this program, if it is not `open`. Never waits: on an installed host,
+/// Windows asks the user first.
+fn open_window(title: &'static str, options: Vec<OsString>, open: &Arc<AtomicBool>) {
     if open.swap(true, Ordering::Relaxed) {
         return;
     }
     let done = open.clone();
-    let started = thread::Builder::new()
-        .name("pairing".into())
-        .spawn(move || {
-            let mut options = vec!["pair".into(), "--window".into()];
-            if let Some(settings) = settings {
-                options.extend(["--settings".into(), settings.into_os_string()]);
-            }
-            if let Some(listen) = listen {
-                options.extend(["--listen".into(), listen.to_string().into()]);
-            }
-            if let Err(e) = system::open_window(&options) {
-                let _ = tray::tell(
-                    system::menu::HOST,
-                    &format!("The window for pairing cannot be opened: {e}"),
-                );
-            }
-            done.store(false, Ordering::Relaxed);
-        });
+    let started = thread::Builder::new().name("window".into()).spawn(move || {
+        if let Err(e) = system::open_window(&options) {
+            let text = format!("The window \"{title}\" cannot be opened: {e}");
+            let _ = tray::tell(system::menu::HOST, &text);
+        }
+        done.store(false, Ordering::Relaxed);
+    });
     if started.is_err() {
         open.store(false, Ordering::Relaxed);
     }
+}
+
+/// The window of this command has ended with an error, which nobody has seen.
+pub fn no_window(command: impl AsRef<OsStr>) -> String {
+    let command = command.as_ref().display();
+    format!("it has stopped; try \"remote-host {command}\" in a terminal, which says why")
 }
 
 #[cfg(test)]

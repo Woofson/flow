@@ -361,7 +361,7 @@ pub fn open_window(options: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>>
     let end = command.spawn()?.wait()?;
     end.success()
         .then_some(())
-        .ok_or(crate::icon::NO_WINDOW.into())
+        .ok_or(crate::icon::no_window(&options[0]).into())
 }
 
 pub fn prepare_window() {}

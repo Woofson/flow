@@ -15,8 +15,8 @@ use std::{
 
 use flow_core::pairing::Code;
 use flow_draw::{
-    canvas::{Area, Canvas, Colour, Fonts, Letters, Stroke},
-    pen::{Pen, under},
+    canvas::{Area, Canvas, Colour, Fonts, Stroke},
+    pen::{Pen, shortened, under},
     surface::Face,
     theme::*,
 };
@@ -450,7 +450,7 @@ impl View {
                 explain(&self.page, fonts)
                     .iter()
                     .fold(top, |top, (text, colour)| {
-                        paragraph(&mut pen, text, top, *colour)
+                        pen.paragraph(text, (EDGE, top), INNER, *colour)
                     });
             }
         }
@@ -479,7 +479,7 @@ impl View {
                     let colour = theme().text;
                     pen.write(words, "Auto", (left, area.top), height, colour);
                 }
-                (Spot::More(_), _) => draw_dots(&mut pen, area, hot),
+                (Spot::More(_), _) => pen.dots(area, hot),
                 (Spot::Go, page) => {
                     let text = match page {
                         Page::Edit(_) => "Save",
@@ -492,20 +492,20 @@ impl View {
                 (Spot::Delete, _) => pen.button(area, "Delete", false, hot),
                 (Spot::Name, Page::Edit(edit)) => {
                     let letters = fonts.words(15.0 * scale);
-                    draw_field(&mut pen, area, letters, &edit.name, focus);
+                    pen.field(area, letters, &edit.name, focus);
                 }
                 (Spot::Address, Page::Edit(edit)) => {
                     let letters = fonts.numbers(15.0 * scale);
-                    draw_field(&mut pen, area, letters, &edit.address, focus);
+                    pen.field(area, letters, &edit.address, focus);
                 }
                 (Spot::Back, _) => pen.button(area, "Back", false, hot),
                 (Spot::Address, Page::Pair(form)) => {
                     let letters = fonts.numbers(15.0 * scale);
-                    draw_field(&mut pen, area, letters, &form.address, focus);
+                    pen.field(area, letters, &form.address, focus);
                 }
                 (Spot::Code, Page::Pair(form)) => {
                     let letters = fonts.numbers(28.0 * scale);
-                    draw_field(&mut pen, area, letters, &form.code, focus);
+                    pen.field(area, letters, &form.code, focus);
                 }
                 // No other page has them.
                 (Spot::Name | Spot::Address | Spot::Code | Spot::Auto | Spot::Icon(_), _) => {}
@@ -710,16 +710,6 @@ fn label(machine: &Machine) -> String {
     }
 }
 
-/// Returns where the next one begins.
-fn paragraph(pen: &mut Pen<'_>, text: &str, mut top: f32, colour: Colour) -> f32 {
-    let words = pen.fonts.words(13.0 * pen.scale);
-    for line in words.wrap(text, INNER * pen.scale, 8) {
-        pen.write(words, &line, (EDGE, top), LINE, colour);
-        top += LINE;
-    }
-    top + 12.0
-}
-
 /// A button with an icon.
 fn draw_pick(pen: &mut Pen<'_>, area: Area, icon: &[Stroke], on: bool, hot: bool) {
     let theme = theme();
@@ -736,56 +726,6 @@ fn draw_pick(pen: &mut Pen<'_>, area: Area, icon: &[Stroke], on: bool, hot: bool
     );
     let colour = if on { theme.amber } else { theme.muted };
     pen.strokes(icon, place, 18.0, colour);
-}
-
-/// Three dots above each other.
-fn draw_dots(pen: &mut Pen<'_>, area: Area, hot: bool) {
-    if hot {
-        pen.fill(area, 8.0, theme().active);
-    }
-    let (x, y) = (
-        (area.left + area.right) / 2.0,
-        (area.top + area.bottom) / 2.0,
-    );
-    for dot in [-7.0, 0.0, 7.0] {
-        let dot = Area::new(x - 2.0, y + dot - 2.0, 4.0, 4.0);
-        pen.fill(dot, 2.0, if hot { theme().text } else { theme().muted });
-    }
-}
-
-fn draw_field(pen: &mut Pen<'_>, area: Area, letters: Letters<'_>, text: &str, focus: bool) {
-    pen.fill(area, 6.0, theme().panel);
-    pen.border(area, 6.0, 1.0, theme().border);
-    let (left, room) = (area.left + 12.0, area.right - area.left - 28.0);
-    // The end of a long text is where the user types.
-    let mut shown = text;
-    while letters.width(shown) / pen.scale > room {
-        let mut rest = shown.chars();
-        rest.next();
-        shown = rest.as_str();
-    }
-    let height = area.bottom - area.top;
-    pen.write(letters, shown, (left, area.top), height, theme().text);
-    if focus {
-        let at = left + letters.width(shown) / pen.scale + 2.0;
-        let mark = Area::new(at, area.top + height / 4.0, 1.5, height / 2.0);
-        pen.fill(mark, 0.0, theme().amber);
-    }
-}
-
-/// Cuts a text that is too long for its place.
-fn shortened(letters: Letters<'_>, text: &str, room: f32) -> String {
-    if letters.width(text) <= room {
-        return text.to_owned();
-    }
-    let mut short = text.to_owned();
-    while short.pop().is_some() {
-        let cut = format!("{}...", short.trim_end());
-        if letters.width(&cut) <= room {
-            return cut;
-        }
-    }
-    short
 }
 
 /// What other threads tell the window.

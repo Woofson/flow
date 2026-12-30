@@ -934,7 +934,7 @@ pub fn open_window(options: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>>
         return match installed::as_administrator(&options) {
             Err(e) if e.raw_os_error() == Some(NOT_ALLOWED) => Ok(()),
             Ok(0) => Ok(()),
-            Ok(_) => Err(crate::icon::NO_WINDOW.into()),
+            Ok(_) => Err(crate::icon::no_window(&options[0]).into()),
             Err(e) => Err(e.into()),
         };
     }
@@ -945,7 +945,7 @@ pub fn open_window(options: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>>
     let end = command.spawn()?.wait()?;
     end.success()
         .then_some(())
-        .ok_or(crate::icon::NO_WINDOW.into())
+        .ok_or(crate::icon::no_window(&options[0]).into())
 }
 
 /// The program was started without a terminal of its own, or only got one from Windows.
@@ -955,6 +955,6 @@ pub fn prepare_window() {
 
 /// Gives a window the icon of this program.
 pub fn known_window(about: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
-    let picture = flow_core::logo::icon(32, true);
+    let picture = flow_core::logo::icon(32, false);
     about.with_window_icon(winit::window::Icon::from_rgba(picture, 32, 32).ok())
 }

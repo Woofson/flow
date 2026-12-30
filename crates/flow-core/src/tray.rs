@@ -18,6 +18,8 @@ pub enum Status {
 pub enum Choice {
     /// Show a code for a new client. The icon does that itself, and the host hears nothing.
     Pair,
+    /// Show the clients that may connect. The icon does that itself too.
+    Clients,
     /// End this session, and wait for the next one.
     Disconnect,
     /// End the host.
@@ -60,11 +62,12 @@ impl Status {
 }
 
 impl Choice {
-    pub const ALL: [Self; 3] = [Self::Pair, Self::Disconnect, Self::Stop];
+    pub const ALL: [Self; 4] = [Self::Pair, Self::Clients, Self::Disconnect, Self::Stop];
 
     pub fn to_line(self) -> &'static str {
         match self {
             Self::Pair => "pair",
+            Self::Clients => "clients",
             Self::Disconnect => "disconnect",
             Self::Stop => "stop",
         }
@@ -78,6 +81,7 @@ impl Choice {
     pub fn text(self) -> &'static str {
         match self {
             Self::Pair => "Pair a new machine",
+            Self::Clients => "Access list",
             Self::Disconnect => "Disconnect the client",
             Self::Stop => "Stop the host",
         }

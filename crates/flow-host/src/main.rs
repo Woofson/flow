@@ -16,6 +16,7 @@ use flow_core::{display::DisplayMode, identity::Fingerprint, link::NetworkEnd, r
 use flow_proto::control::Capability;
 use keys::Keys;
 
+mod clients_window;
 mod display;
 mod icon;
 mod keys;
@@ -58,7 +59,7 @@ enum Command {
     /// Do not let a client connect any more. A running session ends.
     Forget(ForgetArgs),
     /// List the approved clients.
-    Clients(KeyArgs),
+    Clients(ClientsArgs),
     /// Create a virtual display and keep it until Ctrl+C.
     Display(DisplayArgs),
     /// Capture a new virtual display, and report the timing.
@@ -189,6 +190,15 @@ struct PairArgs {
     /// Where the host listens, for the address in the window.
     #[arg(long, hide = true, requires = "window")]
     listen: Option<SocketAddr>,
+    #[command(flatten)]
+    keys: KeyArgs,
+}
+
+#[derive(Args)]
+struct ClientsArgs {
+    /// Started by the icon: shows them in a window, where they can be changed.
+    #[arg(long, hide = true)]
+    window: bool,
     #[command(flatten)]
     keys: KeyArgs,
 }
@@ -423,8 +433,13 @@ fn forget(args: &ForgetArgs) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn list_clients(args: KeyArgs) -> Result<(), Box<dyn Error>> {
-    for client in Keys::new(args.settings)?.clients()? {
+fn list_clients(args: ClientsArgs) -> Result<(), Box<dyn Error>> {
+    let keys = Keys::new(args.keys.settings)?;
+    if args.window {
+        system::prepare_window();
+        return clients_window::run(&keys);
+    }
+    for client in keys.clients()? {
         println!("{} {} {}", client.key, client.rights, client.name);
     }
     Ok(())

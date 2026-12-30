@@ -157,6 +157,59 @@ impl<'a> Pen<'a> {
         );
     }
 
+    /// Writes over several lines, and returns where the next text begins.
+    pub fn paragraph(
+        &mut self,
+        text: &str,
+        (left, mut top): (f32, f32),
+        width: f32,
+        colour: Colour,
+    ) -> f32 {
+        const LINE: f32 = 20.0;
+        let words = self.fonts.words(13.0 * self.scale);
+        for line in words.wrap(text, width * self.scale, 8) {
+            self.write(words, &line, (left, top), LINE, colour);
+            top += LINE;
+        }
+        top + 12.0
+    }
+
+    /// Three dots above each other, for more about something.
+    pub fn dots(&mut self, area: Area, hot: bool) {
+        if hot {
+            self.fill(area, 8.0, theme().active);
+        }
+        let (x, y) = (
+            (area.left + area.right) / 2.0,
+            (area.top + area.bottom) / 2.0,
+        );
+        for dot in [-7.0, 0.0, 7.0] {
+            let dot = Area::new(x - 2.0, y + dot - 2.0, 4.0, 4.0);
+            self.fill(dot, 2.0, if hot { theme().text } else { theme().muted });
+        }
+    }
+
+    /// Where people type.
+    pub fn field(&mut self, area: Area, letters: Letters<'_>, text: &str, focus: bool) {
+        self.fill(area, 6.0, theme().panel);
+        self.border(area, 6.0, 1.0, theme().border);
+        let (left, room) = (area.left + 12.0, area.right - area.left - 28.0);
+        // The end of a long text is where the user types.
+        let mut shown = text;
+        while letters.width(shown) / self.scale > room {
+            let mut rest = shown.chars();
+            rest.next();
+            shown = rest.as_str();
+        }
+        let height = area.bottom - area.top;
+        self.write(letters, shown, (left, area.top), height, theme().text);
+        if focus {
+            let at = left + letters.width(shown) / self.scale + 2.0;
+            let mark = Area::new(at, area.top + height / 4.0, 1.5, height / 2.0);
+            self.fill(mark, 0.0, theme().amber);
+        }
+    }
+
     /// Shows what the keyboard reaches.
     pub fn focus(&mut self, area: Area) {
         let area = Area {
@@ -167,4 +220,19 @@ impl<'a> Pen<'a> {
         };
         self.border(area, 8.0, 1.5, theme().amber);
     }
+}
+
+/// Cuts a text that is too long for its place.
+pub fn shortened(letters: Letters<'_>, text: &str, room: f32) -> String {
+    if letters.width(text) <= room {
+        return text.to_owned();
+    }
+    let mut short = text.to_owned();
+    while short.pop().is_some() {
+        let cut = format!("{}...", short.trim_end());
+        if letters.width(&cut) <= room {
+            return cut;
+        }
+    }
+    short
 }
