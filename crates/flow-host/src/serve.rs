@@ -74,7 +74,7 @@ pub fn serve(
             match icon.as_ref().and_then(Icon::choice) {
                 Some(Choice::Stop) => (quit, chosen) = (true, true),
                 Some(Choice::Disconnect) => leave = true,
-                Some(Choice::Pair | Choice::Clients) | None => {}
+                Some(Choice::Pair | Choice::Clients | Choice::About) | None => {}
             }
             quit || leave
         };

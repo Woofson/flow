@@ -81,14 +81,14 @@ impl<F: Fn(Choice) + Send + 'static> Tray for HostTray<F> {
             enabled: false,
             ..StandardItem::default()
         };
-        vec![
-            status.into(),
-            Separator,
-            item(Choice::Pair, true),
-            item(Choice::Clients, true),
-            item(Choice::Disconnect, self.status.is_connected()),
-            item(Choice::Stop, true),
-        ]
+        let choices = Choice::ALL.map(|choice| {
+            let can = choice != Choice::Disconnect || self.status.is_connected();
+            item(choice, can)
+        });
+        [status.into(), Separator]
+            .into_iter()
+            .chain(choices)
+            .collect()
     }
 }
 

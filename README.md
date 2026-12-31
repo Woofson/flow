@@ -143,9 +143,10 @@ After disconnecting, a window that was started from the terminal stays, and its 
 
 While the host runs, its icon is next to the clock on Windows, and in the bar on Linux if the bar
 shows such icons. A green light on it means that a client is connected. A click opens a menu that
-says who it is, disconnects the client, or stops the host. "Access list" shows all the
-machines that may connect, to rename or remove one, or to change what it may do. New icons on Windows 11 are behind the
-small arrow next to the clock, and can be dragged out of there.
+says who it is, disconnects the client, or stops the host. "Access list" shows all the machines that
+may connect, to rename or remove one, or to change what it may do. "About" shows the same page as in
+the settings of the client: the version, this computer, and everything that is inside the host. New
+icons on Windows 11 are behind the small arrow next to the clock, and can be dragged out of there.
 
 The icon is a program of its own: if it fails, the host goes on. `--no-icon` leaves it out.
 

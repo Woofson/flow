@@ -32,7 +32,9 @@ use flow_platform_linux::{
     sound::{HostSound, restore_leftovers},
     test_picture::TestPicture,
 };
-pub use flow_platform_linux::{host_name, menu, now, private_files::*, tray};
+pub use flow_platform_linux::{
+    host_name, menu, now, nvidia_cards, private_files::*, system_details, tray, tray::open_link,
+};
 
 /// What runs on this computer.
 pub fn about() -> flow_proto::control::System {
@@ -366,6 +368,11 @@ pub fn open_window(options: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>>
 }
 
 pub fn prepare_window() {}
+
+/// Copies this text.
+pub fn copy(_: &winit::window::Window, text: &str) -> Result<(), Box<dyn Error>> {
+    Ok(flow_platform_linux::clipboard::copy(text)?)
+}
 
 /// Lets the desktop find the icon of this program for a window.
 pub fn known_window(about: winit::window::WindowAttributes) -> winit::window::WindowAttributes {

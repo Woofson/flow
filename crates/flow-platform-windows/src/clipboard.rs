@@ -1,6 +1,9 @@
 //! Copies text, and opens links.
 
-use std::{ptr, thread, time::Duration};
+use std::{
+    ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf, process::Command, ptr, thread,
+    time::Duration,
+};
 
 use windows::{
     Win32::{
@@ -8,11 +11,14 @@ use windows::{
         System::{
             DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+            SystemInformation::GetWindowsDirectoryW,
         },
         UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
     },
     core::{Error, HSTRING, Result, w},
 };
+
+use crate::rights::is_administrator;
 
 /// From the Windows documentation, "Standard Clipboard Formats": UTF-16 with a zero at the end.
 const CF_UNICODETEXT: u32 = 13;
@@ -66,8 +72,14 @@ fn fill(letters: &[u16]) -> Result<()> {
     Ok(())
 }
 
-/// Opens this address of the internet in the browser of the user.
+/// Opens this address of the internet in the browser of the user. A browser must not get the rights
+/// of an administrator from us, so the desktop opens it then, which has only those of the user.
 pub fn open_link(link: &str) -> Result<()> {
+    if is_administrator() {
+        let mut desktop = Command::new(windows_folder()?.join("explorer.exe"));
+        // It says that it failed even if it did not.
+        return desktop.arg(link).spawn().map(drop).map_err(Error::from);
+    }
     let link = HSTRING::from(link);
     // SAFETY: the texts outlive the call.
     let result = unsafe { ShellExecuteW(None, w!("open"), &link, None, None, SW_SHOWNORMAL) };
@@ -76,6 +88,17 @@ pub fn open_link(link: &str) -> Result<()> {
         Ok(())
     } else {
         Err(Error::from_thread())
+    }
+}
+
+/// From Windows itself: a variable of the user could name another folder.
+fn windows_folder() -> Result<PathBuf> {
+    let mut name = [0; 260];
+    // SAFETY: the memory is ours, and Windows knows its size.
+    let length = unsafe { GetWindowsDirectoryW(Some(&mut name)) } as usize;
+    match name.get(..length) {
+        Some(name) if length > 0 => Ok(OsString::from_wide(name).into()),
+        _ => Err(Error::from_thread()),
     }
 }
 
@@ -88,6 +111,18 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn the_desktop_is_where_windows_says() {
+        assert!(windows_folder().unwrap().join("explorer.exe").is_file());
+    }
+
+    #[test]
+    #[ignore = "opens the browser"]
+    fn a_link_opens() {
+        println!("administrator: {}", is_administrator());
+        open_link("https://github.com/Woofson/flow").unwrap();
+    }
 
     #[test]
     #[ignore = "replaces what the user has copied"]

@@ -16,6 +16,7 @@ use flow_core::{display::DisplayMode, identity::Fingerprint, link::NetworkEnd, r
 use flow_proto::control::Capability;
 use keys::Keys;
 
+mod about_window;
 mod clients_window;
 mod display;
 mod icon;
@@ -27,6 +28,7 @@ mod manage;
 mod network;
 mod pair_window;
 mod pairing;
+mod parts;
 mod record;
 mod recording;
 mod serve;
@@ -88,6 +90,13 @@ enum Command {
         #[arg(long)]
         from_afar: bool,
     },
+    /// Show the window about this program, with the licences of everything inside it.
+    About,
+    /// Hand out the text from the standard input to everybody who pastes, until something else
+    /// is copied.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    HandOut,
     /// Started by the host itself: shows its icon.
     #[command(hide = true)]
     Tray(TrayArgs),
@@ -336,6 +345,12 @@ fn main() -> ExitCode {
         Command::Approve(args) => approve(&args),
         Command::Forget(args) => forget(&args),
         Command::Clients(args) => list_clients(args),
+        Command::About => {
+            system::prepare_window();
+            about_window::run()
+        }
+        #[cfg(target_os = "linux")]
+        Command::HandOut => flow_platform_linux::clipboard::hand_out_input().map_err(Into::into),
         Command::AddToMenu(args) => add_to_menu(&args),
         Command::RemoveFromMenu => remove_from_menu(),
         Command::Tray(args) => icon::run(args.keys.settings, args.listen),

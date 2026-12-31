@@ -126,12 +126,13 @@ fn lines<T>(input: impl Read) -> impl FnMut(fn(&str) -> Option<T>) -> Option<T> 
 /// Runs in the program of the icon. Returns when the host is gone.
 pub fn run(settings: Option<PathBuf>, listen: Option<SocketAddr>) -> Result<(), Box<dyn Error>> {
     // Which windows are open.
-    let (pairing, clients) = <(Arc<AtomicBool>, Arc<AtomicBool>)>::default();
+    let [pairing, clients, about] = <[Arc<AtomicBool>; 3]>::default();
     let mut news = lines(io::stdin());
     let choose = move |choice: Choice| {
         let (command, open) = match choice {
             Choice::Pair => ("pair", &pairing),
             Choice::Clients => ("clients", &clients),
+            Choice::About => ("about", &about),
             Choice::Disconnect | Choice::Stop => {
                 // If the host is gone, so is this program soon.
                 let mut output = io::stdout();
@@ -139,6 +140,9 @@ pub fn run(settings: Option<PathBuf>, listen: Option<SocketAddr>) -> Result<(), 
                 return;
             }
         };
+        if choice == Choice::About {
+            return open_window(choice.text(), vec![command.into()], open);
+        }
         let mut options = vec![command.into(), "--window".into()];
         if let Some(settings) = &settings {
             options.extend(["--settings".into(), settings.clone().into_os_string()]);

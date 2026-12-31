@@ -210,7 +210,9 @@ fn main() -> ExitCode {
     let own_window = matches!(&cli.command, None | Some(Command::Settings(_)));
     let result = match cli.command {
         #[cfg(target_os = "linux")]
-        Some(Command::HandOut) => hand_out(),
+        Some(Command::HandOut) => {
+            flow_platform_linux::clipboard::hand_out_input().map_err(Into::into)
+        }
         Some(Command::Key(args)) => identity(args).map(|own| println!("{}", own.fingerprint())),
         Some(Command::Pair(args)) => pair_with(args),
         Some(Command::Machines(args)) => list_machines(args),
@@ -378,20 +380,6 @@ fn identity_in(folder: &Path) -> Result<Identity, Box<dyn Error>> {
         system::create_private_file,
         system::check_private,
     )
-}
-
-/// Says so on the standard output once the text can be pasted.
-#[cfg(target_os = "linux")]
-fn hand_out() -> Result<(), Box<dyn Error>> {
-    use std::io::Read;
-
-    let mut text = String::new();
-    io::stdin().take(1 << 20).read_to_string(&mut text)?;
-    let ready = || {
-        let mut out = io::stdout();
-        let _ = out.write_all(b"\n").and_then(|()| out.flush());
-    };
-    Ok(system::hand_out(text, ready)?)
 }
 
 /// Gives this client another key. The hosts do not know that one.

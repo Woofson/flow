@@ -35,6 +35,28 @@ pub struct Gpu {
     area: RECT,
 }
 
+/// The names of the cards from NVIDIA, which the host can use, each one once: while a client is
+/// connected, the virtual screen looks like a second card with the name of the real one.
+pub fn nvidia_cards() -> Vec<String> {
+    /// The number of NVIDIA on the PCI bus.
+    const NVIDIA: u32 = 0x10de;
+    // SAFETY: takes no pointers.
+    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+        return Vec::new();
+    };
+    // SAFETY: the calls only read, and end at the first number that is not used.
+    let adapters = (0..).map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok());
+    // SAFETY: the adapter is valid.
+    let about = adapters.filter_map(|adapter| unsafe { adapter.GetDesc1() }.ok());
+    let ours = about.filter(|about| about.VendorId == NVIDIA);
+    let names = ours.map(|about| String::from_utf16_lossy(&about.Description));
+    let names = names.map(|name| name.trim_end_matches('\0').trim().to_owned());
+    let mut names: Vec<_> = names.filter(|name| !name.is_empty()).collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 impl Gpu {
     /// `screen` is a name such as `\\.\DISPLAY7`.
     pub fn of_screen(screen: &str) -> Result<Self, Error> {

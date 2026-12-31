@@ -1,7 +1,13 @@
 //! Copies text. On Wayland, the program that has copied something hands it out itself to
 //! everybody who pastes, so it has to stay until somebody copies something else.
 
-use std::{fs::File, io::Write, os::fd::OwnedFd};
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    os::fd::OwnedFd,
+    process::{Command, Stdio},
+    thread,
+};
 
 use wayland_client::{
     Connection, Dispatch, QueueHandle, delegate_noop, event_created_child,
@@ -43,9 +49,46 @@ struct State {
     over: bool,
 }
 
+/// Copies this text. This program is started once more to hand it out, so that the text stays when
+/// this one ends. The program needs a command `hand-out` for that, see [`hand_out_input`].
+pub fn copy(text: &str) -> io::Result<()> {
+    let mut command = Command::new(std::env::current_exe()?);
+    crate::tray::keep_apart(&mut command);
+    command.arg("hand-out").stdin(Stdio::piped());
+    let mut program = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    if let Some(mut to) = program.stdin.take() {
+        to.write_all(text.as_bytes())?;
+    }
+    // It says something as soon as the text can be pasted, and nothing if it fails.
+    let mut said = [0];
+    let from = program.stdout.take();
+    let copied = from.is_some_and(|mut from| from.read_exact(&mut said).is_ok());
+    // It ends when something else is copied.
+    thread::spawn(move || program.wait());
+    copied
+        .then_some(())
+        .ok_or_else(|| io::Error::other("this desktop does not let us copy"))
+}
+
+/// Hands out what comes from the standard input, and says so on the standard output once it can
+/// be pasted.
+pub fn hand_out_input() -> Result<(), Error> {
+    let mut text = String::new();
+    let input = io::stdin().take(MOST as u64 + 1);
+    let read = { input }.read_to_string(&mut text);
+    read.map_err(|e| Error::Wayland(format!("no text to copy: {e}")))?;
+    hand_out(text, || {
+        let mut out = io::stdout();
+        let _ = out.write_all(b"\n").and_then(|()| out.flush());
+    })
+}
+
 /// Copies this text and calls `ready`. Then it hands the text out, and returns when something
 /// else was copied. Fails on desktops that let only the program in front copy.
-pub fn hand_out(text: String, ready: impl FnOnce()) -> Result<(), Error> {
+fn hand_out(text: String, ready: impl FnOnce()) -> Result<(), Error> {
     if text.len() > MOST {
         return Err(Error::Wayland("too much text to copy".into()));
     }

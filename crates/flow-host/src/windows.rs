@@ -62,6 +62,8 @@ use crate::{
     serve::{self, SHOWN, serve},
 };
 
+pub use flow_platform_windows::{clipboard::open_link, gpu::nvidia_cards, system::system_details};
+
 /// What runs on this computer.
 pub fn about() -> flow_proto::control::System {
     flow_proto::control::System {
@@ -924,9 +926,10 @@ fn capture(screen: &str, options: &Options, stopped: &Receiver<()>) -> Result<()
 const NOT_ALLOWED: i32 = 1223;
 
 /// Runs this program with other options, and waits until its window is closed. The keys of an
-/// installed host need an administrator, for whom Windows asks.
+/// installed host need an administrator, for whom Windows asks. "About" needs no keys.
 pub fn open_window(options: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
-    if installed::is_this() && !is_administrator() {
+    let needs_keys = options.first().is_none_or(|command| command != "about");
+    if needs_keys && installed::is_this() && !is_administrator() {
         let options: Vec<_> = options
             .iter()
             .map(|word| word.to_string_lossy().into_owned())
@@ -951,6 +954,18 @@ pub fn open_window(options: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>>
 /// The program was started without a terminal of its own, or only got one from Windows.
 pub fn prepare_window() {
     tray::leave_terminal();
+}
+
+/// Copies this text.
+pub fn copy(window: &winit::window::Window, text: &str) -> Result<(), Box<dyn Error>> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match window.window_handle()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Ok(flow_platform_windows::clipboard::copy(
+            handle.hwnd.get(),
+            text,
+        )?),
+        _ => Err("this is not a window of Windows".into()),
+    }
 }
 
 /// Gives a window the icon of this program.

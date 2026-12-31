@@ -2,62 +2,47 @@
 
 use std::{fs, path::Path};
 
+use flow_draw::about::Facts;
 use flow_proto::control::{VERSION, Version};
 
 use crate::{
     machines::{Machine, label},
     meter::Meter,
+    parts::PROGRAM,
     system,
 };
 
-pub const SOURCE: &str = "https://github.com/Woofson/flow";
 /// How the last picture was decoded.
 const FILE: &str = "decoded";
-
-/// Which program this is, for people.
-pub fn version() -> String {
-    let build = env!("REMOTE_BUILD");
-    match env!("CARGO_PKG_VERSION") {
-        "0.0.0" => format!("Not released yet, build {build}"),
-        version => format!("Version {version}, build {build}"),
-    }
-}
+const LATER: &str = "Known after the first connection";
 
 /// What the client knows about this computer and the hosts.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Facts {
-    pub system: String,
-    pub graphics: Option<String>,
-    /// What the user calls a machine, and what is known about its host.
-    pub hosts: Vec<(String, String)>,
+pub fn facts(folder: &Path, machines: &[Machine]) -> Facts {
+    let graphics = fs::read_to_string(folder.join(FILE)).unwrap_or_default();
+    let graphics = graphics.lines().next().map(plain);
+    let graphics = graphics.filter(|text| !text.is_empty());
+    let Version { major, minor } = VERSION;
+    let hosts = machines.iter().filter_map(|m| Some((label(m), host(m)?)));
+    Facts {
+        computer: vec![
+            ("System".into(), plain(&system::system_details())),
+            ("Graphics".into(), graphics.unwrap_or(LATER.into())),
+            ("Protocol".into(), format!("{major}.{minor}")),
+        ],
+        others: Some(("Hosts", hosts.collect(), LATER)),
+    }
 }
 
-impl Facts {
-    pub fn new(folder: &Path, machines: &[Machine]) -> Self {
-        let graphics = fs::read_to_string(folder.join(FILE)).unwrap_or_default();
-        let graphics = graphics.lines().next().map(plain);
-        let hosts = machines.iter().filter_map(|m| Some((label(m), host(m)?)));
-        Self {
-            system: plain(&system::system_details()),
-            graphics: graphics.filter(|text| !text.is_empty()),
-            hosts: hosts.collect(),
-        }
+/// For a report of a problem. It has no key, address or name of a computer.
+pub fn report(facts: &Facts) -> String {
+    let mut text = format!("{}: {}\n", PROGRAM.name, PROGRAM.version());
+    for (name, value) in &facts.computer {
+        text += &format!("{name}: {value}\n");
     }
-
-    /// For a report of a problem. It has no key, address or name of a computer.
-    pub fn report(&self) -> String {
-        let Version { major, minor } = VERSION;
-        let graphics = self.graphics.as_deref().unwrap_or("not known yet");
-        let mut text = format!(
-            "Remote Client: {}, protocol {major}.{minor}\nSystem: {}\nGraphics: {graphics}\n",
-            version(),
-            self.system,
-        );
-        for (_, host) in &self.hosts {
-            text += &format!("Host: {host}\n");
-        }
-        text
+    for (_, host) in facts.others.iter().flat_map(|(_, hosts, _)| hosts) {
+        text += &format!("Host: {host}\n");
     }
+    text
 }
 
 /// A short line without anything that cannot be seen.
@@ -129,18 +114,18 @@ mod tests {
             machine("another", Some(60_000)),
             machine("never-used", None),
         ];
-        let before = Facts::new(&folder, &machines);
-        assert_eq!(before.graphics, None);
+        let before = facts(&folder, &machines);
+        assert_eq!(before.computer[1].1, LATER);
         let meter = Meter::new("secrethost".into());
         remember(&folder, &meter);
-        assert_eq!(Facts::new(&folder, &machines), before);
+        assert_eq!(facts(&folder, &machines), before);
         meter.host_is("secrethost");
         meter.has_chip("A Chip\u{1b}[2J");
         meter.decodes_with(Method::Vulkan);
         remember(&folder, &meter);
-        let facts = Facts::new(&folder, &machines);
-        assert_eq!(facts.hosts.len(), 3);
-        let report = facts.report();
+        let facts = facts(&folder, &machines);
+        assert_eq!(facts.others.as_ref().unwrap().1.len(), 3);
+        let report = report(&facts);
         println!("{report}");
         for wanted in [
             "Graphics: A Chip[2J, decodes with vulkan\n",

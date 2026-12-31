@@ -289,6 +289,22 @@ impl<'a> Pen<'a> {
         top + 12.0
     }
 
+    /// Which part of something long this is: the first one shown, how many are shown, and all.
+    pub fn mark(
+        &mut self,
+        left: f32,
+        (top, height): (f32, f32),
+        (first, shown, all): (usize, usize, usize),
+    ) {
+        if all > shown {
+            let part = |count: usize| height * count as f32 / all as f32;
+            // One that is too short cannot be seen.
+            let long = part(shown).max(12.0);
+            let top = top + (height - long) * first as f32 / (all - shown) as f32;
+            self.fill(Area::new(left, top, 3.0, long), 1.5, theme().border);
+        }
+    }
+
     /// Three dots above each other, for more about something.
     pub fn dots(&mut self, area: Area, hot: bool) {
         if hot {

@@ -427,7 +427,7 @@ fn by_hand(root: &Path, target: &str, inside: &BTreeSet<(&str, &str)>) -> Result
 pub fn write(parts: &[Part], file: &Path) -> Result<()> {
     let texts: BTreeSet<_> = parts.iter().flat_map(|part| &part.texts).collect();
     let texts: Vec<_> = texts.into_iter().collect();
-    let mut code = format!("pub static PARTS: [Part; {}] = [\n", parts.len());
+    let mut code = format!("static PARTS: [Part; {}] = [\n", parts.len());
     for part in parts {
         let places = part.texts.iter().map(|text| texts.binary_search(&text));
         let places: Vec<_> = places.map(|at| at.expect("all are in it")).collect();

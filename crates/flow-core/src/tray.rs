@@ -20,6 +20,8 @@ pub enum Choice {
     Pair,
     /// Show the clients that may connect. The icon does that itself too.
     Clients,
+    /// Say which program this is, and what is inside it. The icon does that itself too.
+    About,
     /// End this session, and wait for the next one.
     Disconnect,
     /// End the host.
@@ -62,12 +64,20 @@ impl Status {
 }
 
 impl Choice {
-    pub const ALL: [Self; 4] = [Self::Pair, Self::Clients, Self::Disconnect, Self::Stop];
+    /// In the order of the menu.
+    pub const ALL: [Self; 5] = [
+        Self::Pair,
+        Self::Clients,
+        Self::About,
+        Self::Disconnect,
+        Self::Stop,
+    ];
 
     pub fn to_line(self) -> &'static str {
         match self {
             Self::Pair => "pair",
             Self::Clients => "clients",
+            Self::About => "about",
             Self::Disconnect => "disconnect",
             Self::Stop => "stop",
         }
@@ -82,6 +92,7 @@ impl Choice {
         match self {
             Self::Pair => "Pair a new machine",
             Self::Clients => "Access list",
+            Self::About => "About",
             Self::Disconnect => "Disconnect the client",
             Self::Stop => "Stop the host",
         }
