@@ -7,6 +7,8 @@ pub mod area;
 pub mod awake;
 #[cfg(windows)]
 pub mod capture;
+#[cfg(windows)]
+pub mod clipboard;
 #[cfg(any(windows, test))]
 mod codes;
 #[cfg(windows)]

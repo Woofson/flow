@@ -115,6 +115,10 @@ about a quarter, and sound a little more.
 if somebody may have copied the old one. You have to pair again with every machine then. The old key
 works until you remove it from the access list of each machine.
 
+"About", at the bottom of the list or with a click on the logo, says which version this is, and how
+this computer decodes. "Copy for a report" copies that for the report of a problem, without keys,
+addresses and names of computers. The program asks nothing from the internet for this page.
+
 The windows are light or dark like your desktop, and the button with the sun or moon switches. In a
 terminal, `remote-client machines` lists the machines and `remote-client forget NAME` deletes one.
 You can also exchange the keys by hand, with `remote-client add NAME HOST_ADDRESS HOST_KEY` on the

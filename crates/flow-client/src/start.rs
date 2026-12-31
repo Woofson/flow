@@ -1113,6 +1113,7 @@ mod tests {
             icon: n.checked_sub(3).and_then(|n| Icon::ALL.get(n).copied()),
             wants: Wants::default(),
             limits: None,
+            protocol: None,
         };
         View {
             page: Page::List,

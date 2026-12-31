@@ -18,6 +18,7 @@ use flow_draw::{
     surface::{self, Face, Pressed},
     theme::*,
 };
+use flow_proto::control::{VERSION, Version};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
@@ -28,6 +29,7 @@ use winit::{
 };
 
 use crate::{
+    about::{self, Facts, SOURCE},
     icons::{self, Icon},
     identity_in, light,
     machines::{self, Machine, Machines, NO_ADDRESS, label},
@@ -67,6 +69,21 @@ const ICONS: f32 = 152.0;
 const WANTS: f32 = 218.0;
 const NOTE: f32 = 520.0;
 const KEY: f32 = 566.0;
+/// The parts of the page about the program.
+/// Large enough for the logo with the small squares, on every screen.
+const LOGO: f32 = 128.0;
+const BUTTONS: f32 = 200.0;
+const COMPUTER: f32 = 252.0;
+const HOSTS: f32 = 352.0;
+/// How many hosts there is room for.
+const MOST_HOSTS: usize = 5;
+/// Where the values begin, beside their names.
+const VALUES: f32 = LEFT + 92.0;
+const COPIED: &str = "Copied, without keys, addresses and names of computers";
+/// Only here. Everywhere else, the author is Bolt J Woofson.
+const AUTHOR: &str = "Author: Terje Tintin Tinnion";
+const CONTACT: &str = "Contact: labs@boop.no";
+const LICENCE: &str = "Free software under the AGPL-3.0, without warranty";
 /// The buttons below the question whether to delete a machine.
 const ANSWERS: f32 = 220.0;
 /// The second half of a double click is not for the page that has just appeared.
@@ -138,6 +155,8 @@ enum Page {
     Look,
     /// This computer and its key.
     This,
+    /// The program itself. It is at the bottom of the list, below the machines.
+    About,
     Machine(Fingerprint),
 }
 
@@ -166,7 +185,13 @@ enum Spot {
     /// Asks whether this computer should have a new key.
     NewKey,
     ReallyNew,
+    /// Opens the page with the source code in the browser.
+    Source,
+    /// Copies the text for a report of a problem.
+    Copy,
     Keep,
+    /// Opens the page about the program.
+    Logo,
     /// Closes the window. What was there before comes back.
     Back,
 }
@@ -209,6 +234,7 @@ struct View {
     first: usize,
     /// The key of this computer.
     key: String,
+    facts: Facts,
     /// Whether the page asks if the machine should be deleted, or if the key should be new.
     asks: bool,
     /// Whether it is good, and what it says.
@@ -247,7 +273,7 @@ fn wants_places() -> (Titles, Vec<(Want, Area)>) {
 
 /// How many machines the list shows at once.
 fn room() -> usize {
-    ((HEIGHT - 8.0 - MACHINES + 2.0) / (ENTRY + 2.0)) as usize
+    ((HEIGHT - 56.0 - MACHINES + 2.0) / (ENTRY + 2.0)) as usize
 }
 
 fn entry(at: usize, top: f32) -> Area {
@@ -326,6 +352,8 @@ impl View {
             let page = Page::Machine(edit.machine.key);
             (Spot::Page(page), entry(at, MACHINES))
         }));
+        let bottom = Area::new(8.0, HEIGHT - 40.0, LIST - 16.0, ENTRY);
+        spots.push((Spot::Page(Page::About), bottom));
         match self.page {
             Page::Mouse => {
                 for (at, way) in HandOver::ALL.into_iter().enumerate() {
@@ -347,6 +375,10 @@ impl View {
                     spots.push((Spot::TitleBar(bar), area));
                 }
             }
+            Page::About => spots.extend([
+                (Spot::Source, Area::new(LEFT, BUTTONS, 120.0, 32.0)),
+                (Spot::Copy, Area::new(LEFT + 128.0, BUTTONS, 150.0, 32.0)),
+            ]),
             Page::This if self.asks => spots.extend([
                 (Spot::ReallyNew, Area::new(LEFT, ANSWERS, 84.0, 32.0)),
                 (Spot::Keep, Area::new(LEFT + 92.0, ANSWERS, 84.0, 32.0)),
@@ -376,6 +408,7 @@ impl View {
                 spots.push((Spot::Delete, Area::new(LEFT, 598.0, 84.0, 32.0)));
             }
         }
+        spots.push((Spot::Logo, Area::new(42.0, 5.0, 108.0, 32.0)));
         spots.push((Spot::Back, Area::new(8.0, 7.0, 28.0, 28.0)));
         spots
     }
@@ -397,7 +430,8 @@ impl View {
         let is_page = |spot: &Spot| matches!(spot, Spot::Page(_));
         let machines = self.machines.iter().map(|edit| edit.machine.key);
         let pages = PAGES.into_iter();
-        let pages = pages.chain(machines.map(Page::Machine)).map(Spot::Page);
+        let pages = pages.chain(machines.map(Page::Machine));
+        let pages = pages.chain([Page::About]).map(Spot::Page);
         let others = self.spots().into_iter().map(|(spot, _)| spot);
         let spots: Vec<_> = pages.chain(others.filter(|spot| !is_page(spot))).collect();
         let now = spots.iter().position(|spot| Some(*spot) == self.focus);
@@ -473,6 +507,7 @@ impl View {
                     pen.paragraph(KEY_NOTE, place, INNER, theme().muted);
                 }
             }
+            Page::About => draw_about(&mut pen, &self.facts),
             Page::Machine(_) => {
                 if let Some(edit) = self.edit() {
                     draw_title(&mut pen, &label(&edit.machine));
@@ -514,10 +549,8 @@ impl View {
         pen.fill(line, 0.0, theme().border);
         let line = Area::new(0.0, BAR - 1.0, WIDTH, 1.0);
         pen.fill(line, 0.0, theme().border);
-        let logo = pen.place(Area::new(46.0, 9.0, 24.0, 24.0));
-        pen.canvas.logo(logo);
-        let titles = fonts.titles(14.0 * scale);
-        pen.write(titles, "Settings", (80.0, 0.0), BAR, theme().text);
+        let line = Area::new(0.0, HEIGHT - 48.0, LIST - 1.0, 1.0);
+        pen.fill(line, 0.0, theme().border);
         let words = fonts.words(12.0 * scale);
         let title = match self.machines.len() {
             0 => "No machines yet",
@@ -546,6 +579,7 @@ impl View {
                     Page::Mouse => (&GEAR, "Mouse and keyboard".into()),
                     Page::Look => (icons::SUN, "Appearance".into()),
                     Page::This => (icons::KEY, "This computer".into()),
+                    Page::About => (icons::INFO, "About".into()),
                     Page::Machine(key) => match of(key) {
                         Some(edit) => (icons::of(&edit.machine), label(&edit.machine)),
                         None => return,
@@ -596,6 +630,17 @@ impl View {
             (Spot::NewKey, _) => pen.button(area, "New key", false, hot),
             (Spot::ReallyNew, _) => pen.button(area, "New key", true, hot),
             (Spot::Keep, _) => pen.button(area, "Keep", false, hot),
+            (Spot::Source, _) => pen.button(area, "Source code", false, hot),
+            (Spot::Copy, _) => pen.button(area, "Copy for a report", false, hot),
+            (Spot::Logo, _) => {
+                if hot {
+                    pen.fill(area, 6.0, theme().active);
+                }
+                let logo = pen.place(Area::new(46.0, 9.0, 24.0, 24.0));
+                pen.canvas.logo(logo);
+                let titles = fonts.titles(14.0 * scale);
+                pen.write(titles, "Settings", (80.0, 0.0), BAR, theme().text);
+            }
             (Spot::Back, _) => {
                 if hot {
                     pen.fill(area, 6.0, theme().active);
@@ -613,6 +658,53 @@ fn draw_title(pen: &mut Pen<'_>, text: &str) {
     let titles = pen.fonts.titles(16.0 * pen.scale);
     let text = shortened(titles, text, INNER * pen.scale);
     pen.write(titles, &text, (LEFT, TOP), 24.0, theme().text);
+}
+
+/// The page about the program, without what can be clicked.
+fn draw_about(pen: &mut Pen<'_>, facts: &Facts) {
+    let logo = pen.place(Area::new(LEFT, TOP, LOGO, LOGO));
+    pen.canvas.logo(logo);
+    let left = LEFT + LOGO + 16.0;
+    let titles = pen.fonts.titles(20.0 * pen.scale);
+    let words = pen.fonts.words(13.0 * pen.scale);
+    let name = (left, TOP + 6.0);
+    pen.write(titles, "Remote Client", name, 28.0, theme().text);
+    let version = about::version();
+    let about = [&version, AUTHOR, CONTACT, LICENCE];
+    for (at, text) in about.into_iter().enumerate() {
+        let place = (left, TOP + 36.0 + at as f32 * LINE);
+        pen.write(words, text, place, LINE, theme().muted);
+    }
+
+    let mut line = |name: &str, value: &str, top: f32| {
+        let scale = pen.scale;
+        let room = |left: f32| (WIDTH - 20.0 - left) * scale;
+        let name = shortened(words, name, room(LEFT) - room(VALUES) - 10.0 * scale);
+        pen.write(words, &name, (LEFT, top), LINE, theme().muted);
+        let value = shortened(words, value, room(VALUES));
+        pen.write(words, &value, (VALUES, top), LINE, theme().text);
+    };
+    let Version { major, minor } = VERSION;
+    let graphics = facts.graphics.as_deref();
+    let graphics = graphics.unwrap_or("Known after the first connection");
+    line("System", &facts.system, COMPUTER + 24.0);
+    line("Graphics", graphics, COMPUTER + 44.0);
+    line("Protocol", &format!("{major}.{minor}"), COMPUTER + 64.0);
+    for (at, (name, host)) in facts.hosts.iter().take(MOST_HOSTS).enumerate() {
+        line(name, host, HOSTS + 24.0 + at as f32 * LINE);
+    }
+    let more = facts.hosts.len().saturating_sub(MOST_HOSTS);
+    let more = match (facts.hosts.len(), more) {
+        (0, _) => "Known after the first connection".into(),
+        (_, 0) => String::new(),
+        (_, more) => format!("and {more} more"),
+    };
+    let top = HOSTS + 24.0 + facts.hosts.len().min(MOST_HOSTS) as f32 * LINE;
+    pen.write(words, &more, (LEFT, top), LINE, theme().muted);
+    let titles = pen.fonts.titles(13.0 * pen.scale);
+    for (text, top) in [("This computer", COMPUTER), ("Hosts", HOSTS)] {
+        pen.write(titles, text, (LEFT, top), LINE, theme().text);
+    }
 }
 
 /// The page of a machine, without what can be clicked.
@@ -679,7 +771,7 @@ struct App {
     desktop: bool,
     mouse: (f64, f64),
     held: ModifiersState,
-    /// When a click has asked something or got an answer.
+    /// When a click has asked something, got an answer or opened something.
     asked: Option<Instant>,
     error: Option<Box<dyn Error>>,
 }
@@ -741,7 +833,10 @@ impl App {
             Ok(own) => self.view.key = own.fingerprint().to_string(),
             Err(e) => self.complain(&format!("The key cannot be read. {e}")),
         }
-        match self.machines().all() {
+        let all = self.machines().all();
+        let known = all.as_deref().unwrap_or_default();
+        self.view.facts = Facts::new(&self.folder, known);
+        match all {
             Ok(all) => self.view.update(all),
             Err(e) => self.complain(&format!("The list of machines cannot be read. {e}")),
         }
@@ -812,6 +907,30 @@ impl App {
                 self.view.focus = Some(spot);
                 return self.redraw();
             }
+            (Spot::Logo, ..) => {
+                self.view.turn(Page::About);
+                return self.redraw();
+            }
+            (Spot::Source, ..) => {
+                // A double click must not open it twice.
+                self.asked = Some(Instant::now());
+                self.view.message = None;
+                if let Err(e) = system::open_link(SOURCE) {
+                    self.complain(&format!("{SOURCE} cannot be opened. {e}"));
+                }
+                return self.redraw();
+            }
+            (Spot::Copy, _, Some(screen)) => {
+                let copied = system::copy(&screen.window, &self.view.facts.report());
+                self.view.message = Some(match copied {
+                    Ok(()) => (true, COPIED.into()),
+                    Err(e) => (
+                        false,
+                        format!("Nothing was copied. {}", sentence(&e.to_string())),
+                    ),
+                });
+                return self.redraw();
+            }
             (Spot::Save, ..) => {
                 self.save();
                 return self.redraw();
@@ -867,7 +986,9 @@ impl App {
                 let saved = self.machines().prefer(key, |wants| want.choose(wants));
                 saved.map(drop)
             }
-            (Spot::Theme(_) | Spot::Icon(_) | Spot::Want(_) | Spot::Really, ..) => Ok(()),
+            (Spot::Theme(_) | Spot::Copy | Spot::Icon(_) | Spot::Want(_) | Spot::Really, ..) => {
+                Ok(())
+            }
         };
         self.view.message = None;
         // Shows what counts, also if it was not saved.
@@ -1076,6 +1197,7 @@ mod tests {
             icon: None,
             wants: Wants::default(),
             limits: None,
+            protocol: None,
         }
     }
 
@@ -1120,7 +1242,11 @@ mod tests {
         };
         assert!(!limit(&old) && limit(&at_machine(&["tv"])));
         let machines = [at_machine(&["tv"]), at_machine(&names), asks, old];
-        let pages = [view(&[]), look, this(false), this(true)];
+        let about = View {
+            page: Page::About,
+            ..view(&names)
+        };
+        let pages = [view(&[]), look, this(false), this(true), about];
         for mut view in pages.into_iter().chain(machines) {
             let spots = view.spots();
             for (at, (spot, area)) in spots.iter().enumerate() {
@@ -1184,6 +1310,18 @@ mod tests {
             }
         }
         let theme = fonts.titles(13.0).width("Like the desktop");
+        let beside = INNER - LOGO - 16.0;
+        for text in [AUTHOR, CONTACT, LICENCE] {
+            assert!(fonts.words(13.0).width(text) <= beside);
+        }
+        const { assert!(TOP + 36.0 + 4.0 * LINE <= BUTTONS && TOP + LOGO <= BUTTONS) };
+        let logo = |size: usize| flow_core::logo::logo(size).unwrap();
+        assert!(std::ptr::eq(logo(LOGO as usize), logo(1000)));
+        let version = about::version();
+        let version = version.trim_end_matches(", with changes").to_owned() + ", with changes";
+        assert!(fonts.words(13.0).width(&version) <= beside, "{version}");
+        assert!(fonts.words(13.0).width(COPIED) <= WIDTH - 20.0 - MESSAGE_LEFT);
+        assert!(HOSTS + 24.0 + (MOST_HOSTS + 1) as f32 * LINE <= MESSAGE);
         assert!(theme + 8.0 < (INNER + GAP) / 3.0 - GAP);
         let lines = |text: &str| fonts.words(13.0).wrap(text, INNER, 99).len() as f32;
         assert!(FIELDS + lines(HAND_OVER) * LINE <= WAYS);
@@ -1291,6 +1429,25 @@ mod tests {
         let names: Vec<_> = names.iter().map(String::as_str).collect();
         let mut old = at_machine(&names);
         old.machines[0].machine.limits = Some(false);
+        let about_page = |hosts: usize| {
+            let host = |n| {
+                (
+                    format!("machine {n}"),
+                    "Windows 11, protocol 0.11".to_owned(),
+                )
+            };
+            let facts = Facts {
+                system: "CachyOS Linux, kernel 7.2.1-2-cachyos, Hyprland".into(),
+                graphics: Some("NVIDIA GeForce RTX 5090, decodes with vulkan".into()),
+                hosts: (0..hosts).map(host).collect(),
+            };
+            View {
+                page: Page::About,
+                facts,
+                message: Some((true, COPIED.into())),
+                ..view(&["VIGGEN"])
+            }
+        };
         let this = |asks| View {
             page: Page::This,
             key: "0123456789abcdef".repeat(4),
@@ -1304,6 +1461,8 @@ mod tests {
             ("delete", asks),
             ("many", old),
             ("key", this(false)),
+            ("about", about_page(1)),
+            ("about-many", about_page(9)),
             ("new-key", this(true)),
         ];
         for (light, (name, view)) in [false, true]

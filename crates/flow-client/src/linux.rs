@@ -1,6 +1,9 @@
 //! What only Linux clients need.
 
-pub use flow_platform_linux::{host_name, menu, now, private_files::*, sound::Speaker, tray::tell};
+pub use flow_platform_linux::{
+    clipboard::hand_out, host_name, menu, now, private_files::*, sound::Speaker, system_details,
+    tray::open_link, tray::tell,
+};
 
 /// What can decode video here.
 pub const METHODS: &[Method] = &[Method::Vulkan, Method::Vaapi, Method::Software];
@@ -11,7 +14,12 @@ pub const TITLE_BARS: bool = true;
 /// Whether this client can play sound.
 pub const SOUND: bool = true;
 
-use std::sync::Arc;
+use std::{
+    io::{Read, Write},
+    process::{Command, Stdio},
+    sync::Arc,
+    thread,
+};
 
 use flow_core::input::Hands;
 use flow_decode::Method;
@@ -26,6 +34,31 @@ use crate::{hold::Clock, say};
 /// Lets a program of ours go on without the terminal of this one.
 pub fn keep_apart(command: &mut std::process::Command) {
     flow_platform_linux::tray::keep_apart(command);
+}
+
+/// Copies this text. Another program of ours hands it out, so that it stays when this one ends.
+pub fn copy(_: &Window, text: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut command = Command::new(std::env::current_exe()?);
+    keep_apart(&mut command);
+    command.arg("hand-out").stdin(Stdio::piped());
+    let mut program = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    if let Some(mut to) = program.stdin.take() {
+        to.write_all(text.as_bytes())?;
+    }
+    // It says something as soon as the text can be pasted, and nothing if it fails.
+    let mut said = [0];
+    let from = program.stdout.take();
+    let copied = from.is_some_and(|mut from| from.read_exact(&mut said).is_ok());
+    // It ends when something else is copied.
+    thread::spawn(move || program.wait());
+    if copied {
+        Ok(())
+    } else {
+        Err("this desktop does not let us copy".into())
+    }
 }
 
 /// There is no terminal that belongs to this program alone.

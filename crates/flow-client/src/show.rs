@@ -210,6 +210,7 @@ fn play(
         player.method()
     ));
     shared.meter.decodes_with(player.method());
+    shared.meter.has_chip(player.chip());
     if let Wish::Rather(method) = wish
         && method != player.method()
     {

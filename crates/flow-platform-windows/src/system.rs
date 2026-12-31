@@ -56,13 +56,25 @@ pub(crate) fn at(ticks: i64) -> Duration {
     Duration::from_nanos(nanoseconds as u64)
 }
 
+/// What Windows says about itself under this name.
+fn about(name: &str) -> Option<String> {
+    let key = LOCAL_MACHINE.open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+    key.ok()?.get_string(name).ok()
+}
+
+/// As [`system_name`], with the exact version, for a report of a problem.
+pub fn system_details() -> String {
+    match about("CurrentBuildNumber") {
+        Some(build) => format!("{}, build {build}", system_name()),
+        None => system_name(),
+    }
+}
+
 /// What people call this Windows.
 pub fn system_name() -> String {
     // Windows 11 still calls itself 10 in most places. Only this number is different.
-    let key = LOCAL_MACHINE.open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
-    let value = |name| key.as_ref().ok()?.get_string(name).ok();
-    let build = value("CurrentBuildNumber").and_then(|build| build.parse().ok());
-    name_of(build, value("InstallationType").as_deref()).into()
+    let build = about("CurrentBuildNumber").and_then(|build| build.parse().ok());
+    name_of(build, about("InstallationType").as_deref()).into()
 }
 
 fn name_of(build: Option<u32>, kind: Option<&str>) -> &'static str {

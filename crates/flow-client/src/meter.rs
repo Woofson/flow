@@ -64,6 +64,7 @@ struct Numbers {
     /// The host sends one of this many pictures.
     every: u16,
     method: Option<Method>,
+    chip: Option<String>,
     name: Option<String>,
     /// From being shown on the host until it arrived.
     to_here: Recent<Duration>,
@@ -111,6 +112,7 @@ impl Meter {
                 about: None,
                 every: 1,
                 method: None,
+                chip: None,
                 name: None,
                 to_here: Recent::new(PERIOD),
                 capture: Recent::new(PERIOD),
@@ -156,6 +158,16 @@ impl Meter {
 
     pub fn decodes_with(&self, method: Method) {
         self.numbers().method = Some(method);
+    }
+
+    pub fn has_chip(&self, name: &str) {
+        self.numbers().chip = Some(name.into());
+    }
+
+    /// The graphics chip and how it decodes, once that is known.
+    pub fn decoder(&self) -> Option<(String, Method)> {
+        let numbers = self.numbers();
+        Some((numbers.chip.clone()?, numbers.method?))
     }
 
     /// The name comes from the network, so only a short and plain one is shown.

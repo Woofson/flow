@@ -115,6 +115,22 @@ pub fn keep_apart(command: &mut Command) {
     command.process_group(0);
 }
 
+/// Opens this address of the internet in the browser of the user.
+pub fn open_link(link: &str) -> std::io::Result<()> {
+    let mut command = Command::new("xdg-open");
+    keep_apart(&mut command);
+    let quiet = std::process::Stdio::null;
+    command
+        .arg(link)
+        .stdin(quiet())
+        .stdout(quiet())
+        .stderr(quiet());
+    let mut program = command.spawn()?;
+    // Somebody has to ask how it ended, or it stays in the list of programs.
+    std::thread::spawn(move || program.wait());
+    Ok(())
+}
+
 /// Shows a message of this program on the desktop.
 pub fn tell(who: Entry, text: &str) -> Result<(), Error> {
     let options = HashMap::<&str, Variant<'_>>::new();

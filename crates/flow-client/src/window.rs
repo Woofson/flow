@@ -35,7 +35,7 @@ use winit::{
 };
 
 use crate::{
-    Options,
+    Options, about,
     board::Board,
     control::Control,
     identity,
@@ -200,6 +200,8 @@ pub fn open((address, key): (SocketAddr, HostKey), args: Options) -> Result<(), 
         });
     }
     events.run_app(&mut app)?;
+    // It may decode in another way than at the start.
+    about::remember(&app.folder, &app.meter);
     app.settings.close();
 
     // The host puts its screens back at once if we say goodbye.
@@ -346,13 +348,16 @@ impl App {
         let (quit, link) = (self.quit.clone(), self.link.clone());
         let (explain, measures) = (self.fullscreen, self.key_test.is_some());
         let (meter, sound) = (self.meter.clone(), self.sound.clone());
+        let known = meter.clone();
         let (window, from_list) = (self.size.clone(), self.from_list);
         let (machine, machines) = (self.machine, Machines::new(&self.folder));
+        let folder = self.folder.clone();
         let task = self.runtime.spawn(async move {
             // Frames that come before the decoder is open would only be thrown away.
             let (Ok(()), Ok((usual, choice))) = (started.await, wanted.await) else {
                 return;
             };
+            about::remember(&folder, &known);
             let mut offer = vec![Capability::HEVC, Capability::INPUT];
             offer.extend(sound.is_some().then_some(Capability::SOUND));
             let offer = Offer::new(offer);
@@ -370,7 +375,7 @@ impl App {
             if let Some(key) = machine {
                 // Only the settings show it.
                 let can = session.peer.capabilities.contains(&Capability::LIMIT);
-                let _ = machines.limits(key, can);
+                let _ = machines.speaks(key, session.peer.version, can);
             }
             if from_list {
                 start::tell(&start::News::Connected);

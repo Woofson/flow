@@ -18,6 +18,7 @@ use flow_core::{
 };
 use machines::{Machine, Machines, Wants};
 
+mod about;
 mod board;
 mod control;
 mod hold;
@@ -52,7 +53,7 @@ compile_error!("Remote Flow clients run on Linux and Windows only");
 
 #[derive(Parser)]
 #[command(
-    version,
+    version = env!("REMOTE_VERSION"),
     name = "remote-client",
     about = "Remote Client: shows the screen of a host",
     args_conflicts_with_subcommands = true
@@ -82,6 +83,11 @@ enum Command {
     Connect(ConnectArgs),
     /// Open the window with the settings.
     Settings(SettingsArgs),
+    /// Hand out the text from the standard input to everybody who pastes, until something else
+    /// is copied.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    HandOut,
     /// Add the client to the menu of programs, to start it without a terminal.
     AddToMenu,
     /// Remove the client from the menu of programs.
@@ -197,6 +203,8 @@ fn main() -> ExitCode {
     let from_list = matches!(&cli.command, Some(Command::Connect(args)) if args.options.from_list);
     let own_window = matches!(&cli.command, None | Some(Command::Settings(_)));
     let result = match cli.command {
+        #[cfg(target_os = "linux")]
+        Some(Command::HandOut) => hand_out(),
         Some(Command::Key(args)) => identity(args).map(|own| println!("{}", own.fingerprint())),
         Some(Command::Pair(args)) => pair_with(args),
         Some(Command::Machines(args)) => list_machines(args),
@@ -283,6 +291,7 @@ fn add(args: AddArgs) -> Result<(), Box<dyn Error>> {
         icon: None,
         wants: Wants::default(),
         limits: None,
+        protocol: None,
     })?;
     say(&format!("\"{}\" is one of your machines now", machine.name));
     say(&format!("on that machine: remote-host approve {own}"));
@@ -330,6 +339,7 @@ fn meet(folder: &Path, address: SocketAddr, code: &Code) -> Result<Machine, Box<
         icon: None,
         wants: Wants::default(),
         limits: None,
+        protocol: None,
     };
     Machines::new(folder).keep(machine)
 }
@@ -362,6 +372,20 @@ fn identity_in(folder: &Path) -> Result<Identity, Box<dyn Error>> {
         system::create_private_file,
         system::check_private,
     )
+}
+
+/// Says so on the standard output once the text can be pasted.
+#[cfg(target_os = "linux")]
+fn hand_out() -> Result<(), Box<dyn Error>> {
+    use std::io::Read;
+
+    let mut text = String::new();
+    io::stdin().take(1 << 20).read_to_string(&mut text)?;
+    let ready = || {
+        let mut out = io::stdout();
+        let _ = out.write_all(b"\n").and_then(|()| out.flush());
+    };
+    Ok(system::hand_out(text, ready)?)
 }
 
 /// Gives this client another key. The hosts do not know that one.

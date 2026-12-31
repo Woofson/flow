@@ -37,7 +37,7 @@ mod windows;
 
 #[derive(Parser)]
 #[command(
-    version,
+    version = env!("REMOTE_VERSION"),
     name = "remote-host",
     about = "Remote Host: lets other computers use this one"
 )]

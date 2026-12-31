@@ -71,6 +71,12 @@ pub fn of(machine: &Machine) -> &'static [Stroke] {
     }
 }
 
+/// `info`
+pub const INFO: &[Stroke] = &[
+    Ring([12.0, 12.0, 10.0]),
+    Line([12.0, 16.0, 12.0, 12.0]),
+    Line([12.0, 8.0, 12.0, 8.1]),
+];
 /// `key`
 pub const KEY: &[Stroke] = &[
     Stroke::Ring([7.5, 15.5, 5.5]),

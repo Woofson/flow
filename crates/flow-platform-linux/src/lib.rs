@@ -3,6 +3,7 @@
 
 pub mod awake;
 pub mod capture;
+pub mod clipboard;
 pub mod controls;
 mod grip;
 pub mod guard;
@@ -63,6 +64,21 @@ fn every_linux_has_a_name() {
     ] {
         assert_eq!(name_in(about), name);
     }
+}
+
+/// As [`system_name`], with the kernel and the desktop, for a report of a problem.
+pub fn system_details() -> String {
+    let about = rustix::system::uname();
+    let mut text = format!(
+        "{}, kernel {}",
+        system_name(),
+        about.release().to_string_lossy()
+    );
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    if !desktop.is_empty() {
+        text += &format!(", {desktop}");
+    }
+    text
 }
 
 /// The name of this computer.

@@ -11,7 +11,7 @@ use std::{
 
 use flow_core::{identity::Fingerprint, pairing::tidy_name};
 use flow_decode::Method;
-use flow_proto::control::System;
+use flow_proto::control::{System, Version};
 
 use crate::{icons::Icon, size::Choice, system};
 
@@ -34,6 +34,8 @@ pub struct Machine {
     pub wants: Wants,
     /// Whether it can keep the video below a bitrate, once that is known.
     pub limits: Option<bool>,
+    /// The protocol of its host at the last connection.
+    pub protocol: Option<Version>,
 }
 
 /// How the user wants to see a machine.
@@ -182,6 +184,7 @@ impl Machines {
                 Some(used) => Some(used.parse().ok()?),
             };
             let (mut system, mut icon, mut limits) = (None, None, None);
+            let mut protocol = None;
             let mut wants = Wants::default();
             for part in more {
                 match part.split_once('=')? {
@@ -192,6 +195,13 @@ impl Machines {
                     }
                     ("icon", name) => icon = Icon::find(name),
                     ("limits", text) => limits = Some(text == "yes"),
+                    ("protocol", text) => {
+                        let numbers = text.split_once('.');
+                        protocol = numbers.and_then(|(major, minor)| {
+                            let (major, minor) = (major.parse().ok()?, minor.parse().ok()?);
+                            Some(Version { major, minor })
+                        });
+                    }
                     // It may be from a newer version.
                     (name, value) => wants.read(name, value),
                 }
@@ -206,6 +216,7 @@ impl Machines {
                 icon,
                 wants,
                 limits,
+                protocol,
             })
         };
         lines
@@ -229,6 +240,7 @@ impl Machines {
             new.icon = new.icon.or(known.icon);
             new.wants = known.wants.clone();
             new.limits = new.limits.or(known.limits);
+            new.protocol = new.protocol.or(known.protocol);
             if !known.name.is_empty() {
                 new.name = known.name.clone();
             }
@@ -291,12 +303,17 @@ impl Machines {
         self.write(&all)
     }
 
-    /// Remembers whether the machine with this key can keep the video below a bitrate.
-    pub fn limits(&self, key: Fingerprint, can: bool) -> Result<()> {
+    /// Remembers what the host with this key speaks, and whether it can keep the video below a
+    /// bitrate.
+    pub fn speaks(&self, key: Fingerprint, version: Version, limits: bool) -> Result<()> {
         let _turn = self.turn()?;
         let mut all = self.all()?;
         let machine = with_key(&mut all, key)?;
-        if machine.limits.replace(can) == Some(can) {
+        let old = (
+            machine.protocol.replace(version),
+            machine.limits.replace(limits),
+        );
+        if old == (Some(version), Some(limits)) {
             return Ok(());
         }
         self.write(&all)
@@ -333,6 +350,9 @@ impl Machines {
                 } else {
                     "\tlimits=no"
                 };
+            }
+            if let Some(Version { major, minor }) = m.protocol {
+                line += &format!("\tprotocol={major}.{minor}");
             }
             for (name, value) in m.wants.parts() {
                 line += &format!("\t{name}={value}");
@@ -385,6 +405,7 @@ mod tests {
             icon: None,
             wants: Wants::default(),
             limits: None,
+            protocol: None,
         }
     }
 
@@ -438,8 +459,13 @@ mod tests {
             assert_eq!(machines.find("tv").unwrap().wants, kept);
         }
         for can in [true, false] {
-            machines.limits(first.key, can).unwrap();
-            assert_eq!(machines.find("tv").unwrap().limits, Some(can));
+            let version = Version {
+                major: 0,
+                minor: 11,
+            };
+            machines.speaks(first.key, version, can).unwrap();
+            let known = machines.find("tv").unwrap();
+            assert_eq!((known.limits, known.protocol), (Some(can), Some(version)));
         }
         // A new name, a connection and pairing again do not touch them.
         let wants = machines
@@ -450,6 +476,7 @@ mod tests {
         machines.keep(first.clone()).unwrap();
         assert_eq!(machines.find("tv 2").unwrap().wants, wants);
         assert_eq!(machines.find("tv 2").unwrap().limits, Some(false));
+        assert!(machines.find("tv 2").unwrap().protocol.is_some());
         assert_eq!(machines.find("cad").unwrap().wants, Wants::default());
         assert!(
             before.contains(
@@ -466,7 +493,7 @@ mod tests {
         assert!(machines.prefer(first.key, |_| {}).is_err());
         // Nonsense, and what a newer version writes.
         let text = format!(
-            "{} 10.0.0.1:1 a\t\tsize=1x1\tstart=upside-down\tsound=\tdecoder=quantum\tbitrate=0\n",
+            "{} 10.0.0.1:1 a\t\tsize=1x1\tstart=upside-down\tsound=\tdecoder=quantum\tbitrate=0\tprotocol=1\n",
             second.key
         );
         fs::write(folder.join("machines"), text).unwrap();

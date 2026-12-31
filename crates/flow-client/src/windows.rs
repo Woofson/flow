@@ -6,9 +6,10 @@ use flow_core::input::Hands;
 use flow_core::place::Place;
 use flow_decode::Method;
 use flow_encode::nvidia::{Error, Wish, ask_driver};
-use flow_platform_windows::{area, refresh::Refreshes, shortcuts, tray};
+use flow_platform_windows::{area, clipboard, refresh::Refreshes, shortcuts, tray};
 pub use flow_platform_windows::{
-    menu, private_files::*, sound::Speaker, system::host_name, system::now, tray::tell,
+    clipboard::open_link, menu, private_files::*, sound::Speaker, system::host_name, system::now,
+    system::system_details, tray::tell,
 };
 use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
@@ -35,6 +36,14 @@ pub fn keep_apart(command: &mut std::process::Command) {
     tray::keep_apart(command);
     // There may be no terminal that could take it.
     command.stderr(std::process::Stdio::null());
+}
+
+/// Copies this text.
+pub fn copy(window: &Window, text: &str) -> Result<(), Box<dyn std::error::Error>> {
+    match window.window_handle()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Ok(clipboard::copy(handle.hwnd.get(), text)?),
+        _ => Err("this is not a window of Windows".into()),
+    }
 }
 
 /// Closes the terminal that Windows opens for a program that is started with the mouse.
