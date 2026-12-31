@@ -29,6 +29,8 @@ mod linux;
 mod load;
 mod machines;
 mod meter;
+mod settings;
+mod settings_window;
 mod show;
 mod size;
 mod special;
@@ -76,6 +78,8 @@ enum Command {
     Forget(ForgetArgs),
     /// Connect to a host and show its screen.
     Connect(ConnectArgs),
+    /// Open the window with the settings.
+    Settings(KeyArgs),
     /// Add the client to the menu of programs, to start it without a terminal.
     AddToMenu,
     /// Remove the client from the menu of programs.
@@ -180,7 +184,7 @@ struct Options {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let from_list = matches!(&cli.command, Some(Command::Connect(args)) if args.options.from_list);
-    let shows_list = cli.command.is_none();
+    let own_window = matches!(&cli.command, None | Some(Command::Settings(_)));
     let result = match cli.command {
         Some(Command::Key(args)) => identity(args).map(|own| println!("{}", own.fingerprint())),
         Some(Command::Pair(args)) => pair_with(args),
@@ -188,6 +192,10 @@ fn main() -> ExitCode {
         Some(Command::Add(args)) => add(args),
         Some(Command::Forget(args)) => forget(args),
         Some(Command::Connect(args)) => connect(args),
+        Some(Command::Settings(args)) => {
+            let folder = args.folder().map_err(Into::into);
+            folder.and_then(settings_window::run)
+        }
         Some(Command::AddToMenu) => add_to_menu(),
         Some(Command::RemoveFromMenu) => remove_from_menu(),
         None => cli.keys.folder().map_err(Into::into).and_then(start::run),
@@ -198,7 +206,7 @@ fn main() -> ExitCode {
             if from_list {
                 start::tell(&start::News::Failed(e.to_string()));
             }
-            if shows_list {
+            if own_window {
                 // It may come from the menu, and then nobody sees a terminal.
                 let _ = system::tell(system::menu::CLIENT, &format!("This has stopped: {e}"));
             }

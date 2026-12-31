@@ -94,7 +94,8 @@ window shows the code, and what the new machine may do. An installed host asks f
 
 Without a command, `remote-client` opens a window with your machines: a click connects, and "Pair"
 adds a new one. `remote-client add-to-menu` puts it into the menu of programs. The window goes away
-while you are connected, and comes back afterwards.
+while you are connected, and comes back afterwards. The wheel opens the settings, which
+`remote-client settings` does too.
 
 The code works once, for 2 minutes, and ends after 3 wrong tries. Nobody else can use it, not even
 somebody who listens or sits in between. `remote-host pair laptop --may watch` gives the client a
@@ -198,7 +199,7 @@ parts show the sign-in screen.
 
 The toolbar at the top of the window has buttons for the mouse and keyboard, the game mouse,
 keys that do not reach the host in the usual way, the sound, the metrics, the size of the host's
-screen, full screen and for disconnecting. Move the mouse onto a button to
+screen, full screen, the settings and for disconnecting. Move the mouse onto a button to
 read what it does. What you click there never reaches the host.
 
 - Drag it by the dots to move it. The client remembers the place. A middle click on the dots
@@ -222,8 +223,9 @@ opens the Xbox Game Bar unless you remove that. The client cannot catch these tw
   locking needs hyprlock on Linux.
 - **Ctrl+Alt+Shift+L** locks the host too. Hosts that cannot do that get Windows+L instead, which
   only locks a Linux desktop that uses this shortcut.
-- **Ctrl+Alt+Shift+Z** gives the mouse and keyboard back to your own computer. Click in the
-  window to use the host again.
+- **Ctrl+Alt+Shift+Z** gives the mouse and keyboard back to your own computer. Double-click in
+  the window or use the arrow in the toolbar to go back to the host. In the settings, you can change
+  that to one click, or to the toolbar only.
 - **Ctrl+Alt+Shift+M** switches the game mouse on or off. The client notices by itself when a game
   holds the mouse to look around. Use this if it gets that wrong.
 

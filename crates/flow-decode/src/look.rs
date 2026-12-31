@@ -239,6 +239,8 @@ pub struct Artist {
     fonts: Fonts,
     /// What is visible now, because most of it only moves or stays.
     done: Vec<(Piece, Room, Arc<Drawing>)>,
+    /// The theme that they have.
+    light: bool,
 }
 
 impl Artist {
@@ -246,12 +248,17 @@ impl Artist {
         Ok(Self {
             fonts: Fonts::new(),
             done: Vec::new(),
+            light: is_light(),
         })
     }
 
     /// `scale` is how large the desktop wants things to be, usually 1.
     pub fn paint(&mut self, notice: Notice, window: (u32, u32), scale: f32) -> Scene {
         let room = Room::new(window, scale);
+        let light = is_light();
+        if std::mem::replace(&mut self.light, light) != light {
+            self.done.clear();
+        }
         let old = std::mem::take(&mut self.done);
         // The size of what is there, and the drawing.
         let mut make = |piece: Piece, room: Room| {

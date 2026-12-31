@@ -16,7 +16,7 @@ use std::{
 use flow_core::pairing::Code;
 use flow_draw::{
     canvas::{Area, Canvas, Colour, Fonts, Stroke},
-    pen::{Pen, shortened, under},
+    pen::{GEAR, Pen, shortened, under},
     surface::Face,
     theme::*,
 };
@@ -34,7 +34,9 @@ use crate::{
     icons::{self, Icon},
     light,
     machines::{self, Machine, Machines, today},
-    meet, system,
+    meet,
+    settings_window::Opened,
+    system,
 };
 
 const TITLE: &str = "Remote Client";
@@ -195,6 +197,8 @@ enum Spot {
     Icon(Icon),
     /// Switches between light and dark.
     Theme,
+    /// Opens the window with the settings.
+    Settings,
     /// The main button of a page.
     Go,
     /// Asks whether to delete the machine.
@@ -287,6 +291,7 @@ impl View {
                     [(Spot::Machine(machine), card), (Spot::More(machine), more)]
                 };
                 let mut spots: Vec<_> = shown.enumerate().flat_map(row).collect();
+                spots.push((Spot::Settings, button(132.0, 20.0, 32.0)));
                 spots.push((Spot::Theme, button(92.0, 20.0, 32.0)));
                 spots.push((Spot::Pair, button(0.0, 20.0, 84.0)));
                 spots
@@ -349,7 +354,7 @@ impl View {
         let others = self.spots(fonts).into_iter().map(|(spot, _)| spot);
         spots.extend(others.filter(|spot| match spot {
             Spot::Machine(_) | Spot::More(_) => false,
-            Spot::Theme => !arrow,
+            Spot::Theme | Spot::Settings => !arrow,
             _ => true,
         }));
         let now = self.focus.and_then(|f| spots.iter().position(|s| *s == f));
@@ -467,6 +472,7 @@ impl View {
                     let icon = if is_light() { icons::MOON } else { icons::SUN };
                     draw_pick(&mut pen, area, icon, false, hot);
                 }
+                (Spot::Settings, _) => draw_pick(&mut pen, area, &GEAR, false, hot),
                 (Spot::Icon(icon), Page::Edit(edit)) => {
                     let on = edit.icon == Some(icon);
                     draw_pick(&mut pen, area, icon.strokes(), on, hot);
@@ -740,6 +746,7 @@ enum Told {
 
 struct App {
     folder: PathBuf,
+    settings: Opened,
     news: EventLoopProxy<Told>,
     fonts: Fonts,
     view: View,
@@ -764,6 +771,7 @@ pub fn run(folder: PathBuf) -> Result<(), Box<dyn Error>> {
     let events = EventLoop::<Told>::with_user_event().build()?;
     let mut app = App {
         folder,
+        settings: Opened::default(),
         news: events.create_proxy(),
         fonts: Fonts::new(),
         view: View {
@@ -857,6 +865,11 @@ impl App {
                 let picked = light::pick(&screen.window, &self.folder, !is_light(), self.desktop);
                 if let Err(e) = picked {
                     self.complain(&format!("The theme cannot be saved. {e}"));
+                }
+            }
+            Spot::Settings => {
+                if let Err(e) = self.settings.open(&self.folder) {
+                    self.complain(&format!("The settings cannot be opened. {e}"));
                 }
             }
             Spot::Delete => {
@@ -1017,6 +1030,7 @@ impl App {
             return self.redraw();
         }
         self.view.message = None;
+        self.settings.close();
         // Hidden windows still take room on some desktops, so it is a new one later.
         self.away = true;
         self.screen = None;
@@ -1444,6 +1458,7 @@ mod tests {
     /// `FLOW_PICTURES` names a folder for the pictures, to look at them.
     #[test]
     fn every_page_can_be_drawn_in_every_size() {
+        let _turn = light::TURNS.lock().unwrap_or_else(|e| e.into_inner());
         let fonts = Fonts::new();
         let message = |good, text: &str| {
             Some(Message {

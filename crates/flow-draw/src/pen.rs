@@ -28,6 +28,35 @@ pub const CROSS: [Stroke; 2] = [
     Stroke::Line([18.0, 6.0, 6.0, 18.0]),
 ];
 
+/// A wheel with six teeth, for settings.
+pub const GEAR: [Stroke; 25] = [
+    Stroke::Ring([12.0, 12.0, 3.0]),
+    Stroke::Line([9.7, 5.4, 10.0, 2.2]),
+    Stroke::Line([10.0, 2.2, 14.0, 2.2]),
+    Stroke::Line([14.0, 2.2, 14.3, 5.4]),
+    Stroke::Line([14.3, 5.4, 16.6, 6.7]),
+    Stroke::Line([16.6, 6.7, 19.5, 5.4]),
+    Stroke::Line([19.5, 5.4, 21.5, 8.8]),
+    Stroke::Line([21.5, 8.8, 18.9, 10.7]),
+    Stroke::Line([18.9, 10.7, 18.9, 13.3]),
+    Stroke::Line([18.9, 13.3, 21.5, 15.2]),
+    Stroke::Line([21.5, 15.2, 19.5, 18.6]),
+    Stroke::Line([19.5, 18.6, 16.6, 17.3]),
+    Stroke::Line([16.6, 17.3, 14.3, 18.6]),
+    Stroke::Line([14.3, 18.6, 14.0, 21.8]),
+    Stroke::Line([14.0, 21.8, 10.0, 21.8]),
+    Stroke::Line([10.0, 21.8, 9.7, 18.6]),
+    Stroke::Line([9.7, 18.6, 7.4, 17.3]),
+    Stroke::Line([7.4, 17.3, 4.5, 18.6]),
+    Stroke::Line([4.5, 18.6, 2.5, 15.2]),
+    Stroke::Line([2.5, 15.2, 5.1, 13.3]),
+    Stroke::Line([5.1, 13.3, 5.1, 10.7]),
+    Stroke::Line([5.1, 10.7, 2.5, 8.8]),
+    Stroke::Line([2.5, 8.8, 4.5, 5.4]),
+    Stroke::Line([4.5, 5.4, 7.4, 6.7]),
+    Stroke::Line([7.4, 6.7, 9.7, 5.4]),
+];
+
 /// Draws in units of the design.
 pub struct Pen<'a> {
     pub canvas: Canvas,
@@ -132,6 +161,36 @@ impl<'a> Pen<'a> {
             28.0,
             theme().text,
         );
+    }
+
+    /// One of several, of which only one can be on.
+    pub fn radio(&mut self, area: Area, text: &str, on: bool, hot: bool) {
+        if hot {
+            self.fill(area, 6.0, theme().header);
+        }
+        let ring = Area::new(area.left + 6.0, area.top + 5.0, 18.0, 18.0);
+        let (width, edge) = if on {
+            (2.0, theme().amber)
+        } else {
+            (1.0, theme().dim)
+        };
+        self.fill(ring, 9.0, theme().panel);
+        self.border(ring, 9.0, width, edge);
+        if on {
+            let dot = Area::new(ring.left + 5.0, ring.top + 5.0, 8.0, 8.0);
+            self.fill(dot, 4.0, theme().amber);
+        }
+        let words = self.fonts.words(13.0 * self.scale);
+        let place = (area.left + 34.0, area.top);
+        self.write(words, text, place, 28.0, theme().text);
+    }
+
+    /// The same as a button.
+    pub fn choice(&mut self, area: Area, text: &str, on: bool, hot: bool) {
+        self.button(area, text, false, hot);
+        if on {
+            self.border(area, 6.0, 2.0, theme().amber);
+        }
     }
 
     pub fn button(&mut self, area: Area, text: &str, main: bool, hot: bool) {

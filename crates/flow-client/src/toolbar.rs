@@ -530,6 +530,34 @@ mod tests {
         assert_eq!(toolbar.bar().unwrap().at, USUAL);
     }
 
+    /// With "only the toolbar", this is the only way back to the host.
+    #[test]
+    fn a_hidden_toolbar_comes_when_the_mouse_is_given_back() {
+        for small in [false, true] {
+            let mut toolbar = toolbar();
+            toolbar.bar.face.small = small;
+            toolbar.hide(true);
+            assert!(toolbar.bar().is_none());
+            // As the window does it, from a game that holds the mouse.
+            toolbar.update(status(false, true), ROOM);
+            toolbar.call();
+            toolbar.update(status(true, false), ROOM);
+            for _ in 0..3 {
+                toolbar.lost_focus(ROOM);
+                toolbar.update(status(true, false), ROOM);
+                assert!(toolbar.bar().is_some_and(|bar| bar.visible == 1.0));
+            }
+            // Hidden again meanwhile, it comes back when the window explains the way.
+            toolbar.hide(true);
+            assert!(toolbar.bar().is_none());
+            toolbar.call();
+            toolbar.update(status(true, false), ROOM);
+            assert!(toolbar.bar().is_some());
+            toolbar.update(status(false, false), ROOM);
+            assert!(toolbar.bar().is_none());
+        }
+    }
+
     #[test]
     fn a_menu_opens_and_closes() {
         let mut toolbar = toolbar();

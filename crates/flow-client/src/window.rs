@@ -44,6 +44,8 @@ use crate::{
     load::Load,
     meter::Meter,
     say,
+    settings::{self, HandOver},
+    settings_window::Opened,
     show::{Arrived, MOST, Pace, Shared, Size, show},
     size::{Choice, Line, Sizes},
     special::{Specials, Way},
@@ -115,6 +117,8 @@ pub fn open((address, key): (SocketAddr, HostKey), args: Options) -> Result<(), 
     };
     let mut app = App {
         folder: folder.clone(),
+        settings: Opened::default(),
+        light: false,
         sizes: Sizes::new(only, folder.join("size")),
         wishes: Arc::default(),
         specials: Specials::default(),
@@ -172,6 +176,7 @@ pub fn open((address, key): (SocketAddr, HostKey), args: Options) -> Result<(), 
         });
     }
     events.run_app(&mut app)?;
+    app.settings.close();
 
     // The host puts its screens back at once if we say goodbye.
     if let Some(datagrams) = app.link.get() {
@@ -197,6 +202,10 @@ type HostKey = flow_core::identity::Fingerprint;
 struct App {
     /// The settings.
     folder: PathBuf,
+    /// The window for them.
+    settings: Opened,
+    /// Whether the desktop was light when this began.
+    light: bool,
     sizes: Sizes,
     wishes: Arc<Wishes>,
     specials: Specials,
@@ -258,12 +267,13 @@ impl App {
             .with_inner_size(PhysicalSize::new(size.0, size.1))
             .with_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
         let window = Arc::new(events.create_window(system::known_window(about))?);
-        light::dress(&window, &self.folder);
+        self.light = light::dress(&window, &self.folder);
         self.size.set(window.inner_size().into());
         self.size.set_scale(window.scale_factor());
         let pane = Pane::new(window.clone())?;
         self.control = Some(Control::new(&window));
         self.window = Some(window);
+        self.read_settings();
         self.opened = Instant::now();
         let board = self.board.clone();
         if self.toolbar.as_ref().is_some_and(Toolbar::is_hidden) {
@@ -427,6 +437,51 @@ impl App {
         Ok(())
     }
 
+    /// The user may have changed something.
+    fn read_settings(&mut self) {
+        // Without the toolbar, there would be no way at all.
+        let way = match self.toolbar {
+            Some(_) => settings::hand_over(&self.folder),
+            None => HandOver::Click,
+        };
+        if let Some(control) = &mut self.control {
+            control.hand_over(way);
+        }
+        if let Some(window) = &self.window {
+            light::follow(window, &self.folder, self.light);
+        }
+    }
+
+    /// Opens the window with the settings. This computer needs its mouse and keyboard then.
+    fn open_settings(&mut self) {
+        self.release();
+        if let Err(e) = self.settings.open(&self.folder) {
+            let text = format!("The settings cannot be opened: {e}");
+            self.board.say(Tone::Danger, &text, now());
+        }
+    }
+
+    /// Gives the mouse and keyboard back to this computer. False if it has them already.
+    /// The toolbar is there from then on, also if it is hidden: for some users, it is the
+    /// only way back to the host.
+    fn release(&mut self) -> bool {
+        if let Some(toolbar) = &mut self.toolbar {
+            toolbar.call();
+        }
+        self.control.as_mut().is_some_and(Control::give_back)
+    }
+
+    /// Says how the host gets the mouse and keyboard again. That can need the toolbar, which
+    /// the user may have hidden meanwhile.
+    fn explain_hand_over(&mut self) {
+        if let Some(toolbar) = &mut self.toolbar {
+            toolbar.call();
+        }
+        if let Some(control) = &self.control {
+            self.board.say(Tone::Info, control.explain(), now());
+        }
+    }
+
     /// The user does not want this connection any more. The window stays, without video.
     fn disconnect(&mut self) {
         match (self.link.get(), &self.task) {
@@ -561,7 +616,7 @@ impl App {
         } else {
             Tool::Quit
         };
-        for tool in [Tool::Shrink, Tool::Hide, last] {
+        for tool in [Tool::Settings, Tool::Shrink, Tool::Hide, last] {
             add(tool, false);
         }
         (status.free, status.locked) = (free, locked);
@@ -624,6 +679,7 @@ impl App {
             }
             Tool::Stats => self.meter.switch(),
             Tool::FullScreen => self.switch_fullscreen(),
+            Tool::Settings => self.open_settings(),
             Tool::Hide => self.hide_toolbar(true),
             Tool::Disconnect if self.from_list => events.exit(),
             Tool::Disconnect => self.disconnect(),
@@ -705,12 +761,8 @@ impl App {
                 self.hide_toolbar(!hidden);
             }
             _ => {
-                if let Some(toolbar) = &mut self.toolbar {
-                    toolbar.call();
-                }
-                if self.control.as_mut().is_some_and(Control::give_back) {
-                    let text = "Click in the window to use the host's mouse and keyboard again";
-                    self.board.say(Tone::Info, text, now());
+                if self.release() {
+                    self.explain_hand_over();
                 }
             }
         }
@@ -1073,6 +1125,9 @@ impl ApplicationHandler<News> for App {
             }
             WindowEvent::ModifiersChanged(keys) => self.keys = keys.state(),
             WindowEvent::Focused(focused) => {
+                if focused {
+                    self.read_settings();
+                }
                 if let Some(control) = &mut self.control {
                     control.focus(focused);
                 }
@@ -1108,7 +1163,8 @@ impl ApplicationHandler<News> for App {
                     toolbar.moved(position.into(), room, now());
                     self.show_toolbar();
                 }
-                if let Some(control) = self.control.as_ref().filter(|_| !self.on_toolbar()) {
+                let on_toolbar = self.on_toolbar();
+                if let Some(control) = self.control.as_mut().filter(|_| !on_toolbar) {
                     control.place(position.x, position.y);
                 }
                 // This comes very often, and nothing else has changed.
@@ -1131,8 +1187,9 @@ impl ApplicationHandler<News> for App {
                     Press::Pick(_, line) => self.pick_size(line),
                     Press::Done => {}
                     Press::Other => {
-                        if let Some(control) = &mut self.control {
-                            control.button(button, state);
+                        let control = self.control.as_mut();
+                        if control.is_some_and(|c| c.button(button, state, now())) {
+                            self.explain_hand_over();
                         }
                     }
                 }

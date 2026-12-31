@@ -178,7 +178,8 @@ fn paint(mut artist: Artist, stopped: &Receiver<()>, shared: &Shared, scene: &Mu
             stats: stats.clone().filter(|_| !notice.logo),
             ..notice
         };
-        let now = (notice, size.get(), size.scale());
+        let light = flow_draw::theme::is_light();
+        let now = (notice, size.get(), size.scale(), light);
         if before.as_ref() == Some(&now) {
             wait = LOOK;
             continue;

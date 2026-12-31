@@ -10,7 +10,7 @@ use crate::system;
 const FILE: &str = "theme";
 
 /// What the user has picked, if anything.
-fn picked(folder: &Path) -> Option<bool> {
+pub fn picked(folder: &Path) -> Option<bool> {
     match fs::read_to_string(folder.join(FILE)).ok()?.trim() {
         "light" => Some(true),
         "dark" => Some(false),
@@ -21,25 +21,39 @@ fn picked(folder: &Path) -> Option<bool> {
 /// Gives a new window its theme. Returns whether the desktop is light.
 pub fn dress(window: &Window, folder: &Path) -> bool {
     let desktop = system::is_light(window);
-    let picked = picked(folder);
-    if let Some(light) = picked {
-        window.set_theme(Some(theme(light)));
-    }
-    set_light(picked.unwrap_or(desktop));
+    follow(window, folder, desktop);
     desktop
+}
+
+/// The user may have picked another one. Does not ask the desktop, which can take a moment.
+pub fn follow(window: &Window, folder: &Path, desktop: bool) {
+    let picked = picked(folder);
+    window.set_theme(picked.map(theme));
+    set_light(picked.unwrap_or(desktop));
 }
 
 /// The user wants this one. The windows follow the desktop again if that has the same.
 pub fn pick(window: &Window, folder: &Path, light: bool, desktop: bool) -> io::Result<()> {
-    keep(folder, light, desktop)?;
-    window.set_theme((light != desktop).then(|| theme(light)));
-    set_light(light);
+    let other = (light != desktop).then_some(light);
+    choose(window, folder, other, desktop)
+}
+
+/// The user wants this one whatever the desktop has, or the one of the desktop.
+pub fn choose(
+    window: &Window,
+    folder: &Path,
+    light: Option<bool>,
+    desktop: bool,
+) -> io::Result<()> {
+    keep(folder, light)?;
+    window.set_theme(light.map(theme));
+    set_light(light.unwrap_or(desktop));
     Ok(())
 }
 
-fn keep(folder: &Path, light: bool, desktop: bool) -> io::Result<()> {
+fn keep(folder: &Path, light: Option<bool>) -> io::Result<()> {
     let file = folder.join(FILE);
-    if light != desktop {
+    if let Some(light) = light {
         return fs::write(file, if light { "light\n" } else { "dark\n" });
     }
     match fs::remove_file(file) {
@@ -52,17 +66,21 @@ fn theme(light: bool) -> Theme {
     if light { Theme::Light } else { Theme::Dark }
 }
 
+/// Tests that change the theme take turns: it is the same for the whole program.
+#[cfg(test)]
+pub static TURNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
-fn the_choice_stays_until_it_is_the_one_of_the_desktop() {
+fn the_choice_is_remembered() {
     let folder = std::env::temp_dir().join(format!("remote-theme-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
     assert_eq!(picked(&folder), None);
-    keep(&folder, true, false).unwrap();
+    keep(&folder, Some(true)).unwrap();
     assert_eq!(picked(&folder), Some(true));
-    keep(&folder, false, true).unwrap();
+    keep(&folder, Some(false)).unwrap();
     assert_eq!(picked(&folder), Some(false));
-    keep(&folder, true, true).unwrap();
-    keep(&folder, true, true).unwrap();
+    keep(&folder, None).unwrap();
+    keep(&folder, None).unwrap();
     assert_eq!(picked(&folder), None);
     fs::write(folder.join(FILE), "pink").unwrap();
     assert_eq!(picked(&folder), None);

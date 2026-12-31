@@ -1,6 +1,6 @@
 //! Who has the mouse and keyboard: this computer or the host.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use flow_core::input::Hands;
 use flow_decode::fit;
@@ -15,7 +15,11 @@ use winit::{
     window::{CursorGrabMode, CursorIcon, CustomCursor, Window},
 };
 
-use crate::{keys, say, system::Shortcuts};
+use crate::{
+    keys, say,
+    settings::{Clicks, HandOver, Meaning},
+    system::Shortcuts,
+};
 
 /// Touchpads count in pixels. This many are one step of a wheel, as in most programs.
 const PIXELS: f64 = 50.0;
@@ -33,6 +37,11 @@ pub struct Control {
     focused: bool,
     /// The user has not taken the mouse and keyboard back.
     wanted: bool,
+    /// How the host gets them again.
+    way: HandOver,
+    clicks: Clicks,
+    /// Where the mouse is in the window.
+    mouse: (f64, f64),
     /// The mouse is held in the window, for a game.
     locked: bool,
     /// What the mouse looks like on the toolbar, while it is there.
@@ -52,6 +61,9 @@ impl Control {
             game: GameMouse::default(),
             focused: window.has_focus(),
             wanted: true,
+            way: HandOver::default(),
+            clicks: Clicks::default(),
+            mouse: (0.0, 0.0),
             locked: false,
             on_toolbar: None,
             wheel: (0.0, 0.0),
@@ -105,6 +117,16 @@ impl Control {
         self.game.is_on()
     }
 
+    /// How the host gets the mouse and keyboard again, from now on.
+    pub fn hand_over(&mut self, way: HandOver) {
+        self.way = way;
+    }
+
+    /// What the user has to do for that.
+    pub fn explain(&self) -> &'static str {
+        self.way.explain()
+    }
+
     /// The host has the mouse and keyboard again.
     pub fn take(&mut self) {
         self.wanted = true;
@@ -153,6 +175,7 @@ impl Control {
     pub fn give_back(&mut self) -> bool {
         let had = self.is_active();
         self.release();
+        self.clicks.forget();
         self.wanted = false;
         self.apply();
         had
@@ -210,7 +233,8 @@ impl Control {
     }
 
     /// The pointer is here in the window.
-    pub fn place(&self, x: f64, y: f64) {
+    pub fn place(&mut self, x: f64, y: f64) {
+        self.mouse = (x, y);
         if let Some(hands) = self.active().filter(|_| !self.locked)
             && let Some((x, y)) = place(self.picture, self.window.inner_size().into(), (x, y))
         {
@@ -225,10 +249,17 @@ impl Control {
         }
     }
 
-    pub fn button(&mut self, button: MouseButton, state: ElementState) {
+    /// Returns whether to explain how the host gets the mouse again.
+    pub fn button(&mut self, button: MouseButton, state: ElementState, now: Duration) -> bool {
         if self.hands.is_some() && !self.wanted && state.is_pressed() {
-            // This click only says that the host shall have the mouse again.
-            return self.take();
+            // This click only says that the host shall have the mouse again, if at all.
+            let scale = self.window.scale_factor();
+            let clicks = &mut self.clicks;
+            let meaning = clicks.click(self.way, button, self.mouse, scale, now);
+            if meaning == Meaning::HandOver {
+                self.take();
+            }
+            return meaning == Meaning::Explain;
         }
         let button = match button {
             MouseButton::Left => Button::Left,
@@ -236,11 +267,12 @@ impl Control {
             MouseButton::Middle => Button::Middle,
             MouseButton::Back => Button::Back,
             MouseButton::Forward => Button::Forward,
-            MouseButton::Other(_) => return,
+            MouseButton::Other(_) => return false,
         };
         if let Some(hands) = self.active() {
             hands.button(button, state.is_pressed());
         }
+        false
     }
 
     pub fn wheel(&mut self, delta: MouseScrollDelta) {

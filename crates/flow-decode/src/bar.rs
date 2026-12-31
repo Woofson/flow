@@ -3,6 +3,7 @@
 
 use flow_draw::{
     canvas::{Area, Canvas, Fonts, Stroke},
+    pen::GEAR,
     theme::{BLACK, theme},
 };
 
@@ -44,6 +45,8 @@ pub enum Tool {
     /// Opens the menu with the sizes of the host's screen.
     Size,
     FullScreen,
+    /// Opens the window with the settings.
+    Settings,
     Shrink,
     Hide,
     Disconnect,
@@ -261,6 +264,7 @@ impl Bar {
                 (Tool::Size, _) => ("Size of the host's screen", ""),
                 (Tool::FullScreen, false) => ("Full screen", "Ctrl+Alt+Shift+F"),
                 (Tool::FullScreen, true) => ("Leave full screen", "Ctrl+Alt+Shift+F"),
+                (Tool::Settings, _) => ("Settings", ""),
                 (Tool::Shrink, _) => ("Shrink to a button", ""),
                 (Tool::Hide, _) => ("Hide the toolbar", "Ctrl+Alt+Shift+T"),
                 (Tool::Disconnect, _) => ("Disconnect", ""),
@@ -407,6 +411,7 @@ impl Tool {
                 Line([3.0, 16.0, 8.0, 16.0]),
                 Line([8.0, 16.0, 8.0, 21.0]),
             ],
+            (Self::Settings, _) => &GEAR,
             // minimize-2
             (Self::Shrink, _) => &[
                 Line([4.0, 14.0, 10.0, 14.0]),
