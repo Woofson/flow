@@ -381,13 +381,13 @@ fn by_hand(root: &Path, target: &str, inside: &BTreeSet<(&str, &str)>) -> Result
             has("ffmpeg-sys-next"),
             "FFmpeg",
             if windows {
-                "LGPL-3.0-or-later"
+                "LGPL-2.1-or-later"
             } else {
                 "LGPL or GPL"
             },
             "The FFmpeg developers\nhttps://ffmpeg.org",
             if windows {
-                &["FFmpeg-windows.txt", "LGPL-3.0.txt", "GPL-3.0.txt"]
+                &["FFmpeg-windows.txt", "FFmpeg-parts.txt", "LGPL-2.1.txt"]
             } else {
                 &["FFmpeg-linux.txt"]
             },

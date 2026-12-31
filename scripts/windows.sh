@@ -3,9 +3,9 @@
 #
 #   FFMPEG_DIR=DIRECTORY scripts/windows.sh build --release -p flow-client
 #
-# DIRECTORY is an FFmpeg 9.1 build for Windows with `include`, `lib` and `bin`, such as
-# `win64-lgpl-shared` from https://github.com/BtbN/FFmpeg-Builds. The client needs the
-# files `avcodec-*.dll`, `avutil-*.dll` and `swresample-*.dll` from `bin` next to it.
+# DIRECTORY is an FFmpeg 9.1 build for Windows with `include`, `lib` and `bin`, which
+# `scripts/windows-ffmpeg.sh` makes. The client needs the files `avcodec-*.dll` and
+# `avutil-*.dll` from `bin` next to it.
 # Also needs MinGW-w64 and libclang. Building only the host needs no FFmpeg.
 
 set -euo pipefail

@@ -1,3 +1,3 @@
-Remote Client decodes video with FFmpeg. It is not inside the program, but in files of its own beside it: avcodec, avutil and swresample. You may replace them with your own build of the same version.
+Remote Client decodes video with FFmpeg 9.1. It is not inside the program, but in files of its own beside it: avcodec and avutil. You may replace them with your own build of the same version.
 
-Copyright (c) 2000-2026 the FFmpeg developers. The source code is at https://ffmpeg.org, and the build comes from https://github.com/BtbN/FFmpeg-Builds (the one under the LGPL). That build has other libraries inside, which are listed there.
+Copyright (c) 2000-2026 the FFmpeg developers. We have not changed the source code, which is at https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz. Only the decoder for HEVC is built, under the LGPL version 2.1 or later, and no other library is inside, except for the runtimes of MinGW-w64 and GCC, which are in this list too. scripts/windows-ffmpeg.sh in the source code of Remote builds the same files again.

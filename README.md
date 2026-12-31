@@ -313,6 +313,8 @@ administrator, or install it. Your own screens go dark while it records and come
 
 Programs for Windows are built on Linux, with MinGW-w64. `scripts/windows.sh` says what the
 client needs for that, and which files of FFmpeg have to be next to `remote-client.exe`.
+`scripts/windows-ffmpeg.sh` builds those, with nothing inside but the decoder for HEVC, and
+`scripts/windows-package.sh` makes a zip file with an installer for both programs.
 
 ## Safety
 
