@@ -16,13 +16,12 @@ use flow_core::{identity::Fingerprint, pairing::Code};
 use flow_draw::{
     canvas::{Area, Canvas, Colour, Fonts},
     pen::{GEAR, Pen, shortened, under},
-    surface::Face,
+    surface::{Face, Pressed},
     theme::*,
 };
 use flow_proto::control::System;
 use winit::{
     application::ApplicationHandler,
-    dpi::LogicalSize,
     event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{Key, ModifiersState, NamedKey},
@@ -33,7 +32,7 @@ use crate::{
     icons, light,
     machines::{self, Machine, Machines, NO_ADDRESS, label, today},
     meet,
-    settings_window::Opened,
+    settings_window::{self, open_window},
     system,
 };
 
@@ -55,8 +54,6 @@ const REFRESH: Duration = Duration::from_secs(30);
 const LONGEST: u64 = 2000;
 /// The second half of a double click is not for the page that has just appeared.
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
-/// How often to look for changes while the settings are open.
-const LOOK: Duration = Duration::from_millis(500);
 
 /// What the program with the picture says, one line each.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -607,20 +604,21 @@ enum Told {
     System(Machine, System),
     /// The window with the picture is closed.
     Back(Machine, Result<(), End>),
+    /// The settings are closed.
+    Settled(Result<(), String>),
     /// The try with this number has ended.
     Paired(usize, Result<Machine, String>),
 }
 
 struct App {
     folder: PathBuf,
-    settings: Opened,
     news: EventLoopProxy<Told>,
     fonts: Fonts,
     view: View,
     screen: Option<Face>,
     /// Whether the desktop is light.
     desktop: bool,
-    /// The picture of a machine has the desktop, so this window is away.
+    /// The picture of a machine or the settings are open, so this window is away.
     away: bool,
     /// Counts the tries to pair.
     tries: usize,
@@ -628,8 +626,6 @@ struct App {
     held: ModifiersState,
     /// When a click has opened another page.
     turned: Option<Instant>,
-    /// When it last looked for changes.
-    looked: Instant,
     error: Option<Box<dyn Error>>,
 }
 
@@ -640,7 +636,6 @@ pub fn run(folder: PathBuf) -> Result<(), Box<dyn Error>> {
     let events = EventLoop::<Told>::with_user_event().build()?;
     let mut app = App {
         folder,
-        settings: Opened::default(),
         news: events.create_proxy(),
         fonts: Fonts::new(),
         view: View {
@@ -659,7 +654,6 @@ pub fn run(folder: PathBuf) -> Result<(), Box<dyn Error>> {
         mouse: (0.0, 0.0),
         held: ModifiersState::empty(),
         turned: None,
-        looked: Instant::now(),
         error: None,
     };
     app.load();
@@ -703,6 +697,11 @@ impl App {
         }
     }
 
+    fn point(&mut self, mouse: (f64, f64)) {
+        let screen = self.screen.as_mut();
+        self.mouse = screen.map_or(mouse, |screen| screen.point(mouse));
+    }
+
     fn under_mouse(&self) -> Option<Spot> {
         let screen = self.screen.as_ref()?;
         let place = under(self.mouse, screen.size(), (WIDTH, HEIGHT), screen.scale());
@@ -732,38 +731,27 @@ impl App {
         self.redraw();
     }
 
-    /// Opens them, at this machine if there is one.
+    /// Opens them, at this machine if there is one. This window is away meanwhile, so that there
+    /// is one at a time, and only one way back.
     fn open_settings(&mut self, machine: Option<Fingerprint>) {
-        if let Err(e) = self.settings.open(&self.folder, machine) {
-            self.complain(&format!("The settings cannot be opened. {e}"));
+        let (folder, news) = (self.folder.clone(), self.news.clone());
+        let started = thread::Builder::new()
+            .name("settings".into())
+            .spawn(move || {
+                let ended = settings_window::start(&folder, machine);
+                let result = match ended.and_then(|mut program| program.wait()) {
+                    Ok(status) if status.success() => Ok(()),
+                    Ok(_) => Err("The settings have stopped by themselves".into()),
+                    Err(e) => Err(format!("The settings cannot be opened. {e}")),
+                };
+                let _ = news.send_event(Told::Settled(result));
+            });
+        if let Err(e) = started {
+            return self.complain(&sentence(&e.to_string()));
         }
-        // The second half of a double click would open them again.
-        self.turned = Some(Instant::now());
-    }
-
-    /// The settings are another program, which may have changed something.
-    fn refresh(&mut self) {
-        self.looked = Instant::now();
-        if let Some(screen) = &self.screen
-            && light::picked(&self.folder).unwrap_or(self.desktop) != is_light()
-        {
-            light::follow(&screen.window, &self.folder, self.desktop);
-            self.redraw();
-        }
-        // Whoever cannot read the list has said so already.
-        let Ok(mut all) = Machines::new(&self.folder).all() else {
-            return;
-        };
-        sort(&mut all);
-        if all != self.view.machines {
-            self.view.machines = all;
-            let last = self.view.machines.len().saturating_sub(1);
-            self.view.first = self.view.first.min(last);
-            if self.view.page == Page::List {
-                self.view.focus = None;
-            }
-            self.redraw();
-        }
+        self.view.message = None;
+        self.away = true;
+        self.screen = None;
     }
 
     fn turn(&mut self, page: Page, focus: Option<Spot>) {
@@ -873,7 +861,6 @@ impl App {
             return self.redraw();
         }
         self.view.message = None;
-        self.settings.close();
         // Hidden windows still take room on some desktops, so it is a new one later.
         self.away = true;
         self.screen = None;
@@ -908,13 +895,9 @@ impl App {
     }
 
     fn create(&mut self, events: &ActiveEventLoop) -> Result<(), Box<dyn Error>> {
-        let about = Window::default_attributes()
-            .with_title(TITLE)
-            .with_inner_size(LogicalSize::new(WIDTH, HEIGHT))
-            .with_resizable(false);
-        let window = events.create_window(system::known_window(about))?;
-        self.desktop = light::dress(&window, &self.folder);
-        let screen = Face::new(events, window)?;
+        let about = Window::default_attributes().with_resizable(false);
+        let screen = open_window(events, about, TITLE, (WIDTH, HEIGHT), &self.folder)?;
+        self.desktop = light::dress(&screen.window, &self.folder);
         // The menu of Windows starts programs minimized, to hide their terminals.
         screen.window.set_minimized(false);
         screen.window.focus_window();
@@ -979,6 +962,19 @@ impl ApplicationHandler<Told> for App {
                 self.view.now = today();
                 self.open(events);
             }
+            Told::Settled(result) => {
+                self.away = false;
+                // The list is where the user left it.
+                let first = self.view.first;
+                self.load();
+                let last = self.view.machines.len().saturating_sub(1);
+                self.view.first = first.min(last);
+                if let Err(why) = result {
+                    self.complain(&why);
+                }
+                self.view.now = today();
+                self.open(events);
+            }
             Told::Paired(number, result) if number == self.tries => {
                 self.paired(result);
                 self.redraw();
@@ -1015,7 +1011,6 @@ impl ApplicationHandler<Told> for App {
                 if let Some(screen) = &self.screen {
                     self.desktop = light::dress(&screen.window, &self.folder);
                 }
-                self.refresh();
                 self.redraw();
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.redraw(),
@@ -1026,13 +1021,13 @@ impl ApplicationHandler<Told> for App {
                 ..
             } if event.state == ElementState::Pressed => self.key(&event),
             WindowEvent::CursorMoved { position, .. } => {
-                self.mouse = (position.x, position.y);
+                self.point((position.x, position.y));
                 if self.under_mouse() != self.view.under_mouse {
                     self.redraw();
                 }
             }
             WindowEvent::CursorLeft { .. } => {
-                self.mouse = (-1.0, -1.0);
+                self.point((-1.0, -1.0));
                 self.redraw();
             }
             WindowEvent::MouseWheel { delta, .. } if self.view.page == Page::List => {
@@ -1050,6 +1045,11 @@ impl ApplicationHandler<Told> for App {
                 button: MouseButton::Left,
                 ..
             } => {
+                match self.screen.as_ref().and_then(Face::press) {
+                    Some(Pressed::Close) => return events.exit(),
+                    Some(Pressed::Moves) => return,
+                    None => {}
+                }
                 if self.turned.is_some_and(|at| at.elapsed() < DOUBLE_CLICK) {
                     return;
                 }
@@ -1077,14 +1077,7 @@ impl ApplicationHandler<Told> for App {
             self.view.now = now;
             self.redraw();
         }
-        let mut wait = REFRESH;
-        if self.settings.is_open() {
-            wait = LOOK;
-            if self.looked.elapsed() >= LOOK {
-                self.refresh();
-            }
-        }
-        events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + wait));
+        events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + REFRESH));
     }
 }
 

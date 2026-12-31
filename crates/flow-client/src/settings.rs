@@ -13,6 +13,7 @@ use crate::system;
 
 const FILE: &str = "settings";
 const HAND_OVER: &str = "hand-over";
+const TITLE_BAR: &str = "title-bar";
 
 /// How the host gets the mouse and keyboard again, after the user has taken them back.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43,8 +44,31 @@ impl HandOver {
                 "Double-click in the window to use the host's mouse and keyboard again"
             }
             Self::Toolbar => {
-                "Click the arrow in the toolbar to use the host's mouse and keyboard again"
+                "Click the pointer in the toolbar to use the host's mouse and keyboard again"
             }
+        }
+    }
+}
+
+/// Whether windows have a title bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TitleBar {
+    /// If the desktop gives them one.
+    #[default]
+    Desktop,
+    /// We draw it ourselves, except above the picture of a host, which has the toolbar.
+    Always,
+    Never,
+}
+
+impl TitleBar {
+    pub const ALL: [Self; 3] = [Self::Desktop, Self::Always, Self::Never];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop",
+            Self::Always => "always",
+            Self::Never => "never",
         }
     }
 }
@@ -52,31 +76,49 @@ impl HandOver {
 /// What the user has chosen. Without a file, or with one that nobody understands, it is
 /// the usual.
 pub fn hand_over(folder: &Path) -> HandOver {
+    let value = read(folder, HAND_OVER);
+    let mut all = HandOver::ALL.into_iter();
+    all.find(|way| way.name() == value).unwrap_or_default()
+}
+
+pub fn keep_hand_over(folder: &Path, way: HandOver) -> io::Result<()> {
+    keep(folder, HAND_OVER, way.name())
+}
+
+pub fn title_bar(folder: &Path) -> TitleBar {
+    let value = read(folder, TITLE_BAR);
+    let mut all = TitleBar::ALL.into_iter();
+    let found = all.find(|bar| system::TITLE_BARS && bar.name() == value);
+    found.unwrap_or_default()
+}
+
+pub fn keep_title_bar(folder: &Path, bar: TitleBar) -> io::Result<()> {
+    keep(folder, TITLE_BAR, bar.name())
+}
+
+/// The value with this name, or nothing.
+fn read(folder: &Path, name: &str) -> String {
     let text = fs::read_to_string(folder.join(FILE)).unwrap_or_default();
     let mut values = text.lines().filter_map(|line| line.split_once('='));
-    let value = values.find(|(name, _)| *name == HAND_OVER);
-    let known = |(_, value): (&str, &str)| {
-        let mut all = HandOver::ALL.into_iter();
-        all.find(|way| way.name() == value.trim())
-    };
-    value.and_then(known).unwrap_or_default()
+    let value = values.find(|(other, _)| *other == name);
+    value.map_or_else(String::new, |(_, value)| value.trim().into())
 }
 
 /// Each line has a name and a value. Those of newer versions stay.
-pub fn keep_hand_over(folder: &Path, way: HandOver) -> io::Result<()> {
+fn keep(folder: &Path, name: &str, value: &str) -> io::Result<()> {
     let file = folder.join(FILE);
     let old = match fs::read_to_string(&file) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e),
     };
-    let ours = |line: &&str| line.split_once('=').is_some_and(|(n, _)| n == HAND_OVER);
+    let ours = |line: &&str| line.split_once('=').is_some_and(|(n, _)| n == name);
     let mut text = String::new();
     for line in old.lines().filter(|line| !ours(line)) {
         text += line;
         text.push('\n');
     }
-    text += &format!("{HAND_OVER}={}\n", way.name());
+    text += &format!("{name}={value}\n");
     // Another program may read it at any time.
     let new = folder.join("settings.new");
     let _ = fs::remove_file(&new);
@@ -221,5 +263,27 @@ mod tests {
         let mut clicks = Clicks::default();
         let meaning = clicks.click(HandOver::Click, LEFT, (0.0, 0.0), 1.0, ms(0));
         assert_eq!(meaning, Meaning::HandOver);
+    }
+
+    #[test]
+    fn title_bars_are_remembered_beside_the_rest() {
+        let folder = std::env::temp_dir().join(format!("remote-title-bar-{}", std::process::id()));
+        system::create_private_folder(&folder).unwrap();
+        assert_eq!(title_bar(&folder), TitleBar::Desktop);
+        keep_hand_over(&folder, HandOver::Toolbar).unwrap();
+        for bar in TitleBar::ALL {
+            keep_title_bar(&folder, bar).unwrap();
+            // Windows gives every window one, whatever the file says.
+            let counts = if system::TITLE_BARS {
+                bar
+            } else {
+                TitleBar::Desktop
+            };
+            assert_eq!(title_bar(&folder), counts);
+            assert_eq!(hand_over(&folder), HandOver::Toolbar);
+        }
+        fs::write(folder.join(FILE), "title-bar=pink\n").unwrap();
+        assert_eq!(title_bar(&folder), TitleBar::Desktop);
+        fs::remove_dir_all(&folder).unwrap();
     }
 }

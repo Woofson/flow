@@ -13,8 +13,8 @@ use std::{
 use flow_core::identity::Fingerprint;
 use flow_draw::{
     canvas::{Area, Canvas, Fonts, Stroke},
-    pen::{CROSS, GEAR, Pen, shortened, under},
-    surface::Face,
+    pen::{BACK, GEAR, Pen, shortened, under},
+    surface::{self, Face, Pressed},
     theme::*,
 };
 use winit::{
@@ -23,14 +23,14 @@ use winit::{
     event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{Key, ModifiersState, NamedKey},
-    window::{CursorIcon, Window, WindowId},
+    window::{CursorIcon, Window, WindowAttributes, WindowId},
 };
 
 use crate::{
     icons::{self, Icon},
     light,
     machines::{self, Machine, Machines, NO_ADDRESS, label},
-    settings::{self, HandOver},
+    settings::{self, HandOver, TitleBar},
     size::{self, Choice},
     start::sentence,
     system,
@@ -57,6 +57,8 @@ const TOP: f32 = 56.0;
 const MESSAGE: f32 = 552.0;
 const MESSAGE_LEFT: f32 = LEFT + 100.0;
 const WAYS: f32 = 156.0;
+/// The second part of the page about the appearance.
+const TITLE_BARS: f32 = 176.0;
 /// The parts of the page of a machine.
 const FIELDS: f32 = 88.0;
 const ICONS: f32 = 152.0;
@@ -68,42 +70,38 @@ const ANSWERS: f32 = 220.0;
 /// The second half of a double click is not for the page that has just appeared.
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 
-const HAND_OVER: &str = "Ctrl+Alt+Shift+Z or the arrow in the toolbar takes them back from the \
+const HAND_OVER: &str = "Ctrl+Alt+Shift+Z or the pointer in the toolbar takes them back from the \
                          host. The host gets them again with:";
+const BARS_NOTE: &str = "\"Always\" is for desktops without title bars. Machines and the settings \
+                         get one then. The picture of a machine has the toolbar for that.";
 const WANTS_NOTE: &str = "Screen, sound and video count from the next connection. The toolbar \
                           can change the size of the screen at any time.";
 
-/// The settings window that this program has opened, if any.
+/// Starts the program with the settings, at the page of this machine if there is one.
+pub fn start(folder: &Path, machine: Option<Fingerprint>) -> io::Result<Child> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command.args(["settings", "--settings"]).arg(folder);
+    if let Some(key) = machine {
+        command.args(["--machine", &key.to_string()]);
+    }
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    system::keep_apart(&mut command);
+    command.spawn()
+}
+
+/// The settings window that belongs to the picture of a host, if it is open.
 #[derive(Default)]
 pub struct Opened {
     program: Option<Child>,
 }
 
 impl Opened {
-    /// Opens it, at this machine if there is one. A window that is open already may be behind
-    /// something, so a new one takes its place. At most, that loses a name or an address that
-    /// nobody has saved.
-    pub fn open(&mut self, folder: &Path, machine: Option<Fingerprint>) -> io::Result<()> {
+    /// Opens it. A window that is open already may be behind something, so a new one takes its
+    /// place. At most, that loses a name or an address that nobody has saved.
+    pub fn open(&mut self, folder: &Path) -> io::Result<()> {
         self.close();
-        let mut command = Command::new(std::env::current_exe()?);
-        command.args(["settings", "--settings"]).arg(folder);
-        if let Some(key) = machine {
-            command.args(["--machine", &key.to_string()]);
-        }
-        command.stdin(Stdio::null()).stdout(Stdio::null());
-        system::keep_apart(&mut command);
-        self.program = Some(command.spawn()?);
+        self.program = Some(start(folder, None)?);
         Ok(())
-    }
-
-    /// Also true once after the user has closed it: something may have changed until then.
-    pub fn is_open(&mut self) -> bool {
-        let was_open = self.program.is_some();
-        let ended = |program: &mut Child| !matches!(program.try_wait(), Ok(None));
-        if self.program.as_mut().is_some_and(ended) {
-            self.program = None;
-        }
-        was_open
     }
 
     pub fn close(&mut self) {
@@ -137,6 +135,7 @@ enum Spot {
     Way(HandOver),
     /// Light or not, or like the desktop.
     Theme(Option<bool>),
+    TitleBar(TitleBar),
     Name,
     Address,
     /// Saves the name and the address.
@@ -149,7 +148,8 @@ enum Spot {
     /// Deletes it.
     Really,
     Keep,
-    Close,
+    /// Closes the window. What was there before comes back.
+    Back,
 }
 
 /// A machine, and what the user has typed about it. That stays while other pages are open.
@@ -182,6 +182,7 @@ struct View {
     way: HandOver,
     /// What the user has picked: light or not, or like the desktop.
     light: Option<bool>,
+    title_bar: TitleBar,
     /// The size of the screens of machines without a choice.
     usual: Choice,
     machines: Vec<Edit>,
@@ -317,6 +318,12 @@ impl View {
                     let area = Area::new(left, FIELDS + 24.0, wide - GAP, 36.0);
                     spots.push((Spot::Theme(light), area));
                 }
+                let bars = TitleBar::ALL.into_iter().filter(|_| system::TITLE_BARS);
+                for (at, bar) in bars.enumerate() {
+                    let left = LEFT + at as f32 * wide;
+                    let area = Area::new(left, TITLE_BARS + 24.0, wide - GAP, 36.0);
+                    spots.push((Spot::TitleBar(bar), area));
+                }
             }
             Page::Machine(_) if self.asks => spots.extend([
                 (Spot::Really, Area::new(LEFT, ANSWERS, 84.0, 32.0)),
@@ -341,7 +348,7 @@ impl View {
                 spots.push((Spot::Delete, Area::new(LEFT, 556.0, 84.0, 32.0)));
             }
         }
-        spots.push((Spot::Close, Area::new(WIDTH - 36.0, 7.0, 28.0, 28.0)));
+        spots.push((Spot::Back, Area::new(8.0, 7.0, 28.0, 28.0)));
         spots
     }
 
@@ -410,6 +417,12 @@ impl View {
                 draw_title(&mut pen, "Appearance");
                 let words = fonts.words(13.0 * scale);
                 pen.write(words, "Theme", (LEFT, FIELDS), LINE, theme().text);
+                if system::TITLE_BARS {
+                    let place = (LEFT, TITLE_BARS);
+                    pen.write(words, "Title bar", place, LINE, theme().text);
+                    let place = (LEFT, TITLE_BARS + 70.0);
+                    pen.paragraph(BARS_NOTE, place, INNER, theme().muted);
+                }
             }
             Page::Machine(_) => {
                 if let Some(edit) = self.edit() {
@@ -452,10 +465,10 @@ impl View {
         pen.fill(line, 0.0, theme().border);
         let line = Area::new(0.0, BAR - 1.0, WIDTH, 1.0);
         pen.fill(line, 0.0, theme().border);
-        let logo = pen.place(Area::new(14.0, 9.0, 24.0, 24.0));
+        let logo = pen.place(Area::new(46.0, 9.0, 24.0, 24.0));
         pen.canvas.logo(logo);
         let titles = fonts.titles(14.0 * scale);
-        pen.write(titles, "Settings", (48.0, 0.0), BAR, theme().text);
+        pen.write(titles, "Settings", (80.0, 0.0), BAR, theme().text);
         let words = fonts.words(12.0 * scale);
         let title = match self.machines.len() {
             0 => "No machines yet",
@@ -499,6 +512,14 @@ impl View {
                 };
                 pen.choice(area, text, self.light == light, hot);
             }
+            (Spot::TitleBar(bar), _) => {
+                let text = match bar {
+                    TitleBar::Desktop => "Like the desktop",
+                    TitleBar::Always => "Always",
+                    TitleBar::Never => "Never",
+                };
+                pen.choice(area, text, self.title_bar == bar, hot);
+            }
             (Spot::Name, Some(edit)) => {
                 pen.field(area, fonts.words(14.0 * scale), &edit.name, focus);
             }
@@ -523,12 +544,12 @@ impl View {
             (Spot::Delete, _) => pen.button(area, "Delete", false, hot),
             (Spot::Really, _) => pen.button(area, "Delete", true, hot),
             (Spot::Keep, _) => pen.button(area, "Keep", false, hot),
-            (Spot::Close, _) => {
+            (Spot::Back, _) => {
                 if hot {
                     pen.fill(area, 6.0, theme().active);
                 }
-                let colour = if hot { theme().red } else { theme().muted };
-                pen.strokes(&CROSS, (area.left + 6.0, area.top + 6.0), 16.0, colour);
+                let colour = if hot { theme().text } else { theme().muted };
+                pen.strokes(&BACK, (area.left + 6.0, area.top + 6.0), 16.0, colour);
             }
             // Only machines have them.
             (Spot::Name | Spot::Address | Spot::Save | Spot::Icon(_) | Spot::Want(_), None) => {}
@@ -599,6 +620,26 @@ struct App {
     error: Option<Box<dyn Error>>,
 }
 
+/// Opens a window with this room for its design, and with the title bar that the user wants.
+pub fn open_window(
+    events: &ActiveEventLoop,
+    about: WindowAttributes,
+    title: &str,
+    (width, height): (f32, f32),
+    folder: &Path,
+) -> Result<Face, Box<dyn Error>> {
+    let bar = settings::title_bar(folder);
+    let ours = bar == TitleBar::Always;
+    let height = if ours { height + surface::BAR } else { height };
+    let about = about
+        .with_title(title)
+        .with_inner_size(LogicalSize::new(width, height))
+        .with_decorations(bar == TitleBar::Desktop);
+    let window = events.create_window(system::known_window(about))?;
+    let face = Face::new(events, window)?;
+    Ok(if ours { face.with_bar(title) } else { face })
+}
+
 /// Shows the settings until the user closes the window. Begins with this machine, if it is on
 /// the list.
 pub fn run(folder: PathBuf, machine: Option<Fingerprint>) -> Result<(), Box<dyn Error>> {
@@ -630,6 +671,7 @@ impl App {
     fn load(&mut self) {
         self.view.way = settings::hand_over(&self.folder);
         self.view.light = light::picked(&self.folder);
+        self.view.title_bar = settings::title_bar(&self.folder);
         self.view.usual = size::usual(&self.folder);
         match self.machines().all() {
             Ok(all) => self.view.update(all),
@@ -652,18 +694,19 @@ impl App {
     }
 
     fn create(&mut self, events: &ActiveEventLoop) -> Result<(), Box<dyn Error>> {
-        let about = Window::default_attributes()
-            .with_title(TITLE)
-            .with_inner_size(LogicalSize::new(WIDTH, HEIGHT))
-            .with_resizable(false);
-        let window = events.create_window(system::known_window(about))?;
-        let screen = Face::new(events, window)?;
+        let about = Window::default_attributes().with_resizable(false);
+        let screen = open_window(events, about, TITLE, (WIDTH, HEIGHT), &self.folder)?;
         screen.window.set_minimized(false);
         screen.window.focus_window();
         self.screen = Some(screen);
         self.dress();
         self.redraw();
         Ok(())
+    }
+
+    fn point(&mut self, mouse: (f64, f64)) {
+        let screen = self.screen.as_mut();
+        self.mouse = screen.map_or(mouse, |screen| screen.point(mouse));
     }
 
     fn under_mouse(&self) -> Option<Spot> {
@@ -692,7 +735,7 @@ impl App {
     fn pick(&mut self, spot: Spot, events: &ActiveEventLoop) {
         let key = self.view.edit().map(|edit| edit.machine.key);
         let saved = match (spot, key, &self.screen) {
-            (Spot::Close, ..) => return events.exit(),
+            (Spot::Back, ..) => return events.exit(),
             (Spot::Page(page), ..) => {
                 self.view.turn(page);
                 return self.redraw();
@@ -725,6 +768,23 @@ impl App {
             (Spot::Way(way), ..) => settings::keep_hand_over(&self.folder, way).map_err(Into::into),
             (Spot::Theme(light), _, Some(screen)) => {
                 light::choose(&screen.window, &self.folder, light, self.desktop).map_err(Into::into)
+            }
+            (Spot::TitleBar(bar), ..) => {
+                let before = settings::title_bar(&self.folder);
+                let saved = settings::keep_title_bar(&self.folder, bar);
+                if saved.is_ok() && bar != before {
+                    self.load();
+                    // Only a new window has another title bar.
+                    self.screen = None;
+                    self.mouse = (-1.0, -1.0);
+                    self.held = ModifiersState::empty();
+                    if let Err(e) = self.create(events) {
+                        self.error = Some(e);
+                        events.exit();
+                    }
+                    return;
+                }
+                saved.map_err(Into::into)
             }
             (Spot::Icon(icon), Some(key), _) => self.machines().pick_icon(key, icon),
             (Spot::Want(want), Some(key), _) => {
@@ -824,7 +884,11 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // Something may still come from a window that is gone.
+        if self.screen.as_ref().is_none_or(|s| s.window.id() != id) {
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::RedrawRequested => {
@@ -850,13 +914,13 @@ impl ApplicationHandler for App {
                 ..
             } if event.state == ElementState::Pressed => self.key(&event, events),
             WindowEvent::CursorMoved { position, .. } => {
-                self.mouse = (position.x, position.y);
+                self.point((position.x, position.y));
                 if self.under_mouse() != self.view.under_mouse {
                     self.redraw();
                 }
             }
             WindowEvent::CursorLeft { .. } => {
-                self.mouse = (-1.0, -1.0);
+                self.point((-1.0, -1.0));
                 self.redraw();
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -874,6 +938,11 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } => {
+                match self.screen.as_ref().and_then(Face::press) {
+                    Some(Pressed::Close) => return events.exit(),
+                    Some(Pressed::Moves) => return,
+                    None => {}
+                }
                 if self.asked.is_some_and(|at| at.elapsed() < DOUBLE_CLICK) {
                     return;
                 }
@@ -1005,6 +1074,7 @@ mod tests {
         assert!(theme + 8.0 < (INNER + GAP) / 3.0 - GAP);
         let lines = |text: &str| fonts.words(13.0).wrap(text, INNER, 99).len() as f32;
         assert!(FIELDS + lines(HAND_OVER) * LINE <= WAYS);
+        assert!(TITLE_BARS + 70.0 + lines(BARS_NOTE) * LINE <= MESSAGE);
         assert!(NOTE + lines(WANTS_NOTE) * LINE <= KEY);
         assert!(fonts.numbers(12.0).width(&"0".repeat(64)) + 34.0 <= INNER);
         for name in ["W".repeat(64), "WWWW ".repeat(12), String::new()] {

@@ -104,7 +104,8 @@ name and says what it may do.
 The settings have a list at the left: mouse and keyboard, appearance, and each of your machines. The
 three dots beside a machine open them at its page, which has everything about it: its name, address
 and icon, the size of its screen, full screen, where its sound plays, how the video is decoded, and
-a button to delete it. What you say in the terminal comes before these.
+a button to delete it. The arrow at the top left goes back. What you say in the terminal comes before
+these.
 
 The windows are light or dark like your desktop, and the button with the sun or moon switches. In a
 terminal, `remote-client machines` lists the machines and `remote-client forget NAME` deletes one.
@@ -201,8 +202,8 @@ parts show the sign-in screen.
 
 The toolbar at the top of the window has buttons for the mouse and keyboard, the game mouse,
 keys that do not reach the host in the usual way, the sound, the metrics, the size of the host's
-screen, full screen, the settings and for disconnecting. Move the mouse onto a button to
-read what it does. What you click there never reaches the host.
+screen, full screen, the settings, and an arrow that disconnects and goes back to your machines.
+Move the mouse onto a button to read what it does. What you click there never reaches the host.
 
 - Drag it by the dots to move it. The client remembers the place. A middle click on the dots
   puts it back in the middle of the top.
@@ -226,7 +227,7 @@ opens the Xbox Game Bar unless you remove that. The client cannot catch these tw
 - **Ctrl+Alt+Shift+L** locks the host too. Hosts that cannot do that get Windows+L instead, which
   only locks a Linux desktop that uses this shortcut.
 - **Ctrl+Alt+Shift+Z** gives the mouse and keyboard back to your own computer. Double-click in
-  the window or use the arrow in the toolbar to go back to the host. In the settings, you can change
+  the window or use the pointer in the toolbar to go back to the host. In the settings, you can change
   that to one click, or to the toolbar only.
 - **Ctrl+Alt+Shift+M** switches the game mouse on or off. The client notices by itself when a game
   holds the mouse to look around. Use this if it gets that wrong.

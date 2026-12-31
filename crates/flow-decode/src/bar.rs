@@ -3,7 +3,7 @@
 
 use flow_draw::{
     canvas::{Area, Canvas, Fonts, Stroke},
-    pen::GEAR,
+    pen::{BACK, GEAR},
     theme::{BLACK, theme},
 };
 
@@ -50,6 +50,8 @@ pub enum Tool {
     Shrink,
     Hide,
     Disconnect,
+    /// Disconnects too, and shows the machines again.
+    Back,
     /// Closes the window, while there is no connection.
     Quit,
 }
@@ -268,6 +270,7 @@ impl Bar {
                 (Tool::Shrink, _) => ("Shrink to a button", ""),
                 (Tool::Hide, _) => ("Hide the toolbar", "Ctrl+Alt+Shift+T"),
                 (Tool::Disconnect, _) => ("Disconnect", ""),
+                (Tool::Back, _) => ("Disconnect and go back to Machines", ""),
                 (Tool::Quit, _) => ("Close Remote Client", ""),
             },
         };
@@ -434,6 +437,7 @@ impl Tool {
                 Ring([12.0, 12.0, 3.0]),
                 Line([3.0, 3.0, 21.0, 21.0]),
             ],
+            (Self::Back, _) => &BACK,
             // x
             (Self::Disconnect | Self::Quit, _) => {
                 &[Line([18.0, 6.0, 6.0, 18.0]), Line([6.0, 6.0, 18.0, 18.0])]

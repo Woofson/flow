@@ -24,6 +24,9 @@ use crate::{
 /// What can decode video here.
 pub const METHODS: &[Method] = &[Method::Vulkan, Method::Software];
 
+/// Every window has a title bar of the system.
+pub const TITLE_BARS: bool = false;
+
 /// Whether this client can play sound.
 pub const SOUND: bool = true;
 

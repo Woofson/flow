@@ -28,6 +28,13 @@ pub const CROSS: [Stroke; 2] = [
     Stroke::Line([18.0, 6.0, 6.0, 18.0]),
 ];
 
+/// Back to where the user came from: `arrow-left` of Lucide.
+pub const BACK: [Stroke; 3] = [
+    Stroke::Line([19.0, 12.0, 5.0, 12.0]),
+    Stroke::Line([5.0, 12.0, 12.0, 19.0]),
+    Stroke::Line([5.0, 12.0, 12.0, 5.0]),
+];
+
 /// A wheel with six teeth, for settings.
 pub const GEAR: [Stroke; 25] = [
     Stroke::Ring([12.0, 12.0, 3.0]),

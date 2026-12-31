@@ -45,7 +45,7 @@ use crate::{
     machines::Machines,
     meter::Meter,
     say,
-    settings::{self, HandOver},
+    settings::{self, HandOver, TitleBar},
     settings_window::Opened,
     show::{Arrived, MOST, Pace, Shared, Size, show},
     size::{self, Choice, Keep, Line, Sizes},
@@ -284,6 +284,7 @@ impl App {
         let about = Window::default_attributes()
             .with_title(&self.title)
             .with_inner_size(PhysicalSize::new(size.0, size.1))
+            .with_decorations(settings::title_bar(&self.folder) != TitleBar::Never)
             .with_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
         let window = Arc::new(events.create_window(system::known_window(about))?);
         self.light = light::dress(&window, &self.folder);
@@ -474,7 +475,7 @@ impl App {
     /// Opens the window with the settings. This computer needs its mouse and keyboard then.
     fn open_settings(&mut self) {
         self.release();
-        if let Err(e) = self.settings.open(&self.folder, None) {
+        if let Err(e) = self.settings.open(&self.folder) {
             let text = format!("The settings cannot be opened: {e}");
             self.board.say(Tone::Danger, &text, now());
         }
@@ -630,7 +631,9 @@ impl App {
             add(Tool::Size, false);
         }
         add(Tool::FullScreen, full.is_some());
-        let last = if self.connected {
+        let last = if self.from_list {
+            Tool::Back
+        } else if self.connected {
             Tool::Disconnect
         } else {
             Tool::Quit
@@ -700,9 +703,8 @@ impl App {
             Tool::FullScreen => self.switch_fullscreen(),
             Tool::Settings => self.open_settings(),
             Tool::Hide => self.hide_toolbar(true),
-            Tool::Disconnect if self.from_list => events.exit(),
             Tool::Disconnect => self.disconnect(),
-            Tool::Quit => events.exit(),
+            Tool::Back | Tool::Quit => events.exit(),
             // The toolbar does these itself.
             Tool::Shrink | Tool::Size | Tool::Keys => {}
         }

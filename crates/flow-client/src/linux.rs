@@ -5,6 +5,9 @@ pub use flow_platform_linux::{host_name, menu, now, private_files::*, sound::Spe
 /// What can decode video here.
 pub const METHODS: &[Method] = &[Method::Vulkan, Method::Vaapi, Method::Software];
 
+/// Not every desktop gives windows a title bar, and not every user wants one.
+pub const TITLE_BARS: bool = true;
+
 /// Whether this client can play sound.
 pub const SOUND: bool = true;
 
