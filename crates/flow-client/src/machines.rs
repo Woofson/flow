@@ -32,6 +32,8 @@ pub struct Machine {
     /// What the user has picked.
     pub icon: Option<Icon>,
     pub wants: Wants,
+    /// Whether it can keep the video below a bitrate, once that is known.
+    pub limits: Option<bool>,
 }
 
 /// How the user wants to see a machine.
@@ -45,16 +47,27 @@ pub struct Wants {
     pub sound_there: bool,
     /// The one that suits the graphics chip, if nothing was chosen.
     pub decoder: Option<Method>,
+    /// The most that the video may use, in Mbit/s. What the host allows, if nothing was chosen.
+    pub most: Option<u16>,
 }
 
 impl Wants {
+    /// The most that the video may use, in bits per second.
+    pub fn bits(&self) -> Option<u32> {
+        self.most.map(|most| u32::from(most) * 1_000_000)
+    }
+
     /// What is not as usual, with names for the list of machines.
     fn parts(&self) -> Vec<(&'static str, String)> {
         let size = self.size.map(|size| ("size", size.write()));
         let full = self.full_screen.then(|| ("start", "full-screen".into()));
         let sound = self.sound_there.then(|| ("sound", "there".into()));
         let decoder = self.decoder.map(|method| ("decoder", method.to_string()));
-        [size, full, sound, decoder].into_iter().flatten().collect()
+        let most = self.most.map(|most| ("bitrate", most.to_string()));
+        [size, full, sound, decoder, most]
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     /// Values of newer versions are as if there were none.
@@ -64,6 +77,7 @@ impl Wants {
             "start" => self.full_screen = value == "full-screen",
             "sound" => self.sound_there = value == "there",
             "decoder" => self.decoder = value.parse().ok(),
+            "bitrate" => self.most = value.parse().ok().filter(|most| (1..=500).contains(most)),
             _ => {}
         }
     }
@@ -167,7 +181,8 @@ impl Machines {
                 None | Some("") => None,
                 Some(used) => Some(used.parse().ok()?),
             };
-            let (mut system, mut icon, mut wants) = (None, None, Wants::default());
+            let (mut system, mut icon, mut limits) = (None, None, None);
+            let mut wants = Wants::default();
             for part in more {
                 match part.split_once('=')? {
                     ("system", text) => {
@@ -176,6 +191,7 @@ impl Machines {
                         system = Some(System { kind, name });
                     }
                     ("icon", name) => icon = Icon::find(name),
+                    ("limits", text) => limits = Some(text == "yes"),
                     // It may be from a newer version.
                     (name, value) => wants.read(name, value),
                 }
@@ -189,6 +205,7 @@ impl Machines {
                 system,
                 icon,
                 wants,
+                limits,
             })
         };
         lines
@@ -211,6 +228,7 @@ impl Machines {
             new.system = new.system.or(known.system.clone());
             new.icon = new.icon.or(known.icon);
             new.wants = known.wants.clone();
+            new.limits = new.limits.or(known.limits);
             if !known.name.is_empty() {
                 new.name = known.name.clone();
             }
@@ -273,6 +291,17 @@ impl Machines {
         self.write(&all)
     }
 
+    /// Remembers whether the machine with this key can keep the video below a bitrate.
+    pub fn limits(&self, key: Fingerprint, can: bool) -> Result<()> {
+        let _turn = self.turn()?;
+        let mut all = self.all()?;
+        let machine = with_key(&mut all, key)?;
+        if machine.limits.replace(can) == Some(can) {
+            return Ok(());
+        }
+        self.write(&all)
+    }
+
     /// Remembers what runs on the machine with this key.
     pub fn runs(&self, key: Fingerprint, system: &System) -> Result<()> {
         let _turn = self.turn()?;
@@ -297,6 +326,13 @@ impl Machines {
             }
             if let Some(icon) = m.icon {
                 line += &format!("\ticon={}", icon.name());
+            }
+            if let Some(limits) = m.limits {
+                line += if limits {
+                    "\tlimits=yes"
+                } else {
+                    "\tlimits=no"
+                };
             }
             for (name, value) in m.wants.parts() {
                 line += &format!("\t{name}={value}");
@@ -348,6 +384,7 @@ mod tests {
             system: None,
             icon: None,
             wants: Wants::default(),
+            limits: None,
         }
     }
 
@@ -384,6 +421,7 @@ mod tests {
                         full_screen: on,
                         sound_there: !on,
                         decoder,
+                        most: None,
                     };
                     let kept = machines
                         .prefer(first.key, |wants| *wants = new.clone())
@@ -393,6 +431,16 @@ mod tests {
                 }
             }
         }
+        for most in [None, Some(1), Some(500)] {
+            let kept = machines
+                .prefer(first.key, |wants| wants.most = most)
+                .unwrap();
+            assert_eq!(machines.find("tv").unwrap().wants, kept);
+        }
+        for can in [true, false] {
+            machines.limits(first.key, can).unwrap();
+            assert_eq!(machines.find("tv").unwrap().limits, Some(can));
+        }
         // A new name, a connection and pairing again do not touch them.
         let wants = machines
             .prefer(first.key, |wants| wants.size = Some(Choice::Monitor))
@@ -401,6 +449,7 @@ mod tests {
         machines.used(first.key).unwrap();
         machines.keep(first.clone()).unwrap();
         assert_eq!(machines.find("tv 2").unwrap().wants, wants);
+        assert_eq!(machines.find("tv 2").unwrap().limits, Some(false));
         assert_eq!(machines.find("cad").unwrap().wants, Wants::default());
         assert!(
             before.contains(
@@ -417,7 +466,7 @@ mod tests {
         assert!(machines.prefer(first.key, |_| {}).is_err());
         // Nonsense, and what a newer version writes.
         let text = format!(
-            "{} 10.0.0.1:1 a\t\tsize=1x1\tstart=upside-down\tsound=\tdecoder=quantum\n",
+            "{} 10.0.0.1:1 a\t\tsize=1x1\tstart=upside-down\tsound=\tdecoder=quantum\tbitrate=0\n",
             second.key
         );
         fs::write(folder.join("machines"), text).unwrap();

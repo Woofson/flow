@@ -200,6 +200,16 @@ impl<'a> Pen<'a> {
         }
     }
 
+    /// A button that does nothing at the moment.
+    pub fn faded(&mut self, area: Area, text: &str) {
+        self.border(area, 6.0, 1.0, theme().border);
+        let letters = self.fonts.titles(13.0 * self.scale);
+        let width = letters.width(text) / self.scale;
+        let left = (area.left + area.right - width) / 2.0;
+        let height = area.bottom - area.top;
+        self.write(letters, text, (left, area.top), height, theme().dim);
+    }
+
     pub fn button(&mut self, area: Area, text: &str, main: bool, hot: bool) {
         let (back, front) = match (main, hot) {
             (true, false) => (theme().amber, INK),

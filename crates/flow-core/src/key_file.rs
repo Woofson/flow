@@ -43,9 +43,51 @@ pub fn load_or_create(
     }
 }
 
+/// Puts a new key in the place of the one in this file. The old one stays if that fails.
+pub fn replace(
+    path: &Path,
+    create: impl Fn(&Path) -> io::Result<File>,
+) -> Result<Identity, Box<dyn Error>> {
+    let new = path.with_extension("new");
+    // Half of an earlier try is not a key.
+    if let Err(e) = fs::remove_file(&new)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        return Err(format!("{}: {e}", new.display()).into());
+    }
+    let identity = load_or_create(&new, create, |_| Err(io::ErrorKind::AlreadyExists.into()))?;
+    if let Err(e) = fs::rename(&new, path) {
+        let _ = fs::remove_file(&new);
+        return Err(format!("{}: {e}", path.display()).into());
+    }
+    Ok(identity)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_key_takes_the_place_of_the_old_one() {
+        let name = format!("flow-new-key-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("client.key");
+        let create = |path: &Path| File::create_new(path);
+        let read = || load_or_create(&path, create, |_| Ok(())).unwrap();
+        let old = read().fingerprint();
+        // Left by a program that was stopped.
+        fs::write(folder.join("client.new"), "half").unwrap();
+        let new = replace(&path, create).unwrap().fingerprint();
+        assert_ne!(new, old);
+        assert_eq!(read().fingerprint(), new);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        // Without a new one, the old one stays.
+        let may_not = |_: &Path| Err(io::ErrorKind::PermissionDenied.into());
+        assert!(replace(&path, may_not).is_err());
+        assert_eq!(read().fingerprint(), new);
+        fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn a_key_that_cannot_be_kept_leaves_no_file() {

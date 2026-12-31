@@ -44,7 +44,7 @@ use crate::{
     load::Load,
     machines::Machines,
     meter::Meter,
-    say,
+    same_key, say,
     settings::{self, HandOver, TitleBar},
     settings_window::Opened,
     show::{Arrived, MOST, Pace, Shared, Size, show},
@@ -96,6 +96,8 @@ pub fn open((address, key): (SocketAddr, HostKey), args: Options) -> Result<(), 
     let folder = args.keys.clone().folder()?;
     system::create_private_folder(&folder)?;
     let name = address.ip().to_string();
+    // Until this program ends, nobody makes a new key.
+    let _session = same_key(&folder);
     let host = Some((address, key, identity(args.keys)?));
     system::prepare();
     let runtime = Runtime::new()?;
@@ -117,6 +119,8 @@ pub fn open((address, key): (SocketAddr, HostKey), args: Options) -> Result<(), 
     // What was asked for in the terminal comes first. A measurement stays as it began.
     let wants = known.filter(|_| args.key_test.is_none());
     let wants = wants.map(|machine| machine.wants).unwrap_or_default();
+    let wishes = Arc::new(Wishes::default());
+    wishes.limit(wants.bits());
     let choice = match (args.mode, args.key_test) {
         (Some(mode), _) => Choice::Given(mode),
         (None, Some(_)) => Choice::Monitor,
@@ -135,10 +139,11 @@ pub fn open((address, key): (SocketAddr, HostKey), args: Options) -> Result<(), 
         settings: Opened::default(),
         light: false,
         sizes: Sizes::new(choice, keep),
-        wishes: Arc::default(),
+        wishes,
         specials: Specials::default(),
         monitor: None,
         on: None,
+        machine: (listed && args.key_test.is_none()).then_some(key),
         connected: true,
         host,
         from_list: args.from_list,
@@ -234,6 +239,8 @@ struct App {
     on: Option<MonitorHandle>,
     /// Taken when the connection starts.
     host: Option<(SocketAddr, HostKey, Identity)>,
+    /// The host, if it is on the list and has settings there that count.
+    machine: Option<HostKey>,
     /// There is a connection, or there will be one soon.
     connected: bool,
     /// The window with the machines comes back when this one is gone.
@@ -340,6 +347,7 @@ impl App {
         let (explain, measures) = (self.fullscreen, self.key_test.is_some());
         let (meter, sound) = (self.meter.clone(), self.sound.clone());
         let (window, from_list) = (self.size.clone(), self.from_list);
+        let (machine, machines) = (self.machine, Machines::new(&self.folder));
         let task = self.runtime.spawn(async move {
             // Frames that come before the decoder is open would only be thrown away.
             let (Ok(()), Ok((usual, choice))) = (started.await, wanted.await) else {
@@ -359,6 +367,11 @@ impl App {
                 }
             };
             say(&format!("connected to {address}"));
+            if let Some(key) = machine {
+                // Only the settings show it.
+                let can = session.peer.capabilities.contains(&Capability::LIMIT);
+                let _ = machines.limits(key, can);
+            }
             if from_list {
                 start::tell(&start::News::Connected);
             }
@@ -469,6 +482,12 @@ impl App {
         }
         if let Some(window) = &self.window {
             light::follow(window, &self.folder, self.light);
+        }
+        if let Some(key) = self.machine {
+            let all = Machines::new(&self.folder).all().unwrap_or_default();
+            if let Some(machine) = all.iter().find(|machine| machine.key == key) {
+                self.wishes.limit(machine.wants.bits());
+            }
         }
     }
 
@@ -631,10 +650,10 @@ impl App {
             add(Tool::Size, false);
         }
         add(Tool::FullScreen, full.is_some());
-        let last = if self.from_list {
-            Tool::Back
-        } else if self.connected {
+        let last = if self.connected {
             Tool::Disconnect
+        } else if self.from_list {
+            Tool::Back
         } else {
             Tool::Quit
         };
@@ -703,8 +722,9 @@ impl App {
             Tool::FullScreen => self.switch_fullscreen(),
             Tool::Settings => self.open_settings(),
             Tool::Hide => self.hide_toolbar(true),
-            Tool::Disconnect => self.disconnect(),
-            Tool::Back | Tool::Quit => events.exit(),
+            Tool::Disconnect if !self.from_list => self.disconnect(),
+            // The window with the machines comes back then, if there was one.
+            Tool::Disconnect | Tool::Back | Tool::Quit => events.exit(),
             // The toolbar does these itself.
             Tool::Shrink | Tool::Size | Tool::Keys => {}
         }

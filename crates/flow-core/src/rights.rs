@@ -35,7 +35,8 @@ impl Rights {
             | Capability::AV1
             | Capability::SOUND
             // Only of its own picture.
-            | Capability::RESIZE => true,
+            | Capability::RESIZE
+            | Capability::LIMIT => true,
             Capability::INPUT | Capability::LOCK | Capability::CTRL_ALT_DEL => self.control,
             // Whoever adds something new has to say here who may use it.
             _ => false,
@@ -118,13 +119,18 @@ mod tests {
 
     #[test]
     fn who_may_only_watch_is_offered_nothing_else() {
-        let watch = [Capability::HEVC, Capability::SOUND, Capability::RESIZE];
+        let watch = [
+            Capability::HEVC,
+            Capability::SOUND,
+            Capability::RESIZE,
+            Capability::LIMIT,
+        ];
         let control = [
             Capability::INPUT,
             Capability::LOCK,
             Capability::CTRL_ALT_DEL,
         ];
-        let all = Offer::new([watch, control].concat());
+        let all = Offer::new([&watch[..], &control[..]].concat());
         assert_eq!(Rights::WATCH.limit(&all).capabilities, watch);
         assert_eq!(Rights::ALL.limit(&all).capabilities, all.capabilities);
         let new = Offer::new(vec![Capability(60_000)]);

@@ -50,7 +50,7 @@ pub enum Tool {
     Shrink,
     Hide,
     Disconnect,
-    /// Disconnects too, and shows the machines again.
+    /// Without a connection: closes the window, and shows the machines again.
     Back,
     /// Closes the window, while there is no connection.
     Quit,
@@ -270,7 +270,7 @@ impl Bar {
                 (Tool::Shrink, _) => ("Shrink to a button", ""),
                 (Tool::Hide, _) => ("Hide the toolbar", "Ctrl+Alt+Shift+T"),
                 (Tool::Disconnect, _) => ("Disconnect", ""),
-                (Tool::Back, _) => ("Disconnect and go back to Machines", ""),
+                (Tool::Back, _) => ("Back to Machines", ""),
                 (Tool::Quit, _) => ("Close Remote Client", ""),
             },
         };
@@ -438,10 +438,31 @@ impl Tool {
                 Line([3.0, 3.0, 21.0, 21.0]),
             ],
             (Self::Back, _) => &BACK,
+            // unplug
+            (Self::Disconnect, _) => &[
+                Line([19.0, 5.0, 22.0, 2.0]),
+                Line([2.0, 22.0, 5.0, 19.0]),
+                Line([12.0, 18.0, 6.0, 12.0]),
+                Line([6.0, 12.0, 3.7, 14.3]),
+                Line([3.7, 14.3, 3.0, 16.0]),
+                Line([3.0, 16.0, 3.7, 17.7]),
+                Line([3.7, 17.7, 6.3, 20.3]),
+                Line([6.3, 20.3, 8.0, 21.0]),
+                Line([8.0, 21.0, 9.7, 20.3]),
+                Line([9.7, 20.3, 12.0, 18.0]),
+                Line([7.5, 13.5, 10.0, 11.0]),
+                Line([10.5, 16.5, 13.0, 14.0]),
+                Line([12.0, 6.0, 18.0, 12.0]),
+                Line([18.0, 12.0, 20.3, 9.7]),
+                Line([20.3, 9.7, 21.0, 8.0]),
+                Line([21.0, 8.0, 20.3, 6.3]),
+                Line([20.3, 6.3, 17.7, 3.7]),
+                Line([17.7, 3.7, 16.0, 3.0]),
+                Line([16.0, 3.0, 14.3, 3.7]),
+                Line([14.3, 3.7, 12.0, 6.0]),
+            ],
             // x
-            (Self::Disconnect | Self::Quit, _) => {
-                &[Line([18.0, 6.0, 6.0, 18.0]), Line([6.0, 6.0, 18.0, 18.0])]
-            }
+            (Self::Quit, _) => &[Line([18.0, 6.0, 6.0, 18.0]), Line([6.0, 6.0, 18.0, 18.0])],
         }
     }
 }

@@ -101,11 +101,19 @@ The code works once, for 2 minutes, and ends after 3 wrong tries. Nobody else ca
 somebody who listens or sits in between. `remote-host pair laptop --may watch` gives the client a
 name and says what it may do.
 
-The settings have a list at the left: mouse and keyboard, appearance, and each of your machines. The
-three dots beside a machine open them at its page, which has everything about it: its name, address
-and icon, the size of its screen, full screen, where its sound plays, how the video is decoded, and
-a button to delete it. The arrow at the top left goes back. What you say in the terminal comes before
-these.
+The settings have a list at the left: mouse and keyboard, appearance, this computer, and each of your
+machines. The three dots beside a machine open them at its page, which has everything about it: its
+name, address and icon, the size of its screen, full screen, where its sound plays, how the video is
+decoded, the highest bitrate, and a button to delete it. The arrow at the top left goes back. What you
+say in the terminal comes before these.
+
+The highest bitrate is for slow or expensive connections. It cannot go above what the host allows
+(`--bitrate`), and hosts before protocol 0.11 do not know it. The protection against lost packets adds
+about a quarter, and sound a little more.
+
+"This computer" shows the key by which your machines recognise it, and can make a new one, for example
+if somebody may have copied the old one. You have to pair again with every machine then. The old key
+works until you remove it from the access list of each machine.
 
 The windows are light or dark like your desktop, and the button with the sun or moon switches. In a
 terminal, `remote-client machines` lists the machines and `remote-client forget NAME` deletes one.
@@ -202,7 +210,7 @@ parts show the sign-in screen.
 
 The toolbar at the top of the window has buttons for the mouse and keyboard, the game mouse,
 keys that do not reach the host in the usual way, the sound, the metrics, the size of the host's
-screen, full screen, the settings, and an arrow that disconnects and goes back to your machines.
+screen, full screen, the settings, and a plug that disconnects and goes back to your machines.
 Move the mouse onto a button to read what it does. What you click there never reaches the host.
 
 - Drag it by the dots to move it. The client remembers the place. A middle click on the dots

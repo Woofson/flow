@@ -5,7 +5,7 @@ use std::{
     io,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU16, AtomicU64, Ordering},
+        atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering},
         mpsc::{RecvTimeoutError, sync_channel},
     },
     thread,
@@ -94,6 +94,8 @@ pub struct Live {
     asked: Arc<AtomicU64>,
     /// The client wants one of this many pictures.
     every: Arc<AtomicU16>,
+    /// The most that the client wants the video to use. 0 if it does not mind.
+    most: Arc<AtomicU32>,
     /// The size that the client wants now, until it was passed on.
     new_size: NewSize,
     /// What the client wants done, until it was passed on.
@@ -157,10 +159,12 @@ impl Live {
                 .await;
             return Err(Error::Protocol("a client without HEVC"));
         }
+        let mut most = 0;
         let start = async {
             loop {
                 match session.receiver.next().await? {
                     Message::Start { mode } => return Ok(mode),
+                    Message::Limit { bits } => most = bits,
                     Message::Ping { sent } => pong(&mut session.sender, sent, now).await?,
                     _ => {}
                 }
@@ -185,6 +189,8 @@ impl Live {
         } = session;
         let asked = Arc::new(AtomicU64::new(NOTHING));
         let every = Arc::new(AtomicU16::new(1));
+        let bitrate = Bitrate::new(max, most, now());
+        let most = Arc::new(AtomicU32::new(most));
         let new_size = NewSize::default();
         let specials = Specials::default();
         // Who may not use the keys may not do this either.
@@ -230,6 +236,7 @@ impl Live {
             Told {
                 asked: asked.clone(),
                 every: every.clone(),
+                most: most.clone(),
                 new_size: new_size.clone(),
                 specials: specials.clone(),
                 allowed,
@@ -249,6 +256,7 @@ impl Live {
             now,
             asked,
             every,
+            most,
             new_size,
             specials,
             packetizer: Packetizer::default(),
@@ -258,7 +266,7 @@ impl Live {
             told_still: true,
             wants_key: false,
             busy_since: None,
-            bitrate: Bitrate::new(max, now()),
+            bitrate,
             times: Vec::new(),
             last_told: now(),
             inputs,
@@ -339,6 +347,7 @@ impl Live {
         let stuck = self
             .busy_since
             .is_some_and(|since| now.saturating_sub(since) > STUCK);
+        self.bitrate.limit(self.most.load(Ordering::Relaxed));
         self.bitrate.step(now, self.datagrams.path(), stuck)
     }
 
@@ -793,6 +802,7 @@ type Mouse = (
 struct Told {
     asked: Arc<AtomicU64>,
     every: Arc<AtomicU16>,
+    most: Arc<AtomicU32>,
     new_size: NewSize,
     specials: Specials,
     /// What the client may ask for.
@@ -828,6 +838,11 @@ async fn control(
                     told.every.store(wanted, Ordering::Relaxed);
                     told.nudge.wake();
                     sender.send(&Message::Rate { stream: STREAM, every: wanted }).await
+                }
+                Ok(Message::Limit { bits }) => {
+                    told.most.store(bits, Ordering::Relaxed);
+                    told.nudge.wake();
+                    Ok(())
                 }
                 Ok(Message::Resize { mode }) => {
                     // An impossible size changes nothing.

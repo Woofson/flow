@@ -4,6 +4,7 @@
 
 use std::{
     error::Error,
+    fs::TryLockError,
     io, iter, mem,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -28,8 +29,9 @@ use winit::{
 
 use crate::{
     icons::{self, Icon},
-    light,
+    identity_in, light,
     machines::{self, Machine, Machines, NO_ADDRESS, label},
+    new_identity, sessions,
     settings::{self, HandOver, TitleBar},
     size::{self, Choice},
     start::sentence,
@@ -39,7 +41,7 @@ use crate::{
 
 const TITLE: &str = "Remote Client - Settings";
 const WIDTH: f32 = 760.0;
-const HEIGHT: f32 = 600.0;
+const HEIGHT: f32 = 640.0;
 const LINE: f32 = 20.0;
 const GAP: f32 = 8.0;
 /// The bar at the top.
@@ -48,13 +50,13 @@ const BAR: f32 = 42.0;
 const LIST: f32 = 190.0;
 const ENTRY: f32 = 32.0;
 /// Where the machines begin in the list, below their title.
-const MACHINES: f32 = 156.0;
+const MACHINES: f32 = 190.0;
 /// The page beside the list.
 const LEFT: f32 = LIST + 20.0;
 const INNER: f32 = WIDTH - 20.0 - LEFT;
 const TOP: f32 = 56.0;
 /// Where it says what went wrong, or what is done.
-const MESSAGE: f32 = 552.0;
+const MESSAGE: f32 = 594.0;
 const MESSAGE_LEFT: f32 = LEFT + 100.0;
 const WAYS: f32 = 156.0;
 /// The second part of the page about the appearance.
@@ -63,8 +65,8 @@ const TITLE_BARS: f32 = 176.0;
 const FIELDS: f32 = 88.0;
 const ICONS: f32 = 152.0;
 const WANTS: f32 = 218.0;
-const NOTE: f32 = 464.0;
-const KEY: f32 = 514.0;
+const NOTE: f32 = 520.0;
+const KEY: f32 = 566.0;
 /// The buttons below the question whether to delete a machine.
 const ANSWERS: f32 = 220.0;
 /// The second half of a double click is not for the page that has just appeared.
@@ -74,8 +76,17 @@ const HAND_OVER: &str = "Ctrl+Alt+Shift+Z or the pointer in the toolbar takes th
                          host. The host gets them again with:";
 const BARS_NOTE: &str = "\"Always\" is for desktops without title bars. Machines and the settings \
                          get one then. The picture of a machine has the toolbar for that.";
-const WANTS_NOTE: &str = "Screen, sound and video count from the next connection. The toolbar \
-                          can change the size of the screen at any time.";
+const WANTS_NOTE: &str = "The highest bitrate counts at once, and the rest from the next \
+                          connection. The toolbar can change the size at any time.";
+const TOO_OLD: &str = "Highest bitrate: this machine needs a newer Remote Host for it";
+const KEY_NOTE: &str = "Machines recognise this computer by its key. The part above is not \
+                        secret. The secret part is in a file that only you can read. If somebody \
+                        may have copied that file, for example from a backup, make a new key.";
+const NEW_KEY: &str = "Make a new key? No machine knows this computer then, and you have to pair \
+                       again with each of them. They stay in your list, with their settings.";
+const OLD_KEY: &str = "The old key works until you remove this computer from the access list of \
+                       each machine. Do that too if somebody may have copied it.";
+const CONNECTED: &str = "Not while you are connected. Close the pictures of all machines first.";
 
 /// Starts the program with the settings, at the page of this machine if there is one.
 pub fn start(folder: &Path, machine: Option<Fingerprint>) -> io::Result<Child> {
@@ -125,8 +136,13 @@ enum Page {
     #[default]
     Mouse,
     Look,
+    /// This computer and its key.
+    This,
     Machine(Fingerprint),
 }
+
+/// The pages before those of the machines.
+const PAGES: [Page; 3] = [Page::Mouse, Page::Look, Page::This];
 
 /// What can be clicked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +163,9 @@ enum Spot {
     Delete,
     /// Deletes it.
     Really,
+    /// Asks whether this computer should have a new key.
+    NewKey,
+    ReallyNew,
     Keep,
     /// Closes the window. What was there before comes back.
     Back,
@@ -188,7 +207,9 @@ struct View {
     machines: Vec<Edit>,
     /// The first machine in the list, if there are too many for the window.
     first: usize,
-    /// Whether the page asks if the machine should be deleted.
+    /// The key of this computer.
+    key: String,
+    /// Whether the page asks if the machine should be deleted, or if the key should be new.
     asks: bool,
     /// Whether it is good, and what it says.
     message: Option<(bool, String)>,
@@ -209,6 +230,7 @@ fn wants_places() -> (Titles, Vec<(Want, Area)>) {
         (LEFT, WANTS + 128.0, half),
         (LEFT + half + 12.0, WANTS + 128.0, half),
         (LEFT, WANTS + 188.0, INNER),
+        (LEFT, WANTS + 246.0, INNER),
     ];
     let (mut titles, mut buttons) = (Vec::new(), Vec::new());
     for ((title, columns, wants), (left, top, width)) in choices().into_iter().zip(places) {
@@ -295,7 +317,7 @@ impl View {
 
     /// In units of the design, in the order of the keyboard.
     fn spots(&self) -> Vec<(Spot, Area)> {
-        let pages = [Page::Mouse, Page::Look].into_iter().enumerate();
+        let pages = PAGES.into_iter().enumerate();
         let mut spots: Vec<_> = pages
             .map(|(at, page)| (Spot::Page(page), entry(at, BAR + 10.0)))
             .collect();
@@ -325,6 +347,11 @@ impl View {
                     spots.push((Spot::TitleBar(bar), area));
                 }
             }
+            Page::This if self.asks => spots.extend([
+                (Spot::ReallyNew, Area::new(LEFT, ANSWERS, 84.0, 32.0)),
+                (Spot::Keep, Area::new(LEFT + 92.0, ANSWERS, 84.0, 32.0)),
+            ]),
+            Page::This => spots.push((Spot::NewKey, Area::new(LEFT, ANSWERS, 120.0, 32.0))),
             Page::Machine(_) if self.asks => spots.extend([
                 (Spot::Really, Area::new(LEFT, ANSWERS, 84.0, 32.0)),
                 (Spot::Keep, Area::new(LEFT + 92.0, ANSWERS, 84.0, 32.0)),
@@ -344,12 +371,19 @@ impl View {
                     spots.push((Spot::Icon(icon), area));
                 }
                 let wants = wants_places().1.into_iter();
+                let wants = wants.filter(|(want, _)| self.can(*want));
                 spots.extend(wants.map(|(want, area)| (Spot::Want(want), area)));
-                spots.push((Spot::Delete, Area::new(LEFT, 556.0, 84.0, 32.0)));
+                spots.push((Spot::Delete, Area::new(LEFT, 598.0, 84.0, 32.0)));
             }
         }
         spots.push((Spot::Back, Area::new(8.0, 7.0, 28.0, 28.0)));
         spots
+    }
+
+    /// Whether the machine of this page can do that, as far as we know.
+    fn can(&self, want: Want) -> bool {
+        let limits = self.edit().and_then(|edit| edit.machine.limits);
+        !matches!(want, Want::Most(_)) || limits != Some(false)
     }
 
     fn at(&self, (x, y): (f32, f32)) -> Option<Spot> {
@@ -362,7 +396,7 @@ impl View {
     fn step(&mut self, back: bool) {
         let is_page = |spot: &Spot| matches!(spot, Spot::Page(_));
         let machines = self.machines.iter().map(|edit| edit.machine.key);
-        let pages = [Page::Mouse, Page::Look].into_iter();
+        let pages = PAGES.into_iter();
         let pages = pages.chain(machines.map(Page::Machine)).map(Spot::Page);
         let others = self.spots().into_iter().map(|(spot, _)| spot);
         let spots: Vec<_> = pages.chain(others.filter(|spot| !is_page(spot))).collect();
@@ -422,6 +456,21 @@ impl View {
                     pen.write(words, "Title bar", place, LINE, theme().text);
                     let place = (LEFT, TITLE_BARS + 70.0);
                     pen.paragraph(BARS_NOTE, place, INNER, theme().muted);
+                }
+            }
+            Page::This => {
+                draw_title(&mut pen, "This computer");
+                if self.asks {
+                    let top = pen.paragraph(NEW_KEY, (LEFT, FIELDS), INNER, theme().text);
+                    pen.paragraph(OLD_KEY, (LEFT, top), INNER, theme().muted);
+                } else {
+                    let words = fonts.words(13.0 * scale);
+                    pen.write(words, "Key", (LEFT, FIELDS), LINE, theme().text);
+                    let numbers = fonts.numbers(12.0 * scale);
+                    let place = (LEFT + 34.0, FIELDS);
+                    pen.write(numbers, &self.key, place, LINE, theme().muted);
+                    let place = (LEFT, FIELDS + 32.0);
+                    pen.paragraph(KEY_NOTE, place, INNER, theme().muted);
                 }
             }
             Page::Machine(_) => {
@@ -496,6 +545,7 @@ impl View {
                 let (icon, text): (&[Stroke], _) = match page {
                     Page::Mouse => (&GEAR, "Mouse and keyboard".into()),
                     Page::Look => (icons::SUN, "Appearance".into()),
+                    Page::This => (icons::KEY, "This computer".into()),
                     Page::Machine(key) => match of(key) {
                         Some(edit) => (icons::of(&edit.machine), label(&edit.machine)),
                         None => return,
@@ -543,6 +593,8 @@ impl View {
             }
             (Spot::Delete, _) => pen.button(area, "Delete", false, hot),
             (Spot::Really, _) => pen.button(area, "Delete", true, hot),
+            (Spot::NewKey, _) => pen.button(area, "New key", false, hot),
+            (Spot::ReallyNew, _) => pen.button(area, "New key", true, hot),
             (Spot::Keep, _) => pen.button(area, "Keep", false, hot),
             (Spot::Back, _) => {
                 if hot {
@@ -573,7 +625,19 @@ fn draw_machine(pen: &mut Pen<'_>, machine: &Machine) {
         ("Icon", (LEFT, ICONS)),
         ("Key", (LEFT, KEY)),
     ];
-    for (text, place) in titles.into_iter().chain(wants_places().0) {
+    let (mut parts, buttons) = wants_places();
+    if machine.limits == Some(false) {
+        // It is the last part. Its buttons are there, but do nothing.
+        if let Some((_, place)) = parts.pop() {
+            pen.write(words, TOO_OLD, place, LINE, theme().dim);
+        }
+        for (want, area) in buttons {
+            if let Want::Most(_) = want {
+                pen.faded(area, &want.text());
+            }
+        }
+    }
+    for (text, place) in titles.into_iter().chain(parts) {
         pen.write(words, text, place, LINE, theme().text);
     }
     pen.paragraph(WANTS_NOTE, (LEFT, NOTE), INNER, theme().muted);
@@ -673,6 +737,10 @@ impl App {
         self.view.light = light::picked(&self.folder);
         self.view.title_bar = settings::title_bar(&self.folder);
         self.view.usual = size::usual(&self.folder);
+        match identity_in(&self.folder) {
+            Ok(own) => self.view.key = own.fingerprint().to_string(),
+            Err(e) => self.complain(&format!("The key cannot be read. {e}")),
+        }
         match self.machines().all() {
             Ok(all) => self.view.update(all),
             Err(e) => self.complain(&format!("The list of machines cannot be read. {e}")),
@@ -748,14 +816,22 @@ impl App {
                 self.save();
                 return self.redraw();
             }
-            (Spot::Delete | Spot::Keep, ..) => {
-                self.view.asks = spot == Spot::Delete;
+            (Spot::ReallyNew, ..) => {
+                self.new_key();
+                return self.redraw();
+            }
+            (Spot::NewKey, ..) if self.is_connected() => {
+                self.complain(CONNECTED);
+                return self.redraw();
+            }
+            (Spot::Delete | Spot::NewKey | Spot::Keep, ..) => {
+                self.view.asks = spot != Spot::Keep;
                 self.view.message = None;
                 // Enter must not delete anything by accident.
-                let next = if self.view.asks {
-                    Spot::Keep
-                } else {
-                    Spot::Delete
+                let next = match (self.view.asks, self.view.page) {
+                    (true, _) => Spot::Keep,
+                    (false, Page::This) => Spot::NewKey,
+                    (false, _) => Spot::Delete,
                 };
                 self.view.focus = self.view.focus.map(|_| next);
                 self.asked = Some(Instant::now());
@@ -803,6 +879,33 @@ impl App {
             ));
         }
         self.redraw();
+    }
+
+    /// Whether a picture is open anywhere.
+    fn is_connected(&self) -> bool {
+        let file = sessions(&self.folder);
+        file.is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+    }
+
+    fn new_key(&mut self) {
+        self.asked = Some(Instant::now());
+        self.view.asks = false;
+        self.view.focus = None;
+        // No picture can begin until this is dropped.
+        let file = sessions(&self.folder);
+        if let Ok(file) = &file
+            && matches!(file.try_lock(), Err(TryLockError::WouldBlock))
+        {
+            return self.complain(CONNECTED);
+        }
+        match new_identity(&self.folder) {
+            Ok(_) => {
+                self.view.message =
+                    Some((true, "The key is new. Pair with your machines again".into()));
+                self.load();
+            }
+            Err(e) => self.complain(&format!("The old key stays. {}", sentence(&e.to_string()))),
+        }
     }
 
     /// The name and the address of the machine.
@@ -972,6 +1075,7 @@ mod tests {
             system: None,
             icon: None,
             wants: Wants::default(),
+            limits: None,
         }
     }
 
@@ -1002,13 +1106,22 @@ mod tests {
         };
         let mut asks = at_machine(&["tv"]);
         asks.asks = true;
-        for mut view in [
-            view(&[]),
-            look,
-            at_machine(&["tv"]),
-            at_machine(&names),
+        let this = |asks| View {
+            page: Page::This,
             asks,
-        ] {
+            ..View::default()
+        };
+        let mut old = at_machine(&["tv"]);
+        old.machines[0].machine.limits = Some(false);
+        let limit = |view: &View| {
+            view.spots()
+                .iter()
+                .any(|(s, _)| matches!(s, Spot::Want(Want::Most(_))))
+        };
+        assert!(!limit(&old) && limit(&at_machine(&["tv"])));
+        let machines = [at_machine(&["tv"]), at_machine(&names), asks, old];
+        let pages = [view(&[]), look, this(false), this(true)];
+        for mut view in pages.into_iter().chain(machines) {
             let spots = view.spots();
             for (at, (spot, area)) in spots.iter().enumerate() {
                 assert!(area.right <= WIDTH && area.bottom <= HEIGHT, "{spot:?}");
@@ -1077,6 +1190,8 @@ mod tests {
         assert!(TITLE_BARS + 70.0 + lines(BARS_NOTE) * LINE <= MESSAGE);
         assert!(NOTE + lines(WANTS_NOTE) * LINE <= KEY);
         assert!(fonts.numbers(12.0).width(&"0".repeat(64)) + 34.0 <= INNER);
+        assert!(FIELDS + 32.0 + lines(KEY_NOTE) * LINE <= ANSWERS);
+        assert!(FIELDS + (lines(NEW_KEY) + lines(OLD_KEY)) * LINE + 12.0 <= ANSWERS);
         for name in ["W".repeat(64), "WWWW ".repeat(12), String::new()] {
             let [gone, stays] = question(&machine(&name), &fonts);
             assert!(FIELDS + (lines(&gone) + lines(&stays)) * LINE + 12.0 <= ANSWERS);
@@ -1174,19 +1289,29 @@ mod tests {
         asks.focus = Some(Spot::Keep);
         let names = many(30);
         let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let mut old = at_machine(&names);
+        old.machines[0].machine.limits = Some(false);
+        let this = |asks| View {
+            page: Page::This,
+            key: "0123456789abcdef".repeat(4),
+            asks,
+            ..view(&["VIGGEN"])
+        };
         let pages = [
             ("mouse", mouse),
             ("look", look),
             ("machine", one),
             ("delete", asks),
-            ("many", at_machine(&names)),
+            ("many", old),
+            ("key", this(false)),
+            ("new-key", this(true)),
         ];
         for (light, (name, view)) in [false, true]
             .into_iter()
             .flat_map(|light| pages.iter().map(move |page| (light, page)))
         {
             set_light(light);
-            for (width, height, scale) in [(760, 600, 1.0), (1520, 1200, 2.0), (1, 1, 1.0)] {
+            for (width, height, scale) in [(760, 640, 1.0), (1520, 1280, 2.0), (1, 1, 1.0)] {
                 let bytes = view.draw(&fonts, (width, height), scale).bytes();
                 assert_eq!(bytes.len(), (width * height * 4) as usize);
                 if let Some(folder) = std::env::var_os("FLOW_PICTURES").filter(|_| width == 1520) {

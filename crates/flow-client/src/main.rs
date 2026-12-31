@@ -2,7 +2,8 @@
 
 use std::{
     error::Error,
-    io::{BufRead, Write},
+    fs::File,
+    io::{self, BufRead, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -12,7 +13,7 @@ use clap::{Args, Parser, Subcommand};
 use flow_core::{
     display::DisplayMode,
     identity::{Fingerprint, Identity},
-    key_file::load_or_create,
+    key_file::{load_or_create, replace},
     pairing::{Code, pair, tidy_name},
 };
 use machines::{Machine, Machines, Wants};
@@ -281,6 +282,7 @@ fn add(args: AddArgs) -> Result<(), Box<dyn Error>> {
         system: None,
         icon: None,
         wants: Wants::default(),
+        limits: None,
     })?;
     say(&format!("\"{}\" is one of your machines now", machine.name));
     say(&format!("on that machine: remote-host approve {own}"));
@@ -309,6 +311,8 @@ fn pair_with(args: PairArgs) -> Result<(), Box<dyn Error>> {
 
 /// Pairs with the host at `address`, and remembers it.
 fn meet(folder: &Path, address: SocketAddr, code: &Code) -> Result<Machine, Box<dyn Error>> {
+    // The key stays the same until the host knows it.
+    let _session = same_key(folder);
     let own = identity_in(folder)?;
     let runtime = tokio::runtime::Runtime::new()?;
     let paired = runtime.block_on(pair(address, &own, &system::host_name(), code))?;
@@ -325,6 +329,7 @@ fn meet(folder: &Path, address: SocketAddr, code: &Code) -> Result<Machine, Box<
         system: None,
         icon: None,
         wants: Wants::default(),
+        limits: None,
     };
     Machines::new(folder).keep(machine)
 }
@@ -357,6 +362,27 @@ fn identity_in(folder: &Path) -> Result<Identity, Box<dyn Error>> {
         system::create_private_file,
         system::check_private,
     )
+}
+
+/// Gives this client another key. The hosts do not know that one.
+fn new_identity(folder: &Path) -> Result<Identity, Box<dyn Error>> {
+    replace(&folder.join("client.key"), system::create_private_file)
+}
+
+/// Every picture of a host has this file locked together with the others, so that the key
+/// stays the same meanwhile.
+fn sessions(folder: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    let options = options.write(true).create(true).truncate(false);
+    options.open(folder.join("session.lock"))
+}
+
+/// Nobody makes a new key until this is dropped. Without it, such as in a folder that can only be
+/// read or on some network drives, everything else works all the same.
+fn same_key(folder: &Path) -> Option<File> {
+    let file = sessions(folder).ok()?;
+    file.lock_shared().ok()?;
+    Some(file)
 }
 
 /// Prints a line. Unlike `println!`, it does not panic when the terminal is gone.

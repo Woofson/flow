@@ -78,7 +78,7 @@ pub fn is_light(window: &winit::window::Window) -> bool {
 /// Besides video, and input unless the user does not want that.
 /// `managed` is for the installed host, and only that can press Ctrl+Alt+Del.
 pub fn capabilities(managed: bool, ctrl_alt_del: bool) -> Vec<Capability> {
-    let mut all = vec![Capability::SOUND, Capability::LOCK];
+    let mut all = vec![Capability::SOUND, Capability::LOCK, Capability::LIMIT];
     if ctrl_alt_del {
         all.push(Capability::CTRL_ALT_DEL);
     }

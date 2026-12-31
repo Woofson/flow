@@ -17,6 +17,8 @@ pub enum Want {
     FullScreen(bool),
     SoundThere(bool),
     Decoder(Option<Method>),
+    /// In Mbit/s.
+    Most(Option<u16>),
 }
 
 impl Want {
@@ -33,6 +35,8 @@ impl Want {
             Self::Decoder(Some(Method::Vulkan)) => "Vulkan".into(),
             Self::Decoder(Some(Method::Vaapi)) => "VAAPI".into(),
             Self::Decoder(Some(Method::Software)) => "Processor".into(),
+            Self::Most(None) => "No limit".into(),
+            Self::Most(Some(most)) => most.to_string(),
         }
     }
 
@@ -43,6 +47,7 @@ impl Want {
             Self::FullScreen(on) => wants.full_screen == on,
             Self::SoundThere(on) => wants.sound_there == on,
             Self::Decoder(method) => wants.decoder == method,
+            Self::Most(most) => wants.most == most,
         }
     }
 
@@ -52,16 +57,19 @@ impl Want {
             Self::FullScreen(on) => wants.full_screen = on,
             Self::SoundThere(on) => wants.sound_there = on,
             Self::Decoder(method) => wants.decoder = method,
+            Self::Most(most) => wants.most = most,
         }
     }
 }
 
 /// The parts of the page: the title, how many buttons are beside each other, and all of them.
-pub fn choices() -> [(&'static str, usize, Vec<Want>); 4] {
+pub fn choices() -> [(&'static str, usize, Vec<Want>); 5] {
     let sizes = size::SIZES.iter().map(|(w, h, _)| Choice::Size(*w, *h));
     let sizes = [Choice::Window, Choice::Monitor].into_iter().chain(sizes);
     let methods = system::METHODS.iter().copied().map(Some);
     let methods: Vec<_> = iter::once(None).chain(methods).map(Want::Decoder).collect();
+    let most = [5, 10, 15, 20, 30, 50].map(Some);
+    let most: Vec<_> = iter::once(None).chain(most).map(Want::Most).collect();
     let full = [false, true].map(Want::FullScreen).into();
     let sound = [false, true].map(Want::SoundThere).into();
     [
@@ -69,6 +77,11 @@ pub fn choices() -> [(&'static str, usize, Vec<Want>); 4] {
         ("The picture begins", 2, full),
         ("The sound plays", 2, sound),
         ("Decoding the video", methods.len(), methods),
+        (
+            "Highest bitrate in Mbit/s, if the host allows it",
+            most.len(),
+            most,
+        ),
     ]
 }
 

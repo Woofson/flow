@@ -91,7 +91,8 @@ fn control_messages() {
             refresh_hz: random.next() as u16,
         };
         let number = random.next() as u32;
-        let mut data = match random.below(19) {
+        let mut data = match random.below(20) {
+            19 => Message::Limit { bits: number }.to_bytes().unwrap(),
             18 => Message::System(System {
                 kind: number as u16,
                 name: "ø".repeat(random.below(99)),
@@ -209,6 +210,7 @@ fn control_messages() {
                 | Message::Pong { .. }
                 | Message::Start { .. }
                 | Message::Resize { .. }
+                | Message::Limit { .. }
                 | Message::Started { .. }
                 | Message::Newest { .. }
                 | Message::Recover { .. }

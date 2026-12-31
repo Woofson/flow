@@ -71,6 +71,14 @@ pub fn of(machine: &Machine) -> &'static [Stroke] {
     }
 }
 
+/// `key`
+pub const KEY: &[Stroke] = &[
+    Stroke::Ring([7.5, 15.5, 5.5]),
+    Stroke::Line([21.0, 2.0, 11.4, 11.6]),
+    Stroke::Line([15.5, 7.5, 18.5, 10.5]),
+    Stroke::Line([18.5, 10.5, 22.0, 7.0]),
+    Stroke::Line([22.0, 7.0, 19.0, 4.0]),
+];
 /// `monitor`
 const DESKTOP: &[Stroke] = &[
     Line([2.0, 3.0, 22.0, 3.0]),

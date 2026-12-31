@@ -21,6 +21,9 @@ pub struct Path {
 
 #[derive(Debug)]
 pub struct Bitrate {
+    /// What this host allows.
+    allowed: u32,
+    /// What counts: that, or less if the client wants less.
     max: u32,
     current: u32,
     /// Video bytes since the last step.
@@ -33,16 +36,30 @@ pub struct Bitrate {
 }
 
 impl Bitrate {
-    /// Starts low and never goes above `max` bits per second.
-    pub fn new(max: u32, now: Duration) -> Self {
-        Self {
+    /// Starts low and never goes above `max` bits per second, nor above what the client
+    /// wants, as in [`Self::limit`].
+    pub fn new(max: u32, wanted: u32, now: Duration) -> Self {
+        let mut new = Self {
+            allowed: max,
             max,
-            current: START.min(max),
+            current: 0,
             sent: 0,
             last_step: now,
             hold_until: Duration::ZERO,
             trouble: f64::INFINITY,
-        }
+        };
+        new.limit(wanted);
+        new.current = START.min(new.max);
+        new
+    }
+
+    /// The client wants no more than this, or whatever is allowed, if it is 0. Counts from the
+    /// next step on.
+    pub fn limit(&mut self, bits: u32) {
+        self.max = match bits {
+            0 => self.allowed,
+            bits => bits.max(MIN).min(self.allowed),
+        };
     }
 
     /// In bits per second.
@@ -101,6 +118,31 @@ mod tests {
 
     const MAX: u32 = 50_000_000;
 
+    #[test]
+    fn the_client_can_lower_the_limit_but_not_raise_it() {
+        let mut now = Duration::ZERO;
+        let mut bitrate = Bitrate::new(MAX, 0, now);
+        run(&mut bitrate, &mut now, 2, 1.0, path(1000));
+        for (wanted, counts) in [
+            (20_000_000, 20_000_000),
+            (5_000_000, 5_000_000),
+            (1, MIN),
+            (u32::MAX, MAX),
+            (30_000_000, 30_000_000),
+            (0, MAX),
+        ] {
+            bitrate.limit(wanted);
+            run(&mut bitrate, &mut now, 10, 1.0, path(1000));
+            assert_eq!(bitrate.current(), counts, "{wanted}");
+        }
+        assert_eq!(Bitrate::new(MAX, 5_000_000, now).current(), 5_000_000);
+        // A host that allows very little still wins.
+        let mut small = Bitrate::new(500_000, 0, now);
+        small.limit(1);
+        run(&mut small, &mut now, 1, 1.0, path(1000));
+        assert_eq!(small.current(), 500_000);
+    }
+
     fn path(megabits: u64) -> Path {
         Path {
             window: megabits * 1_000_000 / 8 / 100,
@@ -120,7 +162,7 @@ mod tests {
     #[test]
     fn it_rises_to_the_limit_when_there_is_room() {
         let mut now = Duration::ZERO;
-        let mut bitrate = Bitrate::new(MAX, now);
+        let mut bitrate = Bitrate::new(MAX, 0, now);
         run(&mut bitrate, &mut now, 1, 1.0, path(1000));
         assert_eq!(bitrate.current(), MAX);
     }
@@ -128,7 +170,7 @@ mod tests {
     #[test]
     fn it_does_not_rise_when_little_is_sent() {
         let mut now = Duration::ZERO;
-        let mut bitrate = Bitrate::new(MAX, now);
+        let mut bitrate = Bitrate::new(MAX, 0, now);
         run(&mut bitrate, &mut now, 10, 0.2, path(1000));
         assert_eq!(bitrate.current(), START);
     }
@@ -136,7 +178,7 @@ mod tests {
     #[test]
     fn it_stays_below_what_the_network_can_take() {
         let mut now = Duration::ZERO;
-        let mut bitrate = Bitrate::new(MAX, now);
+        let mut bitrate = Bitrate::new(MAX, 0, now);
         run(&mut bitrate, &mut now, 2, 1.0, path(1000));
         run(&mut bitrate, &mut now, 1, 1.0, path(20));
         assert_eq!(bitrate.current(), 14_000_000);
@@ -147,7 +189,7 @@ mod tests {
     #[test]
     fn it_comes_back_quickly_but_is_careful_near_the_last_trouble() {
         let mut now = Duration::ZERO;
-        let mut bitrate = Bitrate::new(MAX, now);
+        let mut bitrate = Bitrate::new(MAX, 0, now);
         run(&mut bitrate, &mut now, 2, 1.0, path(1000));
         for _ in 0..5 {
             now += STEP;
@@ -164,13 +206,13 @@ mod tests {
     #[test]
     fn waiting_packets_slow_it_down_to_the_minimum() {
         let mut now = Duration::ZERO;
-        let mut bitrate = Bitrate::new(MAX, now);
+        let mut bitrate = Bitrate::new(MAX, 0, now);
         for _ in 0..20 {
             now += STEP;
             bitrate.step(now, path(1000), true);
         }
         assert_eq!(bitrate.current(), MIN);
-        let mut small = Bitrate::new(500_000, now);
+        let mut small = Bitrate::new(500_000, 0, now);
         assert_eq!(small.step(now + STEP, path(0), true), None);
         assert_eq!(small.current(), 500_000);
     }

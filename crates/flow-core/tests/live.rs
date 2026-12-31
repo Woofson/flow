@@ -205,7 +205,7 @@ async fn run_with<F: Future<Output = ()>>(
     during: impl FnOnce(Arc<AtomicBool>, Arc<AtomicU32>) -> F,
 ) -> Outcome {
     let (host_id, client_id) = [(); 2].map(|()| Identity::generate().unwrap().0).into();
-    let offer = Offer::new(vec![Capability::HEVC]);
+    let offer = Offer::new(vec![Capability::HEVC, Capability::LIMIT]);
     let host = Host::listen(LOCAL, host_id.clone(), offer.clone(), |_| true).unwrap();
     let network = bad_network(host.address().unwrap(), rate).await;
     let (at_host, at_client) = tokio::join!(
@@ -409,6 +409,29 @@ async fn a_fast_network_carries_the_full_bitrate() {
     assert!(matches!(outcome.reason, Error::Refused(why) if why == "that was all"));
     assert!(outcome.report.last > 40_000_000);
     assert!(outcome.seen.pictures.len() as u64 >= outcome.report.frames * 85 / 100);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_client_can_limit_the_bitrate_before_and_during_the_video() {
+    let wishes = Arc::new(Wishes::default());
+    wishes.limit(Some(5_000_000));
+    let outcome = run_with(
+        wishes.clone(),
+        1e9,
+        50_000_000,
+        u32::MAX,
+        |_, _| async move {
+            time::sleep(Duration::from_secs(1)).await;
+            wishes.limit(Some(900_000_000));
+            time::sleep(Duration::from_secs(3)).await;
+            wishes.limit(Some(20_000_000));
+            time::sleep(Duration::from_millis(500)).await;
+        },
+    )
+    .await;
+    // It has climbed in between, or 20 would be too high for it to come down to.
+    assert_eq!(outcome.report.lowest, 5_000_000);
+    assert_eq!(outcome.report.last, 20_000_000);
 }
 
 /// The stream could use 100 Mbit/s, but the network has 30.

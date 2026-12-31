@@ -67,6 +67,7 @@ pub fn capabilities() -> Vec<Capability> {
     let mut all = vec![
         Capability::SOUND,
         Capability::RESIZE,
+        Capability::LIMIT,
         Capability::CTRL_ALT_DEL,
     ];
     if lock::is_installed() {

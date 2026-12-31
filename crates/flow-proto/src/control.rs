@@ -8,7 +8,7 @@ use crate::{Error, read::Reader};
 
 pub const VERSION: Version = Version {
     major: 0,
-    minor: 10,
+    minor: 11,
 };
 pub const MAX_BODY: usize = 64 * 1024;
 pub const MAX_CAPABILITIES: usize = 256;
@@ -45,6 +45,8 @@ const PAIR: u16 = 17;
 const PROOF: u16 = 18;
 // Since version 0.10.
 const SYSTEM: u16 = 19;
+// Since version 0.11.
+const LIMIT: u16 = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {
@@ -79,6 +81,8 @@ impl Capability {
     pub const LOCK: Self = Self(8);
     /// The host can do what Ctrl+Alt+Del does there.
     pub const CTRL_ALT_DEL: Self = Self(9);
+    /// The host keeps the video below a bitrate that the client names.
+    pub const LIMIT: Self = Self(10);
 }
 
 /// Size and refresh rate of a picture. Any numbers can come from the network, so check
@@ -269,6 +273,10 @@ pub enum Message {
     Proof([u8; 32]),
     /// From the host, only for people to see.
     System(System),
+    /// The client wants the video to use no more than this many bits per second, or whatever the
+    /// host allows, if it is 0. Only for hosts with [`Capability::LIMIT`]. It can come before
+    /// `Start` and at any time after it, and only the newest one counts. The host can stay below.
+    Limit { bits: u32 },
     /// A type that this version does not know. To be skipped.
     Unknown(u16),
 }
@@ -470,6 +478,10 @@ impl Message {
                 body.push(Cover::to_byte(*cover));
                 COVERED
             }
+            Self::Limit { bits } => {
+                body.extend(bits.to_be_bytes());
+                LIMIT
+            }
             Self::Resize { mode } => {
                 body.extend(mode.to_bytes());
                 RESIZE
@@ -601,6 +613,7 @@ impl Message {
                 share: body.array()?,
             },
             PROOF => Self::Proof(body.array()?),
+            LIMIT => Self::Limit { bits: body.u32()? },
             other => Self::Unknown(other),
         };
         Ok(Some((message, HEADER_LEN + len)))

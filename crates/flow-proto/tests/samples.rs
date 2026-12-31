@@ -164,6 +164,10 @@ fn stream_messages() {
         (rate, include_str!("samples/rate.hex")),
         (resize, include_str!("samples/resize.hex")),
         (
+            Message::Limit { bits: 20_000_000 },
+            include_str!("samples/limit.hex"),
+        ),
+        (
             Message::Special(Special::CtrlAltDel),
             include_str!("samples/special.hex"),
         ),

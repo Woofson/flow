@@ -3,7 +3,7 @@
 use std::{
     sync::{
         Mutex, PoisonError,
-        atomic::{AtomicU16, Ordering},
+        atomic::{AtomicU16, AtomicU32, Ordering},
     },
     time::Duration,
 };
@@ -45,6 +45,8 @@ pub struct Wishes {
     every: AtomicU16,
     resize: Notify,
     size: Mutex<Option<Mode>>,
+    limit: Notify,
+    most: AtomicU32,
     special: Notify,
     specials: Mutex<Vec<Special>>,
 }
@@ -68,6 +70,15 @@ impl Wishes {
     pub fn resize(&self, mode: Mode) {
         *self.size.lock().unwrap_or_else(PoisonError::into_inner) = Some(mode);
         self.resize.notify_one();
+    }
+
+    /// The video should use no more than this many bits per second from now on, or whatever the
+    /// host allows. One without [`Capability::LIMIT`] never hears of it.
+    pub fn limit(&self, bits: Option<u32>) {
+        let bits = bits.unwrap_or(0);
+        if self.most.swap(bits, Ordering::Relaxed) != bits {
+            self.limit.notify_one();
+        }
     }
 
     /// The host should do this once. One that has not offered it never hears of it.
@@ -121,6 +132,7 @@ pub async fn view(
 ) -> Error {
     let can = session.peer.capabilities.clone();
     let can_resize = can.contains(&Capability::RESIZE);
+    let can_limit = can.contains(&Capability::LIMIT);
     let Session {
         mut sender,
         mut receiver,
@@ -133,6 +145,15 @@ pub async fn view(
     let mut heard = now();
     let mut good = now();
     let mut trouble = None;
+    // Before the start, so that not even the first picture is too large.
+    let mut limit = 0;
+    let first = wishes.most.load(Ordering::Relaxed);
+    if can_limit && first != limit {
+        limit = first;
+        if let Err(error) = sender.send(&Message::Limit { bits: first }).await {
+            return last_words(&mut receiver, error).await;
+        }
+    }
     if let Err(error) = sender.send(&Message::Start { mode }).await {
         return last_words(&mut receiver, error).await;
     }
@@ -250,6 +271,15 @@ pub async fn view(
                 match size {
                     Some(mode) if can_resize => sender.send(&Message::Resize { mode }).await,
                     _ => Ok(()),
+                }
+            }
+            () = wishes.limit.notified() => {
+                let bits = wishes.most.load(Ordering::Relaxed);
+                if can_limit && bits != limit {
+                    limit = bits;
+                    sender.send(&Message::Limit { bits }).await
+                } else {
+                    Ok(())
                 }
             }
             () = wishes.special.notified() => {
