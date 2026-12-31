@@ -15,7 +15,7 @@ use flow_core::{
     key_file::load_or_create,
     pairing::{Code, pair, tidy_name},
 };
-use machines::{Machine, Machines};
+use machines::{Machine, Machines, Wants};
 
 mod board;
 mod control;
@@ -36,6 +36,7 @@ mod size;
 mod special;
 mod start;
 mod toolbar;
+mod wants;
 mod window;
 #[cfg(windows)]
 mod windows;
@@ -79,7 +80,7 @@ enum Command {
     /// Connect to a host and show its screen.
     Connect(ConnectArgs),
     /// Open the window with the settings.
-    Settings(KeyArgs),
+    Settings(SettingsArgs),
     /// Add the client to the menu of programs, to start it without a terminal.
     AddToMenu,
     /// Remove the client from the menu of programs.
@@ -99,6 +100,15 @@ impl KeyArgs {
         let usual = || system::settings_folder().ok_or("there is no folder for settings");
         self.settings.map_or_else(usual, Ok)
     }
+}
+
+#[derive(Args)]
+struct SettingsArgs {
+    /// Begin with the page of the machine with this key.
+    #[arg(long, value_name = "KEY")]
+    machine: Option<Fingerprint>,
+    #[command(flatten)]
+    keys: KeyArgs,
 }
 
 #[derive(Args)]
@@ -193,8 +203,8 @@ fn main() -> ExitCode {
         Some(Command::Forget(args)) => forget(args),
         Some(Command::Connect(args)) => connect(args),
         Some(Command::Settings(args)) => {
-            let folder = args.folder().map_err(Into::into);
-            folder.and_then(settings_window::run)
+            let folder = args.keys.folder().map_err(Into::into);
+            folder.and_then(|folder| settings_window::run(folder, args.machine))
         }
         Some(Command::AddToMenu) => add_to_menu(),
         Some(Command::RemoveFromMenu) => remove_from_menu(),
@@ -270,6 +280,7 @@ fn add(args: AddArgs) -> Result<(), Box<dyn Error>> {
         used: None,
         system: None,
         icon: None,
+        wants: Wants::default(),
     })?;
     say(&format!("\"{}\" is one of your machines now", machine.name));
     say(&format!("on that machine: remote-host approve {own}"));
@@ -313,6 +324,7 @@ fn meet(folder: &Path, address: SocketAddr, code: &Code) -> Result<Machine, Box<
         used: None,
         system: None,
         icon: None,
+        wants: Wants::default(),
     };
     Machines::new(folder).keep(machine)
 }

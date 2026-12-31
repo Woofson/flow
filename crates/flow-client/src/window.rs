@@ -21,7 +21,7 @@ use flow_core::{
     sound::Player,
     view::{Event, Trouble, Wishes, view},
 };
-use flow_decode::{Bar, Method, Pane, Tone, Tool};
+use flow_decode::{Bar, Method, Pane, Tone, Tool, Wish};
 use flow_proto::control::{Capability, Cover, Mode, Pointer, Special};
 use tokio::{runtime::Runtime, sync::oneshot, task::AbortHandle, time};
 use winit::{
@@ -42,12 +42,13 @@ use crate::{
     key_test::KeyTest,
     light,
     load::Load,
+    machines::Machines,
     meter::Meter,
     say,
     settings::{self, HandOver},
     settings_window::Opened,
     show::{Arrived, MOST, Pace, Shared, Size, show},
-    size::{Choice, Line, Sizes},
+    size::{self, Choice, Keep, Line, Sizes},
     special::{Specials, Way},
     start,
     system::{self, Speaker, now},
@@ -109,17 +110,31 @@ pub fn open((address, key): (SocketAddr, HostKey), args: Options) -> Result<(), 
             let _ = quit.send_event(News::Wanted);
         });
     }
-    // A measurement stays as it began.
-    let only = match (args.mode, args.key_test) {
-        (Some(mode), _) => Some(Choice::Given(mode)),
-        (None, Some(_)) => Some(Choice::Monitor),
-        (None, None) => None,
+    let machines = Machines::new(&folder);
+    let mut known = machines.all().unwrap_or_default().into_iter();
+    let known = known.find(|machine| machine.key == key);
+    let listed = known.is_some();
+    // What was asked for in the terminal comes first. A measurement stays as it began.
+    let wants = known.filter(|_| args.key_test.is_none());
+    let wants = wants.map(|machine| machine.wants).unwrap_or_default();
+    let choice = match (args.mode, args.key_test) {
+        (Some(mode), _) => Choice::Given(mode),
+        (None, Some(_)) => Choice::Monitor,
+        (None, None) => wants.size.unwrap_or_else(|| size::usual(&folder)),
     };
+    let place = folder.clone();
+    let keep: Keep = Box::new(move |choice| {
+        if listed {
+            machines.prefer(key, |wants| wants.size = Some(choice))?;
+            return Ok(());
+        }
+        size::keep_usual(&place, choice)
+    });
     let mut app = App {
         folder: folder.clone(),
         settings: Opened::default(),
         light: false,
-        sizes: Sizes::new(only, folder.join("size")),
+        sizes: Sizes::new(choice, keep),
         wishes: Arc::default(),
         specials: Specials::default(),
         monitor: None,
@@ -129,8 +144,12 @@ pub fn open((address, key): (SocketAddr, HostKey), args: Options) -> Result<(), 
         from_list: args.from_list,
         title: format!("{NAME} - {address}"),
         mode: args.mode,
-        fullscreen: args.fullscreen,
-        method,
+        fullscreen: args.fullscreen || wants.full_screen,
+        wish: match (method, wants.decoder) {
+            (Some(method), _) => Wish::Must(method),
+            (None, Some(method)) => Wish::Rather(method),
+            (None, None) => Wish::Automatic,
+        },
         quit: events.create_proxy(),
         runtime,
         size: Arc::default(),
@@ -145,7 +164,7 @@ pub fn open((address, key): (SocketAddr, HostKey), args: Options) -> Result<(), 
             .is_none()
             .then(|| Toolbar::new(Some(folder.join("toolbar")))),
         drawn: None,
-        sound: (system::SOUND && !args.no_sound).then(Arc::default),
+        sound: (system::SOUND && !args.no_sound && !wants.sound_there).then(Arc::default),
         control: None,
         window: None,
         opened: Instant::now(),
@@ -223,7 +242,7 @@ struct App {
     /// What the user asked for, if anything.
     mode: Option<DisplayMode>,
     fullscreen: bool,
-    method: Option<Method>,
+    wish: Wish,
     quit: EventLoopProxy<News>,
     runtime: Runtime,
     size: Arc<Size>,
@@ -287,7 +306,7 @@ impl App {
         let load = Arc::new(Load::default());
         let pace = Arc::new(Pace::default());
         let (ready, started) = oneshot::channel();
-        let (size, method) = (self.size.clone(), self.method);
+        let (size, wish) = (self.size.clone(), self.wish);
         let (quit, unusable) = (self.quit.clone(), wishes.clone());
         let player = thread::Builder::new().name("player".into());
         self.player = Some(player.spawn({
@@ -303,7 +322,7 @@ impl App {
                     load: &load,
                     key_test: key_test.as_deref(),
                 };
-                let result = show(pane, method, ready, waiting, &shared);
+                let result = show(pane, wish, ready, waiting, &shared);
                 if let Err(e) = result {
                     let _ = quit.send_event(News::Blind(format!("showing the video: {e}")));
                 }
@@ -455,7 +474,7 @@ impl App {
     /// Opens the window with the settings. This computer needs its mouse and keyboard then.
     fn open_settings(&mut self) {
         self.release();
-        if let Err(e) = self.settings.open(&self.folder) {
+        if let Err(e) = self.settings.open(&self.folder, None) {
             let text = format!("The settings cannot be opened: {e}");
             self.board.say(Tone::Danger, &text, now());
         }

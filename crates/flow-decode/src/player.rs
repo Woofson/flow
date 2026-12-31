@@ -8,7 +8,7 @@ use std::{
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
 use crate::{
-    decoder::{Decoder, Fed, Feeder, Method, Picture, Vulkan},
+    decoder::{Decoder, Fed, Feeder, Method, Picture, Vulkan, Wish},
     error::Error,
     look::Scene,
     screen::Screen,
@@ -62,10 +62,9 @@ pub struct Player {
 }
 
 impl Player {
-    /// Without a `method`, takes the one that suits the graphics chip. The window is
-    /// black until the first picture.
-    pub fn new(pane: Pane, size: (u32, u32), method: Option<Method>) -> Result<Self, Error> {
-        let vulkan = Vulkan::new(&pane, method)?;
+    /// The window is black until the first picture.
+    pub fn new(pane: Pane, size: (u32, u32), wish: Wish) -> Result<Self, Error> {
+        let vulkan = Vulkan::new(&pane, wish)?;
         let mut screen = Screen::new(&vulkan, pane, size)?;
         let decoder = Decoder::new(vulkan)?;
         screen.show(None, size)?;

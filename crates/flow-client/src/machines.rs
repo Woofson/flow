@@ -2,7 +2,7 @@
 
 use std::{
     error::Error,
-    fs,
+    fs::{self, File},
     io::{self, Write},
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
@@ -10,9 +10,10 @@ use std::{
 };
 
 use flow_core::{identity::Fingerprint, pairing::tidy_name};
+use flow_decode::Method;
 use flow_proto::control::System;
 
-use crate::{icons::Icon, system};
+use crate::{icons::Icon, size::Choice, system};
 
 /// Where hosts listen if nobody says otherwise.
 pub const PORT: u16 = 47600;
@@ -30,6 +31,73 @@ pub struct Machine {
     pub system: Option<System>,
     /// What the user has picked.
     pub icon: Option<Icon>,
+    pub wants: Wants,
+}
+
+/// How the user wants to see a machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Wants {
+    /// The size of its screen. The usual one, if nothing was chosen.
+    pub size: Option<Choice>,
+    /// The picture begins in full screen.
+    pub full_screen: bool,
+    /// Its own speakers play its sound, and not those of this computer.
+    pub sound_there: bool,
+    /// The one that suits the graphics chip, if nothing was chosen.
+    pub decoder: Option<Method>,
+}
+
+impl Wants {
+    /// What is not as usual, with names for the list of machines.
+    fn parts(&self) -> Vec<(&'static str, String)> {
+        let size = self.size.map(|size| ("size", size.write()));
+        let full = self.full_screen.then(|| ("start", "full-screen".into()));
+        let sound = self.sound_there.then(|| ("sound", "there".into()));
+        let decoder = self.decoder.map(|method| ("decoder", method.to_string()));
+        [size, full, sound, decoder].into_iter().flatten().collect()
+    }
+
+    /// Values of newer versions are as if there were none.
+    fn read(&mut self, name: &str, value: &str) {
+        match name {
+            "size" => self.size = Choice::read(value),
+            "start" => self.full_screen = value == "full-screen",
+            "sound" => self.sound_there = value == "there",
+            "decoder" => self.decoder = value.parse().ok(),
+            _ => {}
+        }
+    }
+}
+
+fn with_key(all: &mut [Machine], key: Fingerprint) -> Result<&mut Machine> {
+    let machine = all.iter_mut().find(|m| m.key == key);
+    Ok(machine.ok_or("this machine is not on the list any more")?)
+}
+
+/// What to call a machine, also if it has no name.
+pub fn label(machine: &Machine) -> String {
+    if machine.name.is_empty() {
+        short(machine.address)
+    } else {
+        machine.name.clone()
+    }
+}
+
+pub const NO_ADDRESS: &str = "Type the address that the other machine shows, such as 192.168.1.10";
+
+/// Adds a letter that somebody types, if it can be part of an address.
+pub fn type_address(text: &mut String, letter: char) {
+    // The longest address is shorter than this.
+    if (letter.is_ascii_hexdigit() || ".:[]%".contains(letter)) && text.len() < 60 {
+        text.push(letter);
+    }
+}
+
+/// The same for a name.
+pub fn type_name(text: &mut String, letter: char) {
+    if !letter.is_control() && text.len() + letter.len_utf8() <= 64 {
+        text.push(letter);
+    }
 }
 
 /// Seconds since 1970.
@@ -70,6 +138,17 @@ impl Machines {
         self.folder.join("machines")
     }
 
+    /// Whoever changes the list waits here until it is their turn: the picture of a machine
+    /// is another program, and saves something too. The turn ends with the file.
+    fn turn(&self) -> Result<File> {
+        let mut options = File::options();
+        let options = options.write(true).create(true).truncate(false);
+        let file = options.open(self.folder.join("machines.lock"))?;
+        // Some network drives cannot do it, and it is rarely needed.
+        let _ = file.lock();
+        Ok(file)
+    }
+
     /// Each line has a key, an address and a name. More comes after tabs: the time of the
     /// last connection, which can be empty, and then what has a name, such as `icon=tv`.
     pub fn all(&self) -> Result<Vec<Machine>> {
@@ -88,7 +167,7 @@ impl Machines {
                 None | Some("") => None,
                 Some(used) => Some(used.parse().ok()?),
             };
-            let (mut system, mut icon) = (None, None);
+            let (mut system, mut icon, mut wants) = (None, None, Wants::default());
             for part in more {
                 match part.split_once('=')? {
                     ("system", text) => {
@@ -97,8 +176,8 @@ impl Machines {
                         system = Some(System { kind, name });
                     }
                     ("icon", name) => icon = Icon::find(name),
-                    // From a newer version.
-                    _ => {}
+                    // It may be from a newer version.
+                    (name, value) => wants.read(name, value),
                 }
             }
             let mut parts = line.splitn(3, ' ');
@@ -109,6 +188,7 @@ impl Machines {
                 used,
                 system,
                 icon,
+                wants,
             })
         };
         lines
@@ -123,12 +203,14 @@ impl Machines {
     /// A machine that is known already keeps the name that the user has given it. Returns
     /// what is on the list now.
     pub fn keep(&self, mut new: Machine) -> Result<Machine> {
+        let _turn = self.turn()?;
         let mut all = self.all()?;
         let known = all.iter().find(|old| old.key == new.key);
         if let Some(known) = known {
             new.used = new.used.or(known.used);
             new.system = new.system.or(known.system.clone());
             new.icon = new.icon.or(known.icon);
+            new.wants = known.wants.clone();
             if !known.name.is_empty() {
                 new.name = known.name.clone();
             }
@@ -139,29 +221,43 @@ impl Machines {
         Ok(new)
     }
 
-    /// Changes what the machine with this key is called, where it is, and its icon.
-    pub fn change(
-        &self,
-        key: Fingerprint,
-        name: &str,
-        address: SocketAddr,
-        icon: Option<Icon>,
-    ) -> Result<()> {
+    /// Changes what the machine with this key is called, and where it is.
+    pub fn change(&self, key: Fingerprint, name: &str, address: SocketAddr) -> Result<()> {
         if name.is_empty() || name != tidy_name(name) {
             return Err("a name is one line of at most 64 letters".into());
         }
+        let _turn = self.turn()?;
         let mut all = self.all()?;
         if let Some(other) = all.iter().find(|m| m.address == address && m.key != key) {
             return Err(format!("{} has this address already", other.name).into());
         }
-        let machine = all.iter_mut().find(|m| m.key == key);
-        let machine = machine.ok_or("this machine is not on the list any more")?;
-        (machine.name, machine.address, machine.icon) = (name.into(), address, icon);
+        let machine = with_key(&mut all, key)?;
+        (machine.name, machine.address) = (name.into(), address);
         self.write(&all)
+    }
+
+    /// Without an `icon`, the machine has the one of its system.
+    pub fn pick_icon(&self, key: Fingerprint, icon: Option<Icon>) -> Result<()> {
+        let _turn = self.turn()?;
+        let mut all = self.all()?;
+        with_key(&mut all, key)?.icon = icon;
+        self.write(&all)
+    }
+
+    /// Changes how the user wants to see the machine with this key. Returns all of it.
+    pub fn prefer(&self, key: Fingerprint, change: impl FnOnce(&mut Wants)) -> Result<Wants> {
+        let _turn = self.turn()?;
+        let mut all = self.all()?;
+        let machine = with_key(&mut all, key)?;
+        change(&mut machine.wants);
+        let wants = machine.wants.clone();
+        self.write(&all)?;
+        Ok(wants)
     }
 
     /// Forgets everything about the machine with this key.
     pub fn remove(&self, key: Fingerprint) -> Result<()> {
+        let _turn = self.turn()?;
         let mut all = self.all()?;
         all.retain(|m| m.key != key);
         self.write(&all)
@@ -169,6 +265,7 @@ impl Machines {
 
     /// Remembers that the machine with this key was used now.
     pub fn used(&self, key: Fingerprint) -> Result<()> {
+        let _turn = self.turn()?;
         let mut all = self.all()?;
         for machine in all.iter_mut().filter(|m| m.key == key) {
             machine.used = Some(today());
@@ -178,6 +275,7 @@ impl Machines {
 
     /// Remembers what runs on the machine with this key.
     pub fn runs(&self, key: Fingerprint, system: &System) -> Result<()> {
+        let _turn = self.turn()?;
         let mut all = self.all()?;
         let system = Some(System {
             kind: system.kind,
@@ -199,6 +297,9 @@ impl Machines {
             }
             if let Some(icon) = m.icon {
                 line += &format!("\ticon={}", icon.name());
+            }
+            for (name, value) in m.wants.parts() {
+                line += &format!("\t{name}={value}");
             }
             line.trim_end_matches('\t').to_owned() + "\n"
         });
@@ -246,7 +347,109 @@ mod tests {
             used: None,
             system: None,
             icon: None,
+            wants: Wants::default(),
         }
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("flow-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        system::create_private_folder(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn each_machine_has_its_own_settings() {
+        let folder = folder("wants");
+        let machines = Machines::new(&folder);
+        let (first, second) = (machine("10.0.0.2", "tv"), machine("10.0.0.3", "cad"));
+        machines.keep(first.clone()).unwrap();
+        machines.keep(second.clone()).unwrap();
+        let before = fs::read_to_string(folder.join("machines")).unwrap();
+        for decoder in [
+            None,
+            Some(Method::Vulkan),
+            Some(Method::Vaapi),
+            Some(Method::Software),
+        ] {
+            for size in [
+                None,
+                Some(Choice::Window),
+                Some(Choice::Monitor),
+                Some(Choice::Size(3440, 1440)),
+            ] {
+                for on in [true, false] {
+                    let new = Wants {
+                        size,
+                        full_screen: on,
+                        sound_there: !on,
+                        decoder,
+                    };
+                    let kept = machines
+                        .prefer(first.key, |wants| *wants = new.clone())
+                        .unwrap();
+                    assert_eq!(kept, new);
+                    assert_eq!(machines.find("tv").unwrap().wants, new);
+                }
+            }
+        }
+        // A new name, a connection and pairing again do not touch them.
+        let wants = machines
+            .prefer(first.key, |wants| wants.size = Some(Choice::Monitor))
+            .unwrap();
+        machines.change(first.key, "TV 2", first.address).unwrap();
+        machines.used(first.key).unwrap();
+        machines.keep(first.clone()).unwrap();
+        assert_eq!(machines.find("tv 2").unwrap().wants, wants);
+        assert_eq!(machines.find("cad").unwrap().wants, Wants::default());
+        assert!(
+            before.contains(
+                &fs::read_to_string(folder.join("machines"))
+                    .unwrap()
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            )
+        );
+
+        machines.remove(first.key).unwrap();
+        assert!(machines.prefer(first.key, |_| {}).is_err());
+        // Nonsense, and what a newer version writes.
+        let text = format!(
+            "{} 10.0.0.1:1 a\t\tsize=1x1\tstart=upside-down\tsound=\tdecoder=quantum\n",
+            second.key
+        );
+        fs::write(folder.join("machines"), text).unwrap();
+        assert_eq!(machines.all().unwrap()[0].wants, Wants::default());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn nobody_overwrites_what_another_one_saves() {
+        let folder = folder("turns");
+        let machines: Vec<_> = (1..=4)
+            .map(|n| machine(&format!("10.0.0.{n}"), "x"))
+            .collect();
+        for machine in &machines {
+            Machines::new(&folder).keep(machine.clone()).unwrap();
+        }
+        std::thread::scope(|scope| {
+            for machine in &machines {
+                scope.spawn(|| {
+                    for on in [true, false, true, false, true] {
+                        let list = Machines::new(&folder);
+                        let wants = list.prefer(machine.key, |w| w.full_screen = on);
+                        assert_eq!(wants.unwrap().full_screen, on);
+                        list.used(machine.key).unwrap();
+                    }
+                });
+            }
+        });
+        let all = Machines::new(&folder).all().unwrap();
+        assert_eq!(all.len(), 4);
+        assert!(all.iter().all(|m| m.wants.full_screen && m.used.is_some()));
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
@@ -298,28 +501,21 @@ mod tests {
         let all = machines.all().unwrap();
         let (first, second) = (all[0].clone(), all[1].clone());
         let place = address("10.0.0.9").unwrap();
-        machines.change(first.key, "tv", place, None).unwrap();
+        machines.change(first.key, "tv", place).unwrap();
         assert_eq!(machines.find("tv").unwrap().address, place);
         let again = machines.keep(first.clone()).unwrap();
         assert_eq!((&*again.name, again.address), ("tv", first.address));
         for name in ["", " tv", "a\tb", "a\nb", &"x".repeat(65)] {
-            assert!(
-                machines.change(first.key, name, place, None).is_err(),
-                "{name:?}"
-            );
+            assert!(machines.change(first.key, name, place).is_err(), "{name:?}");
         }
-        assert!(
-            machines
-                .change(first.key, "tv", second.address, None)
-                .is_err()
-        );
+        assert!(machines.change(first.key, "tv", second.address).is_err());
         // So does its icon, and what runs on it.
         let system = |name: &str| System {
             kind: System::LINUX,
             name: name.into(),
         };
         for icon in Icon::ALL {
-            machines.change(first.key, "tv", place, Some(icon)).unwrap();
+            machines.pick_icon(first.key, Some(icon)).unwrap();
             assert_eq!(machines.find("tv").unwrap().icon, Some(icon));
         }
         machines
@@ -336,7 +532,8 @@ mod tests {
         machines.keep(second.clone()).unwrap();
         machines.remove(first.key).unwrap();
         assert_eq!(machines.all().unwrap(), std::slice::from_ref(&second));
-        assert!(machines.change(first.key, "tv", place, None).is_err());
+        assert!(machines.change(first.key, "tv", place).is_err());
+        assert!(machines.pick_icon(first.key, None).is_err());
         let text = fs::read_to_string(folder.join("machines")).unwrap();
         assert!(!text.contains(&first.key.to_string()));
 

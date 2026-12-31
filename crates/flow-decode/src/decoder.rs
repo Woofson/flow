@@ -32,6 +32,18 @@ const SPARE: i32 = 2;
 /// The same if another thread feeds the decoder: some more are on their way.
 const SPARE_AHEAD: i32 = SPARE + 4;
 
+/// Which method to decode with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Wish {
+    /// The one that suits the graphics chip.
+    #[default]
+    Automatic,
+    /// Another one, if this computer cannot do it.
+    Rather(Method),
+    /// This one or none.
+    Must(Method),
+}
+
 /// How video is decoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
@@ -111,10 +123,13 @@ pub struct Vulkan {
 }
 
 impl Vulkan {
-    pub fn new(pane: &Pane, method: Option<Method>) -> Result<Self, Error> {
-        match method {
-            Some(method) => Self::open(pane, method),
-            None => {
+    pub fn new(pane: &Pane, wish: Wish) -> Result<Self, Error> {
+        match wish {
+            Wish::Must(method) => Self::open(pane, method),
+            Wish::Rather(method) => {
+                Self::open(pane, method).or_else(|_| Self::new(pane, Wish::Automatic))
+            }
+            Wish::Automatic => {
                 let vulkan = Self::open(pane, Method::Vulkan)?;
                 // SAFETY: the chip belongs to this instance.
                 let about = unsafe { vulkan.instance.get_physical_device_properties(vulkan.chip) };

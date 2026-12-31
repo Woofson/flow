@@ -1,7 +1,7 @@
 //! Which size the host's screen should have: it follows the window, unless the user wants
 //! something else.
 
-use std::{fs, path::PathBuf, time::Duration};
+use std::{error::Error, fs, path::Path, time::Duration};
 
 use flow_core::display::DisplayMode;
 use flow_decode::Item;
@@ -16,7 +16,7 @@ const MOST: u32 = 8192;
 /// A size that comes later than this is not the answer to a choice.
 const ANSWER: Duration = Duration::from_secs(5);
 
-const SIZES: [(u32, u32, &str); 7] = [
+pub const SIZES: [(u32, u32, &str); 7] = [
     (1280, 720, "720p"),
     (1920, 1080, "1080p"),
     (1920, 1200, ""),
@@ -61,16 +61,16 @@ impl Choice {
         }
     }
 
-    fn write(self) -> String {
+    pub fn write(self) -> String {
         match self.size() {
-            Some((width, height)) => format!("{width}x{height}\n"),
-            None if self == Self::Monitor => "monitor\n".into(),
-            None => "window\n".into(),
+            Some((width, height)) => format!("{width}x{height}"),
+            None if self == Self::Monitor => "monitor".into(),
+            None => "window".into(),
         }
     }
 
-    /// Nothing if somebody else wrote the file.
-    fn read(text: &str) -> Option<Self> {
+    /// Nothing if somebody else wrote it.
+    pub fn read(text: &str) -> Option<Self> {
         match text.trim() {
             "window" => Some(Self::Window),
             "monitor" => Some(Self::Monitor),
@@ -83,6 +83,21 @@ impl Choice {
         }
     }
 }
+
+const FILE: &str = "size";
+
+/// For machines without a choice of their own.
+pub fn usual(folder: &Path) -> Choice {
+    let text = fs::read_to_string(folder.join(FILE)).unwrap_or_default();
+    Choice::read(&text).unwrap_or_default()
+}
+
+pub fn keep_usual(folder: &Path, choice: Choice) -> Result<(), Box<dyn Error>> {
+    Ok(fs::write(folder.join(FILE), choice.write() + "\n")?)
+}
+
+/// Remembers a choice.
+pub type Keep = Box<dyn Fn(Choice) -> Result<(), Box<dyn Error>>>;
 
 /// What a line of the menu does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,21 +118,18 @@ pub struct Sizes {
     shows: Option<(u32, u32)>,
     /// When the user has chosen something, while there is no answer.
     picked: Option<Duration>,
-    /// Remembers the choice.
-    file: Option<PathBuf>,
+    keep: Keep,
 }
 
 impl Sizes {
-    /// `only` counts for this time, instead of what the user chose the last time.
-    pub fn new(only: Option<Choice>, file: PathBuf) -> Self {
-        let saved = || Choice::read(&fs::read_to_string(&file).ok()?);
+    pub fn new(choice: Choice, keep: Keep) -> Self {
         Self {
-            choice: only.or_else(saved).unwrap_or_default(),
+            choice,
             asked: None,
             changed: None,
             shows: None,
             picked: None,
-            file: Some(file),
+            keep,
         }
     }
 
@@ -149,9 +161,7 @@ impl Sizes {
         self.picked = Some(now);
         // At once.
         self.changed = Some(now.saturating_sub(SETTLED));
-        if let Some(file) = &self.file
-            && let Err(e) = fs::write(file, choice.write())
-        {
+        if let Err(e) = (self.keep)(choice) {
             say(&format!("the choice of the size cannot be saved: {e}"));
         }
     }
@@ -269,14 +279,7 @@ mod tests {
     }
 
     fn sizes(choice: Choice) -> Sizes {
-        Sizes {
-            choice,
-            asked: None,
-            changed: None,
-            shows: None,
-            picked: None,
-            file: None,
-        }
+        Sizes::new(choice, Box::new(|_| Ok(())))
     }
 
     #[test]

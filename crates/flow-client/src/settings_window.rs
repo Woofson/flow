@@ -1,44 +1,77 @@
-//! The window with the settings. It is a program of its own, so that it can be open beside
-//! the picture of a host. Every choice is saved at once.
+//! The window with the settings: a list of pages at the left, and all of a page beside it, as
+//! in Remote and Brum. It is a program of its own, so that it can be open beside the picture
+//! of a host. Every choice is saved at once. Names and addresses have a button for that.
 
 use std::{
     error::Error,
-    io,
+    io, iter, mem,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    time::{Duration, Instant},
 };
 
+use flow_core::identity::Fingerprint;
 use flow_draw::{
-    canvas::{Area, Canvas, Fonts},
-    pen::{Pen, under},
+    canvas::{Area, Canvas, Fonts, Stroke},
+    pen::{CROSS, GEAR, Pen, shortened, under},
     surface::Face,
     theme::*,
 };
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
-    event::{ElementState, KeyEvent, MouseButton, WindowEvent},
+    event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{Key, ModifiersState, NamedKey},
     window::{CursorIcon, Window, WindowId},
 };
 
 use crate::{
+    icons::{self, Icon},
     light,
+    machines::{self, Machine, Machines, NO_ADDRESS, label},
     settings::{self, HandOver},
+    size::{self, Choice},
+    start::sentence,
     system,
+    wants::{Want, choices},
 };
 
 const TITLE: &str = "Remote Client - Settings";
-const WIDTH: f32 = 460.0;
-const HEIGHT: f32 = 460.0;
-const EDGE: f32 = 24.0;
-const INNER: f32 = WIDTH - 2.0 * EDGE;
+const WIDTH: f32 = 760.0;
+const HEIGHT: f32 = 600.0;
 const LINE: f32 = 20.0;
 const GAP: f32 = 8.0;
-const WAYS: f32 = 148.0;
-const THEME: f32 = 264.0;
-const MESSAGE: f32 = 348.0;
+/// The bar at the top.
+const BAR: f32 = 42.0;
+/// The list of pages, and a line of it.
+const LIST: f32 = 190.0;
+const ENTRY: f32 = 32.0;
+/// Where the machines begin in the list, below their title.
+const MACHINES: f32 = 156.0;
+/// The page beside the list.
+const LEFT: f32 = LIST + 20.0;
+const INNER: f32 = WIDTH - 20.0 - LEFT;
+const TOP: f32 = 56.0;
+/// Where it says what went wrong, or what is done.
+const MESSAGE: f32 = 552.0;
+const MESSAGE_LEFT: f32 = LEFT + 100.0;
+const WAYS: f32 = 156.0;
+/// The parts of the page of a machine.
+const FIELDS: f32 = 88.0;
+const ICONS: f32 = 152.0;
+const WANTS: f32 = 218.0;
+const NOTE: f32 = 464.0;
+const KEY: f32 = 514.0;
+/// The buttons below the question whether to delete a machine.
+const ANSWERS: f32 = 220.0;
+/// The second half of a double click is not for the page that has just appeared.
+const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+
+const HAND_OVER: &str = "Ctrl+Alt+Shift+Z or the arrow in the toolbar takes them back from the \
+                         host. The host gets them again with:";
+const WANTS_NOTE: &str = "Screen, sound and video count from the next connection. The toolbar \
+                          can change the size of the screen at any time.";
 
 /// The settings window that this program has opened, if any.
 #[derive(Default)]
@@ -47,16 +80,30 @@ pub struct Opened {
 }
 
 impl Opened {
-    /// Opens it. One that is open already may be behind something, so a new one takes its
-    /// place. Nothing is lost, because every choice is saved at once.
-    pub fn open(&mut self, folder: &Path) -> io::Result<()> {
+    /// Opens it, at this machine if there is one. A window that is open already may be behind
+    /// something, so a new one takes its place. At most, that loses a name or an address that
+    /// nobody has saved.
+    pub fn open(&mut self, folder: &Path, machine: Option<Fingerprint>) -> io::Result<()> {
         self.close();
         let mut command = Command::new(std::env::current_exe()?);
         command.args(["settings", "--settings"]).arg(folder);
+        if let Some(key) = machine {
+            command.args(["--machine", &key.to_string()]);
+        }
         command.stdin(Stdio::null()).stdout(Stdio::null());
         system::keep_apart(&mut command);
         self.program = Some(command.spawn()?);
         Ok(())
+    }
+
+    /// Also true once after the user has closed it: something may have changed until then.
+    pub fn is_open(&mut self) -> bool {
+        let was_open = self.program.is_some();
+        let ended = |program: &mut Child| !matches!(program.try_wait(), Ok(None));
+        if self.program.as_mut().is_some_and(ended) {
+            self.program = None;
+        }
+        was_open
     }
 
     pub fn close(&mut self) {
@@ -75,102 +122,459 @@ impl Drop for Opened {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Mouse,
+    Look,
+    Machine(Fingerprint),
+}
+
 /// What can be clicked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Spot {
+    Page(Page),
     Way(HandOver),
     /// Light or not, or like the desktop.
     Theme(Option<bool>),
+    Name,
+    Address,
+    /// Saves the name and the address.
+    Save,
+    /// Without one, the system decides about the icon.
+    Icon(Option<Icon>),
+    Want(Want),
+    /// Asks whether to delete the machine.
+    Delete,
+    /// Deletes it.
+    Really,
+    Keep,
     Close,
+}
+
+/// A machine, and what the user has typed about it. That stays while other pages are open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Edit {
+    machine: Machine,
+    name: String,
+    address: String,
+}
+
+impl Edit {
+    fn new(machine: Machine) -> Self {
+        Self {
+            name: machine.name.clone(),
+            address: machines::short(machine.address),
+            machine,
+        }
+    }
+
+    fn is_changed(&self) -> bool {
+        self.name.trim() != self.machine.name
+            || machines::address(&self.address) != Some(self.machine.address)
+    }
 }
 
 /// Everything that decides how the window looks.
 #[derive(Default)]
 struct View {
+    page: Page,
     way: HandOver,
     /// What the user has picked: light or not, or like the desktop.
     light: Option<bool>,
-    /// What went wrong.
-    trouble: Option<String>,
+    /// The size of the screens of machines without a choice.
+    usual: Choice,
+    machines: Vec<Edit>,
+    /// The first machine in the list, if there are too many for the window.
+    first: usize,
+    /// Whether the page asks if the machine should be deleted.
+    asks: bool,
+    /// Whether it is good, and what it says.
+    message: Option<(bool, String)>,
     under_mouse: Option<Spot>,
-    /// Reached with the keyboard.
+    /// Reached with the keyboard. A field also gets what is typed.
     focus: Option<Spot>,
 }
 
+type Titles = Vec<(&'static str, (f32, f32))>;
+
+/// The parts of the page of a machine: their titles with places, and their buttons.
+fn wants_places() -> (Titles, Vec<(Want, Area)>) {
+    const HIGH: f32 = 28.0;
+    const BETWEEN: f32 = 6.0;
+    let half = (INNER - 12.0) / 2.0;
+    let places = [
+        (LEFT, WANTS, INNER),
+        (LEFT, WANTS + 128.0, half),
+        (LEFT + half + 12.0, WANTS + 128.0, half),
+        (LEFT, WANTS + 188.0, INNER),
+    ];
+    let (mut titles, mut buttons) = (Vec::new(), Vec::new());
+    for ((title, columns, wants), (left, top, width)) in choices().into_iter().zip(places) {
+        titles.push((title, (left, top)));
+        let wide = (width + BETWEEN) / columns as f32;
+        for (at, want) in wants.into_iter().enumerate() {
+            let left = left + (at % columns) as f32 * wide;
+            let top = top + 22.0 + (at / columns) as f32 * (HIGH + BETWEEN);
+            buttons.push((want, Area::new(left, top, wide - BETWEEN, HIGH)));
+        }
+    }
+    (titles, buttons)
+}
+
+/// How many machines the list shows at once.
+fn room() -> usize {
+    ((HEIGHT - 8.0 - MACHINES + 2.0) / (ENTRY + 2.0)) as usize
+}
+
+fn entry(at: usize, top: f32) -> Area {
+    let top = top + at as f32 * (ENTRY + 2.0);
+    Area::new(8.0, top, LIST - 16.0, ENTRY)
+}
+
 impl View {
+    /// The machine of this page.
+    fn edit(&self) -> Option<&Edit> {
+        let Page::Machine(key) = self.page else {
+            return None;
+        };
+        self.machines.iter().find(|edit| edit.machine.key == key)
+    }
+
+    fn edit_mut(&mut self) -> Option<&mut Edit> {
+        let Page::Machine(key) = self.page else {
+            return None;
+        };
+        let mut machines = self.machines.iter_mut();
+        machines.find(|edit| edit.machine.key == key)
+    }
+
+    /// Takes over what is on the list now, but not over what the user is typing.
+    fn update(&mut self, mut all: Vec<Machine>) {
+        all.sort_by_key(|machine| label(machine).to_lowercase());
+        let old = mem::take(&mut self.machines);
+        let with_typed = |machine: Machine| {
+            let typed = old.iter().find(|edit| edit.machine.key == machine.key);
+            let typed = typed.filter(|edit| edit.is_changed()).map(|edit| Edit {
+                machine: machine.clone(),
+                ..edit.clone()
+            });
+            let typed = typed.filter(Edit::is_changed);
+            typed.unwrap_or_else(|| Edit::new(machine))
+        };
+        self.machines = all.into_iter().map(with_typed).collect();
+        self.first = self.first.min(self.machines.len().saturating_sub(room()));
+        if self.edit().is_none() && matches!(self.page, Page::Machine(_)) {
+            self.turn(Page::Mouse);
+        }
+    }
+
+    fn turn(&mut self, page: Page) {
+        self.page = page;
+        self.asks = false;
+        self.message = None;
+        self.reveal(page);
+    }
+
+    /// Moves the list so far that it shows this page.
+    fn reveal(&mut self, page: Page) {
+        let place = |edit: &Edit| page == Page::Machine(edit.machine.key);
+        if let Some(at) = self.machines.iter().position(place) {
+            self.first = self.first.clamp((at + 1).saturating_sub(room()), at);
+        }
+    }
+
+    fn scroll(&mut self, down: bool) {
+        let last = self.machines.len().saturating_sub(room());
+        self.first = match down {
+            true => (self.first + 1).min(last),
+            false => self.first.saturating_sub(1),
+        };
+    }
+
     /// In units of the design, in the order of the keyboard.
-    fn spots() -> Vec<(Spot, Area)> {
-        let mut spots = Vec::new();
-        for (at, way) in HandOver::ALL.into_iter().enumerate() {
-            let area = Area::new(EDGE, WAYS + at as f32 * 30.0, INNER, 28.0);
-            spots.push((Spot::Way(way), area));
+    fn spots(&self) -> Vec<(Spot, Area)> {
+        let pages = [Page::Mouse, Page::Look].into_iter().enumerate();
+        let mut spots: Vec<_> = pages
+            .map(|(at, page)| (Spot::Page(page), entry(at, BAR + 10.0)))
+            .collect();
+        let shown = self.machines.iter().skip(self.first).take(room());
+        spots.extend(shown.enumerate().map(|(at, edit)| {
+            let page = Page::Machine(edit.machine.key);
+            (Spot::Page(page), entry(at, MACHINES))
+        }));
+        match self.page {
+            Page::Mouse => {
+                for (at, way) in HandOver::ALL.into_iter().enumerate() {
+                    let area = Area::new(LEFT, WAYS + at as f32 * 30.0, INNER, 28.0);
+                    spots.push((Spot::Way(way), area));
+                }
+            }
+            Page::Look => {
+                let wide = (INNER + GAP) / 3.0;
+                for (at, light) in [None, Some(true), Some(false)].into_iter().enumerate() {
+                    let left = LEFT + at as f32 * wide;
+                    let area = Area::new(left, FIELDS + 24.0, wide - GAP, 36.0);
+                    spots.push((Spot::Theme(light), area));
+                }
+            }
+            Page::Machine(_) if self.asks => spots.extend([
+                (Spot::Really, Area::new(LEFT, ANSWERS, 84.0, 32.0)),
+                (Spot::Keep, Area::new(LEFT + 92.0, ANSWERS, 84.0, 32.0)),
+            ]),
+            Page::Machine(_) => {
+                let (top, wide) = (FIELDS + LINE, (INNER - 84.0 - 2.0 * GAP) / 2.0);
+                spots.extend([
+                    (Spot::Name, Area::new(LEFT, top, wide, 34.0)),
+                    (Spot::Address, Area::new(LEFT + wide + GAP, top, wide, 34.0)),
+                    (Spot::Save, Area::new(WIDTH - 104.0, top, 84.0, 34.0)),
+                ]);
+                let icons = Icon::ALL.into_iter().map(Some);
+                let wide = (INNER + GAP) / (icons.len() + 1) as f32;
+                for (at, icon) in iter::once(None).chain(icons).enumerate() {
+                    let left = LEFT + at as f32 * wide;
+                    let area = Area::new(left, ICONS + 22.0, wide - GAP, 34.0);
+                    spots.push((Spot::Icon(icon), area));
+                }
+                let wants = wants_places().1.into_iter();
+                spots.extend(wants.map(|(want, area)| (Spot::Want(want), area)));
+                spots.push((Spot::Delete, Area::new(LEFT, 556.0, 84.0, 32.0)));
+            }
         }
-        let wide = (INNER + GAP) / 3.0;
-        for (at, light) in [None, Some(true), Some(false)].into_iter().enumerate() {
-            let area = Area::new(EDGE + at as f32 * wide, THEME + 30.0, wide - GAP, 36.0);
-            spots.push((Spot::Theme(light), area));
-        }
-        let close = Area::new(WIDTH - EDGE - 84.0, HEIGHT - 52.0, 84.0, 32.0);
-        spots.push((Spot::Close, close));
+        spots.push((Spot::Close, Area::new(WIDTH - 36.0, 7.0, 28.0, 28.0)));
         spots
     }
 
-    fn at((x, y): (f32, f32)) -> Option<Spot> {
+    fn at(&self, (x, y): (f32, f32)) -> Option<Spot> {
         let inside = |a: &Area| (a.left..a.right).contains(&x) && (a.top..a.bottom).contains(&y);
-        let found = Self::spots().into_iter().find(|(_, area)| inside(area));
+        let found = self.spots().into_iter().find(|(_, area)| inside(area));
         found.map(|(spot, _)| spot)
     }
 
+    /// What the keyboard reaches next. The list moves along.
     fn step(&mut self, back: bool) {
-        let spots = Self::spots();
-        let now = spots.iter().position(|(s, _)| Some(*s) == self.focus);
+        let is_page = |spot: &Spot| matches!(spot, Spot::Page(_));
+        let machines = self.machines.iter().map(|edit| edit.machine.key);
+        let pages = [Page::Mouse, Page::Look].into_iter();
+        let pages = pages.chain(machines.map(Page::Machine)).map(Spot::Page);
+        let others = self.spots().into_iter().map(|(spot, _)| spot);
+        let spots: Vec<_> = pages.chain(others.filter(|spot| !is_page(spot))).collect();
+        let now = spots.iter().position(|spot| Some(*spot) == self.focus);
         let next = match (now, back) {
-            (None, false) => 0,
+            // The page is what matters, and the list comes before it.
+            (None, false) => spots.iter().position(|spot| !is_page(spot)).unwrap_or(0),
             (None, true) => spots.len() - 1,
             (Some(at), false) => (at + 1) % spots.len(),
             (Some(at), true) => (at + spots.len() - 1) % spots.len(),
         };
-        self.focus = spots.get(next).map(|(spot, _)| *spot);
+        self.focus = spots.get(next).copied();
+        if let Some(Spot::Page(page)) = self.focus {
+            self.reveal(page);
+        }
+    }
+
+    fn typed(&mut self, letter: char) {
+        let focus = self.focus;
+        match (self.edit_mut(), focus) {
+            (Some(edit), Some(Spot::Name)) => machines::type_name(&mut edit.name, letter),
+            (Some(edit), Some(Spot::Address)) => {
+                machines::type_address(&mut edit.address, letter);
+            }
+            _ => {}
+        }
+    }
+
+    fn erase(&mut self, all: bool) {
+        let focus = self.focus;
+        let field = match (self.edit_mut(), focus) {
+            (Some(edit), Some(Spot::Name)) => &mut edit.name,
+            (Some(edit), Some(Spot::Address)) => &mut edit.address,
+            _ => return,
+        };
+        if all {
+            field.clear();
+        } else {
+            field.pop();
+        }
     }
 
     fn draw(&self, fonts: &Fonts, size: (u32, u32), scale: f32) -> Canvas {
         let mut pen = Pen::new(fonts, size, (WIDTH, HEIGHT), scale);
-        pen.header(EDGE, "Settings");
-        let titles = fonts.titles(15.0 * scale);
-        let text = theme().text;
-        pen.write(titles, "Mouse and keyboard", (EDGE, 72.0), LINE, text);
-        let about = "Ctrl+Alt+Shift+Z or the arrow in the toolbar takes them back from the host. \
-                     The host gets them again with:";
-        pen.paragraph(about, (EDGE, 98.0), INNER, theme().muted);
-        pen.write(titles, "Theme", (EDGE, THEME), LINE, text);
-        for (spot, area) in Self::spots() {
-            let hot = self.under_mouse == Some(spot);
-            match spot {
-                Spot::Way(way) => pen.radio(area, name(way), self.way == way, hot),
-                Spot::Theme(light) => {
-                    let text = match light {
-                        None => "Like the desktop",
-                        Some(true) => "Light",
-                        Some(false) => "Dark",
-                    };
-                    pen.choice(area, text, self.light == light, hot);
-                }
-                Spot::Close => pen.button(area, "Close", true, hot),
+        self.draw_frame(&mut pen);
+        match self.page {
+            Page::Mouse => {
+                draw_title(&mut pen, "Mouse and keyboard");
+                pen.paragraph(HAND_OVER, (LEFT, FIELDS), INNER, theme().muted);
             }
+            Page::Look => {
+                draw_title(&mut pen, "Appearance");
+                let words = fonts.words(13.0 * scale);
+                pen.write(words, "Theme", (LEFT, FIELDS), LINE, theme().text);
+            }
+            Page::Machine(_) => {
+                if let Some(edit) = self.edit() {
+                    draw_title(&mut pen, &label(&edit.machine));
+                    if self.asks {
+                        let [gone, stays] = question(&edit.machine, fonts);
+                        let top = pen.paragraph(&gone, (LEFT, FIELDS), INNER, theme().text);
+                        pen.paragraph(&stays, (LEFT, top), INNER, theme().muted);
+                    } else {
+                        draw_machine(&mut pen, &edit.machine);
+                    }
+                }
+            }
+        }
+        for (spot, area) in self.spots() {
+            self.draw_spot(&mut pen, spot, area);
             if self.focus == Some(spot) {
                 pen.focus(area);
             }
         }
-        if let Some(trouble) = &self.trouble {
+        if let Some((good, text)) = &self.message {
             let words = fonts.words(13.0 * scale);
-            let lines = words.wrap(trouble, INNER * scale, 2);
-            for (line, text) in lines.iter().enumerate() {
+            let room = (WIDTH - 20.0 - MESSAGE_LEFT) * scale;
+            let colour = if *good { theme().green } else { theme().red };
+            for (line, text) in words.wrap(text, room, 2).iter().enumerate() {
                 let top = MESSAGE + line as f32 * LINE;
-                pen.write(words, text, (EDGE, top), LINE, theme().red);
+                pen.write(words, text, (MESSAGE_LEFT, top), LINE, colour);
             }
         }
         pen.canvas
     }
+
+    /// The bar and the list, without what can be clicked.
+    fn draw_frame(&self, pen: &mut Pen<'_>) {
+        let (fonts, scale) = (pen.fonts, pen.scale);
+        pen.fill(Area::new(0.0, 0.0, WIDTH, BAR), 0.0, theme().header);
+        let list = Area::new(0.0, BAR, LIST, HEIGHT - BAR);
+        pen.fill(list, 0.0, theme().panel);
+        let line = Area::new(LIST - 1.0, BAR, 1.0, HEIGHT - BAR);
+        pen.fill(line, 0.0, theme().border);
+        let line = Area::new(0.0, BAR - 1.0, WIDTH, 1.0);
+        pen.fill(line, 0.0, theme().border);
+        let logo = pen.place(Area::new(14.0, 9.0, 24.0, 24.0));
+        pen.canvas.logo(logo);
+        let titles = fonts.titles(14.0 * scale);
+        pen.write(titles, "Settings", (48.0, 0.0), BAR, theme().text);
+        let words = fonts.words(12.0 * scale);
+        let title = match self.machines.len() {
+            0 => "No machines yet",
+            _ => "Machines",
+        };
+        let place = (17.0, MACHINES - 26.0);
+        pen.write(words, title, place, LINE, theme().muted);
+        // Which part of a long list this is.
+        let (all, room) = (self.machines.len(), room());
+        if all > room {
+            let height = room as f32 * (ENTRY + 2.0) - 2.0;
+            let part = |machines: usize| height * machines as f32 / all as f32;
+            let top = MACHINES + part(self.first);
+            let shown = Area::new(LIST - 6.0, top, 3.0, part(room));
+            pen.fill(shown, 1.5, theme().border);
+        }
+    }
+
+    fn draw_spot(&self, pen: &mut Pen<'_>, spot: Spot, area: Area) {
+        let (hot, focus) = (self.under_mouse == Some(spot), self.focus == Some(spot));
+        let (fonts, scale) = (pen.fonts, pen.scale);
+        match (spot, self.edit()) {
+            (Spot::Page(page), _) => {
+                let of = |key| self.machines.iter().find(|edit| edit.machine.key == key);
+                let (icon, text): (&[Stroke], _) = match page {
+                    Page::Mouse => (&GEAR, "Mouse and keyboard".into()),
+                    Page::Look => (icons::SUN, "Appearance".into()),
+                    Page::Machine(key) => match of(key) {
+                        Some(edit) => (icons::of(&edit.machine), label(&edit.machine)),
+                        None => return,
+                    },
+                };
+                pen.entry(area, icon, &text, self.page == page, hot);
+            }
+            (Spot::Way(way), _) => pen.radio(area, name(way), self.way == way, hot),
+            (Spot::Theme(light), _) => {
+                let text = match light {
+                    None => "Like the desktop",
+                    Some(true) => "Light",
+                    Some(false) => "Dark",
+                };
+                pen.choice(area, text, self.light == light, hot);
+            }
+            (Spot::Name, Some(edit)) => {
+                pen.field(area, fonts.words(14.0 * scale), &edit.name, focus);
+            }
+            (Spot::Address, Some(edit)) => {
+                pen.field(area, fonts.numbers(14.0 * scale), &edit.address, focus);
+            }
+            (Spot::Save, Some(edit)) => pen.button(area, "Save", edit.is_changed(), hot),
+            (Spot::Icon(icon), Some(edit)) => {
+                let on = edit.machine.icon == icon;
+                pen.pick(area, icon.map_or(&[], Icon::strokes), on, hot);
+                if icon.is_none() {
+                    let words = fonts.words(13.0 * scale);
+                    let left = (area.left + area.right - words.width("Auto") / scale) / 2.0;
+                    let height = area.bottom - area.top;
+                    pen.write(words, "Auto", (left, area.top), height, theme().text);
+                }
+            }
+            (Spot::Want(want), Some(edit)) => {
+                let on = want.is_on(&edit.machine.wants, self.usual);
+                pen.choice(area, &want.text(), on, hot);
+            }
+            (Spot::Delete, _) => pen.button(area, "Delete", false, hot),
+            (Spot::Really, _) => pen.button(area, "Delete", true, hot),
+            (Spot::Keep, _) => pen.button(area, "Keep", false, hot),
+            (Spot::Close, _) => {
+                if hot {
+                    pen.fill(area, 6.0, theme().active);
+                }
+                let colour = if hot { theme().red } else { theme().muted };
+                pen.strokes(&CROSS, (area.left + 6.0, area.top + 6.0), 16.0, colour);
+            }
+            // Only machines have them.
+            (Spot::Name | Spot::Address | Spot::Save | Spot::Icon(_) | Spot::Want(_), None) => {}
+        }
+    }
+}
+
+fn draw_title(pen: &mut Pen<'_>, text: &str) {
+    let titles = pen.fonts.titles(16.0 * pen.scale);
+    let text = shortened(titles, text, INNER * pen.scale);
+    pen.write(titles, &text, (LEFT, TOP), 24.0, theme().text);
+}
+
+/// The page of a machine, without what can be clicked.
+fn draw_machine(pen: &mut Pen<'_>, machine: &Machine) {
+    let words = pen.fonts.words(13.0 * pen.scale);
+    let second = LEFT + (INNER - 84.0 - 2.0 * GAP) / 2.0 + GAP;
+    let titles = [
+        ("Name", (LEFT, FIELDS)),
+        ("Address", (second, FIELDS)),
+        ("Icon", (LEFT, ICONS)),
+        ("Key", (LEFT, KEY)),
+    ];
+    for (text, place) in titles.into_iter().chain(wants_places().0) {
+        pen.write(words, text, place, LINE, theme().text);
+    }
+    pen.paragraph(WANTS_NOTE, (LEFT, NOTE), INNER, theme().muted);
+    let numbers = pen.fonts.numbers(12.0 * pen.scale);
+    let key = machine.key.to_string();
+    pen.write(numbers, &key, (LEFT + 34.0, KEY), LINE, theme().muted);
+}
+
+/// What the user should know before a machine is gone.
+fn question(machine: &Machine, fonts: &Fonts) -> [String; 2] {
+    // A long name must not push the text over the buttons.
+    let name = shortened(fonts.words(13.0), &label(machine), 160.0);
+    [
+        format!(
+            "Delete {name}? This client forgets its name, its address, its key and its settings. \
+             To use it again, you have to pair again."
+        ),
+        format!(
+            "{name} still has this client on its own list. If it should not be able to connect \
+             any more, remove it there too."
+        ),
+    ]
 }
 
 fn name(way: HandOver) -> &'static str {
@@ -190,11 +594,14 @@ struct App {
     desktop: bool,
     mouse: (f64, f64),
     held: ModifiersState,
+    /// When a click has asked something or got an answer.
+    asked: Option<Instant>,
     error: Option<Box<dyn Error>>,
 }
 
-/// Shows the settings until the user closes the window.
-pub fn run(folder: PathBuf) -> Result<(), Box<dyn Error>> {
+/// Shows the settings until the user closes the window. Begins with this machine, if it is on
+/// the list.
+pub fn run(folder: PathBuf, machine: Option<Fingerprint>) -> Result<(), Box<dyn Error>> {
     system::create_private_folder(&folder)?;
     system::leave_own_terminal();
     let events = EventLoop::new()?;
@@ -206,8 +613,14 @@ pub fn run(folder: PathBuf) -> Result<(), Box<dyn Error>> {
         desktop: false,
         mouse: (-1.0, -1.0),
         held: ModifiersState::empty(),
+        asked: None,
         error: None,
     };
+    app.load();
+    let listed = |key: &Fingerprint| app.view.machines.iter().any(|e| e.machine.key == *key);
+    if let Some(key) = machine.filter(listed) {
+        app.view.turn(Page::Machine(key));
+    }
     events.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
 }
@@ -217,9 +630,25 @@ impl App {
     fn load(&mut self) {
         self.view.way = settings::hand_over(&self.folder);
         self.view.light = light::picked(&self.folder);
+        self.view.usual = size::usual(&self.folder);
+        match self.machines().all() {
+            Ok(all) => self.view.update(all),
+            Err(e) => self.complain(&format!("The list of machines cannot be read. {e}")),
+        }
+    }
+
+    fn dress(&mut self) {
         if let Some(screen) = &self.screen {
             self.desktop = light::dress(&screen.window, &self.folder);
         }
+    }
+
+    fn machines(&self) -> Machines {
+        Machines::new(&self.folder)
+    }
+
+    fn complain(&mut self, text: &str) {
+        self.view.message = Some((false, text.into()));
     }
 
     fn create(&mut self, events: &ActiveEventLoop) -> Result<(), Box<dyn Error>> {
@@ -232,15 +661,20 @@ impl App {
         screen.window.set_minimized(false);
         screen.window.focus_window();
         self.screen = Some(screen);
-        self.load();
+        self.dress();
         self.redraw();
         Ok(())
     }
 
     fn under_mouse(&self) -> Option<Spot> {
+        self.view.at(self.place()?)
+    }
+
+    /// Where the mouse is, in units of the design.
+    fn place(&self) -> Option<(f32, f32)> {
         let screen = self.screen.as_ref()?;
-        let place = under(self.mouse, screen.size(), (WIDTH, HEIGHT), screen.scale());
-        View::at(place)
+        let room = (WIDTH, HEIGHT);
+        Some(under(self.mouse, screen.size(), room, screen.scale()))
     }
 
     fn redraw(&mut self) {
@@ -248,6 +682,7 @@ impl App {
         if let Some(screen) = &self.screen {
             screen.window.request_redraw();
             screen.window.set_cursor(match self.view.under_mouse {
+                Some(Spot::Name | Spot::Address) => CursorIcon::Text,
                 Some(_) => CursorIcon::Pointer,
                 None => CursorIcon::Default,
             });
@@ -255,34 +690,125 @@ impl App {
     }
 
     fn pick(&mut self, spot: Spot, events: &ActiveEventLoop) {
-        let saved = match (spot, &self.screen) {
-            (Spot::Close, _) => return events.exit(),
-            (Spot::Way(way), _) => settings::keep_hand_over(&self.folder, way),
-            (Spot::Theme(light), Some(screen)) => {
-                light::choose(&screen.window, &self.folder, light, self.desktop)
+        let key = self.view.edit().map(|edit| edit.machine.key);
+        let saved = match (spot, key, &self.screen) {
+            (Spot::Close, ..) => return events.exit(),
+            (Spot::Page(page), ..) => {
+                self.view.turn(page);
+                return self.redraw();
             }
-            (Spot::Theme(_), None) => Ok(()),
+            (Spot::Name | Spot::Address, ..) => {
+                self.view.focus = Some(spot);
+                return self.redraw();
+            }
+            (Spot::Save, ..) => {
+                self.save();
+                return self.redraw();
+            }
+            (Spot::Delete | Spot::Keep, ..) => {
+                self.view.asks = spot == Spot::Delete;
+                self.view.message = None;
+                // Enter must not delete anything by accident.
+                let next = if self.view.asks {
+                    Spot::Keep
+                } else {
+                    Spot::Delete
+                };
+                self.view.focus = self.view.focus.map(|_| next);
+                self.asked = Some(Instant::now());
+                return self.redraw();
+            }
+            (Spot::Really, Some(key), _) => {
+                self.delete(key);
+                return self.redraw();
+            }
+            (Spot::Way(way), ..) => settings::keep_hand_over(&self.folder, way).map_err(Into::into),
+            (Spot::Theme(light), _, Some(screen)) => {
+                light::choose(&screen.window, &self.folder, light, self.desktop).map_err(Into::into)
+            }
+            (Spot::Icon(icon), Some(key), _) => self.machines().pick_icon(key, icon),
+            (Spot::Want(want), Some(key), _) => {
+                let saved = self.machines().prefer(key, |wants| want.choose(wants));
+                saved.map(drop)
+            }
+            (Spot::Theme(_) | Spot::Icon(_) | Spot::Want(_) | Spot::Really, ..) => Ok(()),
         };
-        let trouble = |e| format!("This cannot be saved. {e}");
-        self.view.trouble = saved.err().map(trouble);
+        self.view.message = None;
         // Shows what counts, also if it was not saved.
-        self.view.way = settings::hand_over(&self.folder);
-        self.view.light = light::picked(&self.folder);
+        self.load();
+        if let Err(e) = saved {
+            self.complain(&format!(
+                "This cannot be saved. {}",
+                sentence(&e.to_string())
+            ));
+        }
         self.redraw();
     }
 
+    /// The name and the address of the machine.
+    fn save(&mut self) {
+        let Some(edit) = self.view.edit() else {
+            return;
+        };
+        let (key, name) = (edit.machine.key, edit.name.trim().to_owned());
+        if name.is_empty() {
+            self.view.focus = Some(Spot::Name);
+            return self.complain("The machine needs a name");
+        }
+        let Some(address) = machines::address(&edit.address) else {
+            self.view.focus = Some(Spot::Address);
+            return self.complain(NO_ADDRESS);
+        };
+        match self.machines().change(key, &name, address) {
+            Ok(()) => {
+                self.view.message = Some((true, "The name and the address are saved".into()));
+                self.load();
+                // The list is in the order of the names.
+                self.view.reveal(Page::Machine(key));
+            }
+            Err(e) => self.complain(&sentence(&e.to_string())),
+        }
+    }
+
+    fn delete(&mut self, key: Fingerprint) {
+        let name = self.view.edit().map(|edit| label(&edit.machine));
+        self.asked = Some(Instant::now());
+        match self.machines().remove(key) {
+            Ok(()) => {
+                self.load();
+                self.view.focus = None;
+                let text = format!("{} is deleted", name.unwrap_or_default());
+                self.view.message = Some((true, text));
+            }
+            Err(e) => self.complain(&sentence(&e.to_string())),
+        }
+    }
+
     fn key(&mut self, event: &KeyEvent, events: &ActiveEventLoop) {
+        let typing = matches!(self.view.focus, Some(Spot::Name | Spot::Address));
         match &event.logical_key {
-            Key::Named(NamedKey::Escape) => events.exit(),
+            Key::Named(NamedKey::Backspace) => self.view.erase(self.held.control_key()),
+            // Holding one of the others must not do it again and again.
+            _ if event.repeat => return,
+            Key::Named(NamedKey::Escape) if self.view.asks => {
+                return self.pick(Spot::Keep, events);
+            }
+            Key::Named(NamedKey::Escape) => return events.exit(),
             Key::Named(NamedKey::Tab) => self.view.step(self.held.shift_key()),
             Key::Named(NamedKey::ArrowDown | NamedKey::ArrowRight) => self.view.step(false),
             Key::Named(NamedKey::ArrowUp | NamedKey::ArrowLeft) => self.view.step(true),
+            Key::Named(NamedKey::Enter) if typing => return self.pick(Spot::Save, events),
+            Key::Named(NamedKey::Space) if typing => self.view.typed(' '),
             Key::Named(NamedKey::Enter | NamedKey::Space) => {
                 if let Some(spot) = self.view.focus {
                     return self.pick(spot, events);
                 }
             }
-            _ => return,
+            _ if self.held.control_key() || self.held.alt_key() => return,
+            _ => {
+                let text = event.text.as_ref().map_or("", |text| text.as_str());
+                text.chars().for_each(|letter| self.view.typed(letter));
+            }
         }
         self.redraw();
     }
@@ -313,6 +839,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::ThemeChanged(_) | WindowEvent::Focused(true) => {
                 self.load();
+                self.dress();
                 self.redraw();
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.redraw(),
@@ -321,7 +848,7 @@ impl ApplicationHandler for App {
                 event,
                 is_synthetic: false,
                 ..
-            } if event.state == ElementState::Pressed && !event.repeat => self.key(&event, events),
+            } if event.state == ElementState::Pressed => self.key(&event, events),
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse = (position.x, position.y);
                 if self.under_mouse() != self.view.under_mouse {
@@ -332,11 +859,24 @@ impl ApplicationHandler for App {
                 self.mouse = (-1.0, -1.0);
                 self.redraw();
             }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let y = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => f64::from(y),
+                    MouseScrollDelta::PixelDelta(by) => by.y,
+                };
+                if y != 0.0 && self.place().is_some_and(|(x, _)| x < LIST) {
+                    self.view.scroll(y < 0.0);
+                    self.redraw();
+                }
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
             } => {
+                if self.asked.is_some_and(|at| at.elapsed() < DOUBLE_CLICK) {
+                    return;
+                }
                 if let Some(spot) = self.under_mouse() {
                     self.view.focus = None;
                     self.pick(spot, events);
@@ -349,45 +889,197 @@ impl ApplicationHandler for App {
 
 #[cfg(test)]
 mod tests {
+    use flow_core::identity::Identity;
+
     use super::*;
+    use crate::machines::Wants;
+
+    fn machine(name: &str) -> Machine {
+        Machine {
+            key: Identity::generate().unwrap().0.fingerprint(),
+            address: "10.0.0.2:47600".parse().unwrap(),
+            name: name.into(),
+            used: None,
+            system: None,
+            icon: None,
+            wants: Wants::default(),
+        }
+    }
+
+    fn view(names: &[&str]) -> View {
+        let mut view = View::default();
+        view.update(names.iter().map(|name| machine(name)).collect());
+        view
+    }
+
+    /// The page of the first machine.
+    fn at_machine(names: &[&str]) -> View {
+        let mut view = view(names);
+        view.turn(Page::Machine(view.machines[0].machine.key));
+        view
+    }
+
+    fn many(count: usize) -> Vec<String> {
+        (0..count).map(|n| format!("machine {n:02}")).collect()
+    }
 
     #[test]
     fn everything_can_be_reached_and_nothing_overlaps() {
-        let spots = View::spots();
-        for (at, (spot, area)) in spots.iter().enumerate() {
-            assert!(area.right <= WIDTH && area.bottom <= HEIGHT);
-            let middle = (
-                (area.left + area.right) / 2.0,
-                (area.top + area.bottom) / 2.0,
-            );
-            assert_eq!(View::at(middle), Some(*spot));
-            for (_, other) in &spots[at + 1..] {
-                let apart = area.bottom <= other.top || area.right <= other.left;
-                assert!(apart, "{spot:?}");
+        let names = many(30);
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let look = View {
+            page: Page::Look,
+            ..View::default()
+        };
+        let mut asks = at_machine(&["tv"]);
+        asks.asks = true;
+        for mut view in [
+            view(&[]),
+            look,
+            at_machine(&["tv"]),
+            at_machine(&names),
+            asks,
+        ] {
+            let spots = view.spots();
+            for (at, (spot, area)) in spots.iter().enumerate() {
+                assert!(area.right <= WIDTH && area.bottom <= HEIGHT, "{spot:?}");
+                let middle = (
+                    (area.left + area.right) / 2.0,
+                    (area.top + area.bottom) / 2.0,
+                );
+                assert_eq!(view.at(middle), Some(*spot));
+                for (other, b) in &spots[at + 1..] {
+                    let apart = area.bottom <= b.top
+                        || b.bottom <= area.top
+                        || area.right <= b.left
+                        || b.right <= area.left;
+                    assert!(apart, "{spot:?} {other:?}");
+                }
             }
-        }
-        let mut view = View::default();
-        for (spot, _) in &spots {
+            // The keyboard reaches all of it, also the machines that are not in sight, and
+            // then begins again.
+            let all = spots.len() + view.machines.len().saturating_sub(room());
             view.step(false);
-            assert_eq!(view.focus, Some(*spot));
+            assert!(!matches!(view.focus, Some(Spot::Page(_))));
+            let first = view.focus;
+            let mut reached = Vec::new();
+            for _ in 0..all {
+                assert!(!reached.contains(&view.focus));
+                assert!(
+                    view.spots()
+                        .iter()
+                        .any(|(spot, _)| Some(*spot) == view.focus)
+                );
+                reached.push(view.focus);
+                view.step(false);
+            }
+            assert_eq!(view.focus, first);
+            view.step(true);
+            assert_eq!(view.focus, reached.last().copied().flatten());
         }
-        view.step(false);
-        assert_eq!(view.focus, Some(spots[0].0));
-        view.step(true);
-        assert_eq!(view.focus, Some(Spot::Close));
     }
 
     #[test]
     fn the_words_fit() {
         let fonts = Fonts::new();
+        let view = at_machine(&["tv"]);
         let wide = |area: &Area| area.right - area.left;
-        for (spot, area) in View::spots() {
-            if let Spot::Way(way) = spot {
-                assert!(fonts.words(13.0).width(name(way)) < wide(&area) - 34.0);
+        for (spot, area) in view.spots().iter().chain(&self::view(&[]).spots()) {
+            match spot {
+                Spot::Way(way) => {
+                    assert!(fonts.words(13.0).width(name(*way)) < wide(area) - 34.0);
+                }
+                Spot::Want(want) => {
+                    let text = fonts.titles(13.0).width(&want.text());
+                    assert!(text <= wide(area) - 8.0, "{want:?}");
+                    assert!(area.bottom <= NOTE);
+                }
+                Spot::Page(Page::Mouse) => {
+                    let text = fonts.titles(12.0).width("Mouse and keyboard");
+                    assert!(text <= wide(area) - 42.0);
+                }
+                _ => {}
             }
         }
         let theme = fonts.titles(13.0).width("Like the desktop");
         assert!(theme + 8.0 < (INNER + GAP) / 3.0 - GAP);
+        let lines = |text: &str| fonts.words(13.0).wrap(text, INNER, 99).len() as f32;
+        assert!(FIELDS + lines(HAND_OVER) * LINE <= WAYS);
+        assert!(NOTE + lines(WANTS_NOTE) * LINE <= KEY);
+        assert!(fonts.numbers(12.0).width(&"0".repeat(64)) + 34.0 <= INNER);
+        for name in ["W".repeat(64), "WWWW ".repeat(12), String::new()] {
+            let [gone, stays] = question(&machine(&name), &fonts);
+            assert!(FIELDS + (lines(&gone) + lines(&stays)) * LINE + 12.0 <= ANSWERS);
+        }
+    }
+
+    #[test]
+    fn what_is_typed_stays_until_it_is_saved() {
+        let mut view = at_machine(&["tv", "work"]);
+        view.focus = Some(Spot::Name);
+        " Bølgen\u{1b}\n".chars().for_each(|c| view.typed(c));
+        view.focus = Some(Spot::Address);
+        view.erase(true);
+        "10.0.0.7 x".chars().for_each(|c| view.typed(c));
+        let texts = |view: &View| {
+            let edit = view.edit().unwrap();
+            (edit.name.clone(), edit.address.clone(), edit.is_changed())
+        };
+        let typed = ("tv Bølgen".into(), "10.0.0.7".into(), true);
+        assert_eq!(texts(&view), typed);
+        // Another page, and another program that saves something.
+        let all = |view: &View| -> Vec<_> {
+            let machines = view.machines.iter();
+            machines.map(|edit| edit.machine.clone()).collect()
+        };
+        let page = view.page;
+        view.turn(Page::Look);
+        let mut changed = all(&view);
+        changed[0].used = Some(5);
+        changed[1].name = "a new name".into();
+        view.update(changed);
+        view.turn(page);
+        assert_eq!(texts(&view), typed);
+        assert_eq!(view.machines[0].name, "a new name");
+        assert!(!view.machines[0].is_changed());
+        // Buttons take no letters.
+        view.focus = Some(Spot::Delete);
+        view.typed('a');
+        view.erase(true);
+        assert_eq!(texts(&view), typed);
+        // Saved: there is nothing to keep any more.
+        let mut saved = all(&view);
+        saved[1].name = "tv Bølgen".into();
+        saved[1].address = "10.0.0.7:47600".parse().unwrap();
+        view.update(saved);
+        assert!(!texts(&view).2);
+        // Names and addresses have an end.
+        for (spot, letter) in [(Spot::Name, 'ø'), (Spot::Address, '1')] {
+            view.focus = Some(spot);
+            (0..99).for_each(|_| view.typed(letter));
+        }
+        let (name, address, _) = texts(&view);
+        assert!(name.len() <= 64 && address.len() <= 60);
+        // The machine is gone.
+        view.asks = true;
+        view.update(Vec::new());
+        assert_eq!((view.page, view.asks), (Page::Mouse, false));
+    }
+
+    #[test]
+    fn a_long_list_moves() {
+        let names = many(30);
+        let mut view = view(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        (0..99).for_each(|_| view.scroll(true));
+        assert_eq!(view.first, 30 - room());
+        view.turn(Page::Machine(view.machines[0].machine.key));
+        assert_eq!(view.first, 0);
+        view.turn(Page::Machine(view.machines[29].machine.key));
+        assert_eq!(view.first, 30 - room());
+        view.update(vec![machine("one")]);
+        assert_eq!(view.first, 0);
+        view.scroll(true);
+        assert_eq!(view.first, 0);
     }
 
     /// `FLOW_PICTURES` names a folder for the pictures, to look at them.
@@ -395,23 +1087,44 @@ mod tests {
     fn it_can_be_drawn_in_every_size() {
         let _turn = light::TURNS.lock().unwrap_or_else(|e| e.into_inner());
         let fonts = Fonts::new();
-        for light in [false, true] {
+        let mut look = view(&["VIGGEN"]);
+        look.page = Page::Look;
+        look.message = Some((
+            false,
+            "This cannot be saved. No space left on device".into(),
+        ));
+        let mut mouse = view(&[]);
+        mouse.focus = Some(Spot::Way(HandOver::Click));
+        let mut one = at_machine(&["hawk", "VIGGEN", &"W".repeat(64)]);
+        one.focus = Some(Spot::Name);
+        one.typed('2');
+        one.message = Some((false, "This cannot be saved. ".repeat(20)));
+        let mut asks = at_machine(&[&"W".repeat(64)]);
+        asks.asks = true;
+        asks.focus = Some(Spot::Keep);
+        let names = many(30);
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let pages = [
+            ("mouse", mouse),
+            ("look", look),
+            ("machine", one),
+            ("delete", asks),
+            ("many", at_machine(&names)),
+        ];
+        for (light, (name, view)) in [false, true]
+            .into_iter()
+            .flat_map(|light| pages.iter().map(move |page| (light, page)))
+        {
             set_light(light);
-            let view = View {
-                light: Some(light),
-                trouble: light.then(|| "This cannot be saved. No space left on device".into()),
-                focus: Some(Spot::Way(HandOver::Click)),
-                ..View::default()
-            };
-            for (width, height, scale) in [(460, 460, 1.0), (920, 920, 2.0), (1, 1, 1.0)] {
+            for (width, height, scale) in [(760, 600, 1.0), (1520, 1200, 2.0), (1, 1, 1.0)] {
                 let bytes = view.draw(&fonts, (width, height), scale).bytes();
                 assert_eq!(bytes.len(), (width * height * 4) as usize);
-                if let Some(folder) = std::env::var_os("FLOW_PICTURES").filter(|_| width == 920) {
+                if let Some(folder) = std::env::var_os("FLOW_PICTURES").filter(|_| width == 1520) {
                     let header = format!(
                         "P7\nWIDTH {width}\nHEIGHT {height}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n"
                     );
-                    let name = if light { "settings-light" } else { "settings" };
-                    let file = PathBuf::from(folder).join(format!("{name}.pam"));
+                    let light = if light { "-light" } else { "" };
+                    let file = PathBuf::from(folder).join(format!("settings-{name}{light}.pam"));
                     std::fs::write(file, [header.as_bytes(), &bytes].concat()).unwrap();
                 }
             }

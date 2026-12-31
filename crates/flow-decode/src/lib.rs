@@ -14,7 +14,7 @@ mod upload;
 
 pub use bar::{Bar, Face, Item, Spot, Tool};
 pub use colour::fit;
-pub use decoder::{Fed, Feeder, Method, Picture};
+pub use decoder::{Fed, Feeder, Method, Picture, Wish};
 pub use error::Error;
 pub use look::{Artist, Card, Kind, Notice, Row, Scene, Stats, Toast, Tone};
 pub use player::{Lead, Pane, Player, Window};

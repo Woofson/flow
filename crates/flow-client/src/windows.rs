@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use flow_core::input::Hands;
 use flow_core::place::Place;
+use flow_decode::Method;
 use flow_encode::nvidia::{Error, Wish, ask_driver};
 use flow_platform_windows::{area, refresh::Refreshes, shortcuts, tray};
 pub use flow_platform_windows::{
@@ -19,6 +20,9 @@ use crate::{
     hold::{Clock, Refresh},
     say,
 };
+
+/// What can decode video here.
+pub const METHODS: &[Method] = &[Method::Vulkan, Method::Software];
 
 /// Whether this client can play sound.
 pub const SOUND: bool = true;

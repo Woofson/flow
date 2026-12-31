@@ -216,6 +216,45 @@ impl<'a> Pen<'a> {
         );
     }
 
+    /// A button with an icon.
+    pub fn pick(&mut self, area: Area, icon: &[Stroke], on: bool, hot: bool) {
+        let theme = theme();
+        self.fill(area, 6.0, if hot { theme.active } else { theme.panel });
+        let (width, edge) = if on {
+            (2.0, theme.amber)
+        } else {
+            (1.0, theme.border)
+        };
+        self.border(area, 6.0, width, edge);
+        let place = (
+            (area.left + area.right) / 2.0 - 9.0,
+            (area.top + area.bottom) / 2.0 - 9.0,
+        );
+        let colour = if on { theme.amber } else { theme.muted };
+        self.strokes(icon, place, 18.0, colour);
+    }
+
+    /// A page in a list of pages, as in the settings of Remote.
+    pub fn entry(&mut self, area: Area, icon: &[Stroke], text: &str, on: bool, hot: bool) {
+        let theme = theme();
+        let mut colour = if hot { theme.text } else { theme.muted };
+        if on {
+            colour = theme.amber;
+            let place = self.place(area);
+            let glow = |_: f32, _: f32| (theme.amber, 0.18);
+            self.canvas.fill(place, 6.0 * self.scale, glow);
+            self.border(area, 6.0, 1.0, theme.amber);
+        } else if hot {
+            self.fill(area, 6.0, theme.active);
+        }
+        self.strokes(icon, (area.left + 9.0, area.top + 8.0), 16.0, colour);
+        let letters = self.fonts.titles(12.0 * self.scale);
+        let room = (area.right - area.left - 42.0) * self.scale;
+        let text = shortened(letters, text, room);
+        let height = area.bottom - area.top;
+        self.write(letters, &text, (area.left + 34.0, area.top), height, colour);
+    }
+
     /// Writes over several lines, and returns where the next text begins.
     pub fn paragraph(
         &mut self,

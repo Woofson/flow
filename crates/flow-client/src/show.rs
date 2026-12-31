@@ -12,7 +12,7 @@ use std::{
 };
 
 use flow_core::{key_test, stats::Times, view::Wishes};
-use flow_decode::{Artist, Fed, Feeder, Method, Notice, Pane, Picture, Player, Scene, Tone};
+use flow_decode::{Artist, Fed, Feeder, Notice, Pane, Picture, Player, Scene, Tone, Wish};
 use tokio::sync::oneshot;
 
 use crate::{
@@ -139,7 +139,7 @@ pub struct Shared<'a> {
 /// Runs until no more frames can come. Says on `ready` when it can take the first one.
 pub fn show(
     pane: Pane,
-    method: Option<Method>,
+    wish: Wish,
     ready: oneshot::Sender<()>,
     frames: Receiver<Arrived>,
     shared: &Shared,
@@ -151,7 +151,7 @@ pub fn show(
         threads.spawn(move || paint(artist, &stopped, shared, scene));
         // Dropped at the end, also after an error, which stops the other thread.
         let _going = going;
-        play(pane, method, ready, frames, shared, scene)
+        play(pane, wish, ready, frames, shared, scene)
     })
 }
 
@@ -193,14 +193,14 @@ fn paint(mut artist: Artist, stopped: &Receiver<()>, shared: &Shared, scene: &Mu
 
 fn play(
     pane: Pane,
-    method: Option<Method>,
+    wish: Wish,
     ready: oneshot::Sender<()>,
     frames: Receiver<Arrived>,
     shared: &Shared,
     scene: &Mutex<Arc<Scene>>,
 ) -> Result<(), Box<dyn Error>> {
     let at = shared.size.get();
-    let mut player = Player::new(pane, at, method)?;
+    let mut player = Player::new(pane, at, wish)?;
     if shared.key_test.is_some() {
         player.watch(key_test::MIDDLE);
     }
@@ -210,6 +210,13 @@ fn play(
         player.method()
     ));
     shared.meter.decodes_with(player.method());
+    if let Wish::Rather(method) = wish
+        && method != player.method()
+    {
+        say(&format!("{method} does not work on this computer"));
+        let text = "This computer cannot decode the video as chosen, so it does it as usual";
+        shared.board.say(Tone::Warning, text, now());
+    }
     let feeder = player.feeder()?;
     let mut stage = Stage {
         player,

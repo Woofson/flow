@@ -2,12 +2,16 @@
 
 pub use flow_platform_linux::{host_name, menu, now, private_files::*, sound::Speaker, tray::tell};
 
+/// What can decode video here.
+pub const METHODS: &[Method] = &[Method::Vulkan, Method::Vaapi, Method::Software];
+
 /// Whether this client can play sound.
 pub const SOUND: bool = true;
 
 use std::sync::Arc;
 
 use flow_core::input::Hands;
+use flow_decode::Method;
 use flow_platform_linux::{hyprland::Hyprland, shortcuts};
 use winit::{
     dpi::PhysicalSize,

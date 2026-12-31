@@ -101,24 +101,26 @@ The code works once, for 2 minutes, and ends after 3 wrong tries. Nobody else ca
 somebody who listens or sits in between. `remote-host pair laptop --may watch` gives the client a
 name and says what it may do.
 
-The three dots beside a machine in the window change its name, address or icon, or delete it. The
-windows are light or dark like your desktop, and the button with the sun or moon switches. In a
+The settings have a list at the left: mouse and keyboard, appearance, and each of your machines. The
+three dots beside a machine open them at its page, which has everything about it: its name, address
+and icon, the size of its screen, full screen, where its sound plays, how the video is decoded, and
+a button to delete it. What you say in the terminal comes before these.
+
+The windows are light or dark like your desktop, and the button with the sun or moon switches. In a
 terminal, `remote-client machines` lists the machines and `remote-client forget NAME` deletes one.
 You can also exchange the keys by hand, with `remote-client add NAME HOST_ADDRESS HOST_KEY` on the
 client and `remote-host approve` on the host.
 
 The host's screen gets the size of your window, and follows when you change that. The button with
 the screen in the toolbar opens a menu with other choices: the size of your monitor, or a fixed one.
-The client remembers it. "Fit window to host", at the end of the menu, gives your window the size of
-the host's screen once. A host on Windows has a list of sizes and takes the nearest one. For one
-session, `--mode 1920x1080@60` sets the size too. Start with `--fullscreen`, or press
-Ctrl+Alt+Shift+F to switch. The window says what it is waiting for when something takes long.
+The client remembers it for each machine. "Fit window to host", at the end of the menu, gives your
+window the size of the host's screen once. A host on Windows has a list of sizes and takes the
+nearest one. For one session, `--mode 1920x1080@60` sets the size too. Start with `--fullscreen`, or
+press Ctrl+Alt+Shift+F to switch. The window says what it is waiting for when something takes long.
 Ctrl+Alt+Shift+S shows how the
 stream is doing: first small, then with all numbers, then not at all.
 
-`remote-client` without anything else opens a window that is not connected. It has no list of
-hosts yet, so connect as shown above. After disconnecting, the window stays, and its last
-button closes it.
+After disconnecting, a window that was started from the terminal stays, and its last button closes it.
 
 ### Icon of the host
 
