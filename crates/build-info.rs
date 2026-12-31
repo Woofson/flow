@@ -1,10 +1,14 @@
-//! Tells the programs which source code they are made of, for "About" and `--version`.
+//! Tells the programs which source code they are made of, for "About" and `--version`, and makes
+//! the list of what is inside them.
 
 use std::{
     env,
     path::{Path, PathBuf},
     process::Command,
 };
+
+#[path = "licences/list.rs"]
+mod list;
 
 /// What this Git command prints, if it works. It writes nothing, or the next build would think
 /// that something has changed.
@@ -51,6 +55,8 @@ fn main() {
         "crates",
         "assets",
         "Cargo.lock",
+        "Cargo.toml",
+        "LICENSE",
         ".git/HEAD",
         ".git/logs/HEAD",
     ] {
@@ -71,4 +77,14 @@ fn main() {
     let version = env::var("CARGO_PKG_VERSION").expect("cargo sets it");
     println!("cargo::rustc-env=REMOTE_BUILD={build}");
     println!("cargo::rustc-env=REMOTE_VERSION={version} (build {build})");
+
+    let cargo = |name: &str| env::var(name).expect("cargo sets it");
+    let file = PathBuf::from(cargo("OUT_DIR")).join("parts.rs");
+    let parts = list::parts(&root, &cargo("CARGO_PKG_NAME"), &cargo("TARGET"));
+    if let Err(e) = parts.and_then(|parts| list::write(&parts, &file)) {
+        println!(
+            "cargo::error=The list of licences: {}",
+            e.trim().replace('\n', " ")
+        );
+    }
 }

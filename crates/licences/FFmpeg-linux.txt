@@ -1,0 +1,3 @@
+Remote Client decodes video with the FFmpeg of your system. It is not a part of Remote on Linux, and your distribution says which licence its build has: the LGPL, or the GPL.
+
+Copyright (c) 2000-2026 the FFmpeg developers. The source code is at https://ffmpeg.org.

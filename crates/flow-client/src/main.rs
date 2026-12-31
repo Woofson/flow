@@ -31,6 +31,7 @@ mod linux;
 mod load;
 mod machines;
 mod meter;
+mod parts;
 mod settings;
 mod settings_window;
 mod show;
@@ -50,6 +51,11 @@ use windows as system;
 
 #[cfg(not(any(target_os = "linux", windows)))]
 compile_error!("Remote Flow clients run on Linux and Windows only");
+
+// Its tests. Only the build uses it.
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../../licences/list.rs"]
+mod list;
 
 #[derive(Parser)]
 #[command(

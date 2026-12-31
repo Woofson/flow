@@ -117,7 +117,11 @@ works until you remove it from the access list of each machine.
 
 "About", at the bottom of the list or with a click on the logo, says which version this is, and how
 this computer decodes. "Copy for a report" copies that for the report of a problem, without keys,
-addresses and names of computers. The program asks nothing from the internet for this page.
+addresses and names of computers. "Made with" lists everything that is inside the program, and a
+click on an entry shows its licence. The program asks nothing from the internet for this page.
+
+The build makes that list. It stops if a library has a licence that is not approved in
+`crates/licences/list.rs`, or no text of its licence.
 
 The windows are light or dark like your desktop, and the button with the sun or moon switches. In a
 terminal, `remote-client machines` lists the machines and `remote-client forget NAME` deletes one.

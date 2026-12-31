@@ -33,7 +33,9 @@ use crate::{
     icons::{self, Icon},
     identity_in, light,
     machines::{self, Machine, Machines, NO_ADDRESS, label},
-    new_identity, sessions,
+    new_identity,
+    parts::{PARTS, Part},
+    sessions,
     settings::{self, HandOver, TitleBar},
     size::{self, Choice},
     start::sentence,
@@ -73,8 +75,18 @@ const KEY: f32 = 566.0;
 /// Large enough for the logo with the small squares, on every screen.
 const LOGO: f32 = 128.0;
 const BUTTONS: f32 = 200.0;
-const COMPUTER: f32 = 252.0;
-const HOSTS: f32 = 352.0;
+/// What the rest of the page shows: this computer, or what the program is made with.
+const TABS: f32 = 244.0;
+const COMPUTER: f32 = 284.0;
+const HOSTS: f32 = 360.0;
+/// The list of what the program is made with, and the text about one of them.
+const PART: f32 = 24.0;
+const PARTS_SHOWN: usize = 12;
+const READ: f32 = COMPUTER + 34.0;
+const READ_LINE: f32 = 18.0;
+const READ_SHOWN: usize = 14;
+/// Leaves room for the mark that shows which part of the text this is.
+const READ_WIDTH: f32 = INNER - 14.0;
 /// How many hosts there is room for.
 const MOST_HOSTS: usize = 5;
 /// Where the values begin, beside their names.
@@ -189,6 +201,12 @@ enum Spot {
     Source,
     /// Copies the text for a report of a problem.
     Copy,
+    /// Shows what the program is made with, or this computer.
+    Tab(bool),
+    /// Opens the licence of this part of the program.
+    Part(usize),
+    /// Back to the list of parts.
+    Parts,
     Keep,
     /// Opens the page about the program.
     Logo,
@@ -235,6 +253,11 @@ struct View {
     /// The key of this computer.
     key: String,
     facts: Facts,
+    /// Whether "About" shows what the program is made with, and the first part that it shows.
+    made_with: bool,
+    first_part: usize,
+    /// The part whose licence is open, with its lines and the first one that is shown.
+    reading: Option<(usize, Vec<String>, usize)>,
     /// Whether the page asks if the machine should be deleted, or if the key should be new.
     asks: bool,
     /// Whether it is good, and what it says.
@@ -322,6 +345,9 @@ impl View {
         self.page = page;
         self.asks = false;
         self.message = None;
+        self.made_with = false;
+        self.first_part = 0;
+        self.reading = None;
         self.reveal(page);
     }
 
@@ -339,6 +365,48 @@ impl View {
             true => (self.first + 1).min(last),
             false => self.first.saturating_sub(1),
         };
+    }
+
+    /// Moves the text or the list of "About" by so many lines.
+    fn roll(&mut self, by: isize) {
+        let (first, all, shown) = match &mut self.reading {
+            Some((_, lines, first)) => (first, lines.len(), READ_SHOWN),
+            None => (&mut self.first_part, PARTS.len(), PARTS_SHOWN),
+        };
+        *first = first
+            .saturating_add_signed(by)
+            .min(all.saturating_sub(shown));
+        // Enter must not open something that the list does not show any more.
+        if let Some(Spot::Part(at)) = self.focus {
+            let last = self.first_part + PARTS_SHOWN - 1;
+            self.focus = Some(Spot::Part(at.clamp(self.first_part, last)));
+        }
+    }
+
+    /// Opens the licence of a part.
+    fn read(&mut self, at: usize, fonts: &Fonts) {
+        if let Some(part) = PARTS.get(at) {
+            self.message = None;
+            self.reading = Some((at, part.read(fonts.words(12.0), READ_WIDTH), 0));
+        }
+    }
+
+    /// The part of "About" below the buttons.
+    fn about_spots(&self) -> Vec<(Spot, Area)> {
+        let mut spots = vec![
+            (Spot::Tab(false), Area::new(LEFT, TABS, 120.0, 28.0)),
+            (Spot::Tab(true), Area::new(LEFT + 128.0, TABS, 150.0, 28.0)),
+        ];
+        if self.reading.is_some() {
+            spots.push((Spot::Parts, Area::new(LEFT, COMPUTER, INNER, 28.0)));
+        } else if self.made_with {
+            let shown = (self.first_part..PARTS.len()).take(PARTS_SHOWN);
+            spots.extend(shown.enumerate().map(|(line, at)| {
+                let top = COMPUTER + line as f32 * PART;
+                (Spot::Part(at), Area::new(LEFT, top, INNER - 10.0, PART))
+            }));
+        }
+        spots
     }
 
     /// In units of the design, in the order of the keyboard.
@@ -375,10 +443,13 @@ impl View {
                     spots.push((Spot::TitleBar(bar), area));
                 }
             }
-            Page::About => spots.extend([
-                (Spot::Source, Area::new(LEFT, BUTTONS, 120.0, 32.0)),
-                (Spot::Copy, Area::new(LEFT + 128.0, BUTTONS, 150.0, 32.0)),
-            ]),
+            Page::About => {
+                spots.extend([
+                    (Spot::Source, Area::new(LEFT, BUTTONS, 120.0, 32.0)),
+                    (Spot::Copy, Area::new(LEFT + 128.0, BUTTONS, 150.0, 32.0)),
+                ]);
+                spots.extend(self.about_spots());
+            }
             Page::This if self.asks => spots.extend([
                 (Spot::ReallyNew, Area::new(LEFT, ANSWERS, 84.0, 32.0)),
                 (Spot::Keep, Area::new(LEFT + 92.0, ANSWERS, 84.0, 32.0)),
@@ -433,7 +504,15 @@ impl View {
         let pages = pages.chain(machines.map(Page::Machine));
         let pages = pages.chain([Page::About]).map(Spot::Page);
         let others = self.spots().into_iter().map(|(spot, _)| spot);
-        let spots: Vec<_> = pages.chain(others.filter(|spot| !is_page(spot))).collect();
+        let is_part = |spot: &Spot| matches!(spot, Spot::Part(_));
+        let others = others.filter(|spot| !is_page(spot) && !is_part(spot));
+        let mut spots: Vec<_> = pages.chain(others).collect();
+        // Also the parts that the list does not show now.
+        if self.made_with && self.reading.is_none() {
+            let after = spots.iter().position(|spot| *spot == Spot::Tab(true));
+            let after = after.map_or(spots.len(), |at| at + 1);
+            spots.splice(after..after, (0..PARTS.len()).map(Spot::Part));
+        }
         let now = spots.iter().position(|spot| Some(*spot) == self.focus);
         let next = match (now, back) {
             // The page is what matters, and the list comes before it.
@@ -445,6 +524,10 @@ impl View {
         self.focus = spots.get(next).copied();
         if let Some(Spot::Page(page)) = self.focus {
             self.reveal(page);
+        }
+        if let Some(Spot::Part(at)) = self.focus {
+            let first = (at + 1).saturating_sub(PARTS_SHOWN);
+            self.first_part = self.first_part.clamp(first, at);
         }
     }
 
@@ -507,7 +590,18 @@ impl View {
                     pen.paragraph(KEY_NOTE, place, INNER, theme().muted);
                 }
             }
-            Page::About => draw_about(&mut pen, &self.facts),
+            Page::About => {
+                draw_about(&mut pen);
+                match &self.reading {
+                    Some((_, lines, first)) => draw_text(&mut pen, lines, *first),
+                    None if self.made_with => {
+                        let height = PARTS_SHOWN as f32 * PART;
+                        let shown = (self.first_part, PARTS_SHOWN, PARTS.len());
+                        draw_mark(&mut pen, WIDTH - 23.0, (COMPUTER, height), shown);
+                    }
+                    None => draw_facts(&mut pen, &self.facts),
+                }
+            }
             Page::Machine(_) => {
                 if let Some(edit) = self.edit() {
                     draw_title(&mut pen, &label(&edit.machine));
@@ -559,14 +653,9 @@ impl View {
         let place = (17.0, MACHINES - 26.0);
         pen.write(words, title, place, LINE, theme().muted);
         // Which part of a long list this is.
-        let (all, room) = (self.machines.len(), room());
-        if all > room {
-            let height = room as f32 * (ENTRY + 2.0) - 2.0;
-            let part = |machines: usize| height * machines as f32 / all as f32;
-            let top = MACHINES + part(self.first);
-            let shown = Area::new(LIST - 6.0, top, 3.0, part(room));
-            pen.fill(shown, 1.5, theme().border);
-        }
+        let height = room() as f32 * (ENTRY + 2.0) - 2.0;
+        let shown = (self.first, room(), self.machines.len());
+        draw_mark(pen, LIST - 6.0, (MACHINES, height), shown);
     }
 
     fn draw_spot(&self, pen: &mut Pen<'_>, spot: Spot, area: Area) {
@@ -632,6 +721,39 @@ impl View {
             (Spot::Keep, _) => pen.button(area, "Keep", false, hot),
             (Spot::Source, _) => pen.button(area, "Source code", false, hot),
             (Spot::Copy, _) => pen.button(area, "Copy for a report", false, hot),
+            (Spot::Tab(parts), _) => {
+                let text = if parts { "Made with" } else { "This computer" };
+                pen.choice(area, text, self.made_with == parts, hot);
+            }
+            (Spot::Part(at), _) => {
+                if hot {
+                    pen.fill(area, 6.0, theme().active);
+                }
+                let Some(part) = PARTS.get(at) else {
+                    return;
+                };
+                let words = fonts.words(13.0 * scale);
+                let middle = (area.left + area.right) / 2.0;
+                let room = (area.right - middle - 14.0) * scale;
+                let name = shortened(words, &part.title(), room);
+                let place = (area.left + 8.0, area.top);
+                pen.write(words, &name, place, PART, theme().text);
+                let licence = shortened(words, part.licence, room);
+                pen.write(words, &licence, (middle, area.top), PART, theme().muted);
+            }
+            (Spot::Parts, _) => {
+                if hot {
+                    pen.fill(area, 6.0, theme().active);
+                }
+                let colour = if hot { theme().text } else { theme().muted };
+                pen.strokes(&BACK, (area.left + 6.0, area.top + 6.0), 16.0, colour);
+                let part = self.reading.as_ref().and_then(|(at, ..)| PARTS.get(*at));
+                let titles = fonts.titles(13.0 * scale);
+                let title = part.map(Part::title).unwrap_or_default();
+                let title = shortened(titles, &title, (INNER - 40.0) * scale);
+                let place = (area.left + 30.0, area.top);
+                pen.write(titles, &title, place, 28.0, theme().text);
+            }
             (Spot::Logo, _) => {
                 if hot {
                     pen.fill(area, 6.0, theme().active);
@@ -660,8 +782,36 @@ fn draw_title(pen: &mut Pen<'_>, text: &str) {
     pen.write(titles, &text, (LEFT, TOP), 24.0, theme().text);
 }
 
-/// The page about the program, without what can be clicked.
-fn draw_about(pen: &mut Pen<'_>, facts: &Facts) {
+/// Which part of something long this is: the first one shown, how many are shown, and all.
+fn draw_mark(
+    pen: &mut Pen<'_>,
+    left: f32,
+    (top, height): (f32, f32),
+    (first, shown, all): (usize, usize, usize),
+) {
+    if all > shown {
+        let part = |count: usize| height * count as f32 / all as f32;
+        // One that is too short cannot be seen.
+        let long = part(shown).max(12.0);
+        let top = top + (height - long) * first as f32 / (all - shown) as f32;
+        pen.fill(Area::new(left, top, 3.0, long), 1.5, theme().border);
+    }
+}
+
+/// The licence of a part of the program.
+fn draw_text(pen: &mut Pen<'_>, lines: &[String], first: usize) {
+    let words = pen.fonts.words(12.0 * pen.scale);
+    for (at, line) in lines.iter().skip(first).take(READ_SHOWN).enumerate() {
+        let place = (LEFT, READ + at as f32 * READ_LINE);
+        pen.write(words, line, place, READ_LINE, theme().muted);
+    }
+    let height = READ_SHOWN as f32 * READ_LINE;
+    let shown = (first, READ_SHOWN, lines.len());
+    draw_mark(pen, WIDTH - 23.0, (READ, height), shown);
+}
+
+/// The top of the page about the program, without what can be clicked.
+fn draw_about(pen: &mut Pen<'_>) {
     let logo = pen.place(Area::new(LEFT, TOP, LOGO, LOGO));
     pen.canvas.logo(logo);
     let left = LEFT + LOGO + 16.0;
@@ -675,7 +825,11 @@ fn draw_about(pen: &mut Pen<'_>, facts: &Facts) {
         let place = (left, TOP + 36.0 + at as f32 * LINE);
         pen.write(words, text, place, LINE, theme().muted);
     }
+}
 
+/// This computer and the hosts that it knows.
+fn draw_facts(pen: &mut Pen<'_>, facts: &Facts) {
+    let words = pen.fonts.words(13.0 * pen.scale);
     let mut line = |name: &str, value: &str, top: f32| {
         let scale = pen.scale;
         let room = |left: f32| (WIDTH - 20.0 - left) * scale;
@@ -687,9 +841,13 @@ fn draw_about(pen: &mut Pen<'_>, facts: &Facts) {
     let Version { major, minor } = VERSION;
     let graphics = facts.graphics.as_deref();
     let graphics = graphics.unwrap_or("Known after the first connection");
-    line("System", &facts.system, COMPUTER + 24.0);
-    line("Graphics", graphics, COMPUTER + 44.0);
-    line("Protocol", &format!("{major}.{minor}"), COMPUTER + 64.0);
+    line("System", &facts.system, COMPUTER);
+    line("Graphics", graphics, COMPUTER + LINE);
+    line(
+        "Protocol",
+        &format!("{major}.{minor}"),
+        COMPUTER + 2.0 * LINE,
+    );
     for (at, (name, host)) in facts.hosts.iter().take(MOST_HOSTS).enumerate() {
         line(name, host, HOSTS + 24.0 + at as f32 * LINE);
     }
@@ -702,9 +860,7 @@ fn draw_about(pen: &mut Pen<'_>, facts: &Facts) {
     let top = HOSTS + 24.0 + facts.hosts.len().min(MOST_HOSTS) as f32 * LINE;
     pen.write(words, &more, (LEFT, top), LINE, theme().muted);
     let titles = pen.fonts.titles(13.0 * pen.scale);
-    for (text, top) in [("This computer", COMPUTER), ("Hosts", HOSTS)] {
-        pen.write(titles, text, (LEFT, top), LINE, theme().text);
-    }
+    pen.write(titles, "Hosts", (LEFT, HOSTS), LINE, theme().text);
 }
 
 /// The page of a machine, without what can be clicked.
@@ -931,6 +1087,25 @@ impl App {
                 });
                 return self.redraw();
             }
+            (Spot::Tab(parts), ..) => {
+                self.view.message = None;
+                self.view.made_with = parts;
+                self.view.reading = None;
+                return self.redraw();
+            }
+            (Spot::Part(at), ..) => {
+                self.view.read(at, &self.fonts);
+                self.view.focus = self.view.focus.map(|_| Spot::Parts);
+                // The second half of a double click would go back to the list.
+                self.asked = Some(Instant::now());
+                return self.redraw();
+            }
+            (Spot::Parts, ..) => {
+                let part = self.view.reading.take().map(|(at, ..)| Spot::Part(at));
+                self.view.focus = self.view.focus.and(part);
+                self.asked = Some(Instant::now());
+                return self.redraw();
+            }
             (Spot::Save, ..) => {
                 self.save();
                 return self.redraw();
@@ -1072,10 +1247,27 @@ impl App {
         let typing = matches!(self.view.focus, Some(Spot::Name | Spot::Address));
         match &event.logical_key {
             Key::Named(NamedKey::Backspace) => self.view.erase(self.held.control_key()),
+            Key::Named(key @ (NamedKey::ArrowDown | NamedKey::ArrowUp))
+                if self.view.reading.is_some() =>
+            {
+                self.view
+                    .roll(if *key == NamedKey::ArrowDown { 1 } else { -1 });
+            }
+            Key::Named(key @ (NamedKey::PageDown | NamedKey::PageUp)) if self.view.made_with => {
+                let page = PARTS_SHOWN as isize;
+                self.view.roll(if *key == NamedKey::PageDown {
+                    page
+                } else {
+                    -page
+                });
+            }
             // Holding one of the others must not do it again and again.
             _ if event.repeat => return,
             Key::Named(NamedKey::Escape) if self.view.asks => {
                 return self.pick(Spot::Keep, events);
+            }
+            Key::Named(NamedKey::Escape) if self.view.reading.is_some() => {
+                return self.pick(Spot::Parts, events);
             }
             Key::Named(NamedKey::Escape) => return events.exit(),
             Key::Named(NamedKey::Tab) => self.view.step(self.held.shift_key()),
@@ -1148,14 +1340,19 @@ impl ApplicationHandler for App {
                 self.redraw();
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let y = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => f64::from(y),
-                    MouseScrollDelta::PixelDelta(by) => by.y,
+                // A touchpad says it much more often than a wheel.
+                let (y, lines) = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => (f64::from(y), 3),
+                    MouseScrollDelta::PixelDelta(by) => (by.y, 1),
                 };
-                if y != 0.0 && self.place().is_some_and(|(x, _)| x < LIST) {
-                    self.view.scroll(y < 0.0);
-                    self.redraw();
+                match self.place() {
+                    Some((x, _)) if y != 0.0 && x < LIST => self.view.scroll(y < 0.0),
+                    Some(_) if y != 0.0 && self.view.made_with => {
+                        self.view.roll(if y < 0.0 { lines } else { -lines });
+                    }
+                    _ => return,
                 }
+                self.redraw();
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
@@ -1322,6 +1519,8 @@ mod tests {
         assert!(fonts.words(13.0).width(&version) <= beside, "{version}");
         assert!(fonts.words(13.0).width(COPIED) <= WIDTH - 20.0 - MESSAGE_LEFT);
         assert!(HOSTS + 24.0 + (MOST_HOSTS + 1) as f32 * LINE <= MESSAGE);
+        const { assert!(COMPUTER + PARTS_SHOWN as f32 * PART <= MESSAGE) };
+        const { assert!(READ + READ_SHOWN as f32 * READ_LINE <= MESSAGE) };
         assert!(theme + 8.0 < (INNER + GAP) / 3.0 - GAP);
         let lines = |text: &str| fonts.words(13.0).wrap(text, INNER, 99).len() as f32;
         assert!(FIELDS + lines(HAND_OVER) * LINE <= WAYS);
@@ -1405,6 +1604,57 @@ mod tests {
         assert_eq!(view.first, 0);
     }
 
+    #[test]
+    fn the_list_of_parts_moves_and_opens() {
+        let fonts = Fonts::new();
+        let mut view = view(&["tv"]);
+        view.turn(Page::About);
+        let parts = |view: &View| {
+            let spots = view.spots().into_iter();
+            let parts = spots.filter_map(|(spot, _)| match spot {
+                Spot::Part(at) => Some(at),
+                _ => None,
+            });
+            parts.collect::<Vec<_>>()
+        };
+        assert!(parts(&view).is_empty());
+        view.made_with = true;
+        assert_eq!(parts(&view), (0..PARTS_SHOWN).collect::<Vec<_>>());
+        view.roll(isize::MAX);
+        assert_eq!(parts(&view).last(), Some(&(PARTS.len() - 1)));
+        view.roll(isize::MIN);
+        assert_eq!(view.first_part, 0);
+        view.focus = Some(Spot::Part(1));
+        view.roll(5);
+        assert_eq!(view.focus, Some(Spot::Part(5)));
+        view.roll(-5);
+        assert_eq!(view.focus, Some(Spot::Part(5)));
+        // The keyboard reaches every one, and the list shows it.
+        view.focus = Some(Spot::Tab(true));
+        for at in 0..PARTS.len() {
+            view.step(false);
+            assert_eq!(view.focus, Some(Spot::Part(at)));
+            assert!(parts(&view).contains(&at));
+        }
+        view.step(false);
+        assert_eq!(view.focus, Some(Spot::Logo));
+        view.step(true);
+        assert_eq!(view.focus, Some(Spot::Part(PARTS.len() - 1)));
+        // A licence is open: to its end, and not further.
+        let first = view.first_part;
+        for at in 0..PARTS.len() {
+            view.read(at, &fonts);
+            view.roll(isize::MAX);
+            let (_, lines, shown) = view.reading.as_ref().unwrap();
+            assert_eq!(*shown, lines.len().saturating_sub(READ_SHOWN));
+        }
+        assert!(parts(&view).is_empty());
+        assert_eq!(view.first_part, first);
+        view.read(PARTS.len(), &fonts);
+        view.turn(Page::Mouse);
+        assert!(view.reading.is_none() && !view.made_with);
+    }
+
     /// `FLOW_PICTURES` names a folder for the pictures, to look at them.
     #[test]
     fn it_can_be_drawn_in_every_size() {
@@ -1448,6 +1698,19 @@ mod tests {
                 ..view(&["VIGGEN"])
             }
         };
+        let made_with = |reading: Option<&str>| {
+            let mut view = View {
+                made_with: true,
+                message: None,
+                ..about_page(1)
+            };
+            if let Some(name) = reading {
+                let at = PARTS.iter().position(|part| part.name == name);
+                view.read(at.unwrap(), &fonts);
+                view.roll(3);
+            }
+            view
+        };
         let this = |asks| View {
             page: Page::This,
             key: "0123456789abcdef".repeat(4),
@@ -1463,6 +1726,8 @@ mod tests {
             ("key", this(false)),
             ("about", about_page(1)),
             ("about-many", about_page(9)),
+            ("parts", made_with(None)),
+            ("licence", made_with(Some("aws-lc-sys"))),
             ("new-key", this(true)),
         ];
         for (light, (name, view)) in [false, true]

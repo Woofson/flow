@@ -24,12 +24,19 @@ flow-proto.workspace = true
 tokio.workspace = true
 winit.workspace = true
 
+# Reads what Cargo says about the libraries.
+[build-dependencies]
+serde_json.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 flow-platform-linux = { workspace = true, features = ["window"] }
 
 [target.'cfg(windows)'.dependencies]
 flow-encode.workspace = true
 flow-platform-windows.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true

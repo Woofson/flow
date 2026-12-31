@@ -1,0 +1,1 @@
+The Windows version has small parts of the runtime library of GCC inside (libgcc). Copyright (C) Free Software Foundation, Inc. It is under the GPL-3.0 with an exception that allows every program to have them inside. The exception comes first here, and then the GPL.

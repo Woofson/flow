@@ -1,0 +1,3 @@
+Remote Client decodes video with FFmpeg. It is not inside the program, but in files of its own beside it: avcodec, avutil and swresample. You may replace them with your own build of the same version.
+
+Copyright (c) 2000-2026 the FFmpeg developers. The source code is at https://ffmpeg.org, and the build comes from https://github.com/BtbN/FFmpeg-Builds (the one under the LGPL). That build has other libraries inside, which are listed there.

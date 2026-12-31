@@ -775,6 +775,7 @@ dependencies = [
  "flow-platform-linux",
  "flow-platform-windows",
  "flow-proto",
+ "serde_json",
  "tokio",
  "winit",
 ]
