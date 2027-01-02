@@ -16,6 +16,7 @@ pub enum Want {
     Size(Choice),
     FullScreen(bool),
     SoundThere(bool),
+    OwnClipboard(bool),
     Decoder(Option<Method>),
     /// In Mbit/s.
     Most(Option<u16>),
@@ -31,6 +32,8 @@ impl Want {
             Self::FullScreen(true) => "In full screen".into(),
             Self::SoundThere(false) => "On this computer".into(),
             Self::SoundThere(true) => "On the machine".into(),
+            Self::OwnClipboard(false) => "Shared".into(),
+            Self::OwnClipboard(true) => "Not shared".into(),
             Self::Decoder(None) => "Automatic".into(),
             Self::Decoder(Some(Method::Vulkan)) => "Vulkan".into(),
             Self::Decoder(Some(Method::Vaapi)) => "VAAPI".into(),
@@ -46,6 +49,7 @@ impl Want {
             Self::Size(size) => wants.size.unwrap_or(usual) == size,
             Self::FullScreen(on) => wants.full_screen == on,
             Self::SoundThere(on) => wants.sound_there == on,
+            Self::OwnClipboard(on) => wants.own_clipboard == on,
             Self::Decoder(method) => wants.decoder == method,
             Self::Most(most) => wants.most == most,
         }
@@ -56,6 +60,7 @@ impl Want {
             Self::Size(size) => wants.size = Some(size),
             Self::FullScreen(on) => wants.full_screen = on,
             Self::SoundThere(on) => wants.sound_there = on,
+            Self::OwnClipboard(on) => wants.own_clipboard = on,
             Self::Decoder(method) => wants.decoder = method,
             Self::Most(most) => wants.most = most,
         }
@@ -63,7 +68,7 @@ impl Want {
 }
 
 /// The parts of the page: the title, how many buttons are beside each other, and all of them.
-pub fn choices() -> [(&'static str, usize, Vec<Want>); 5] {
+pub fn choices() -> [(&'static str, usize, Vec<Want>); 6] {
     let sizes = size::SIZES.iter().map(|(w, h, _)| Choice::Size(*w, *h));
     let sizes = [Choice::Window, Choice::Monitor].into_iter().chain(sizes);
     let methods = system::METHODS.iter().copied().map(Some);
@@ -72,11 +77,13 @@ pub fn choices() -> [(&'static str, usize, Vec<Want>); 5] {
     let most: Vec<_> = iter::once(None).chain(most).map(Want::Most).collect();
     let full = [false, true].map(Want::FullScreen).into();
     let sound = [false, true].map(Want::SoundThere).into();
+    let clipboard = [false, true].map(Want::OwnClipboard).into();
     [
         ("Size of its screen", 3, sizes.map(Want::Size).collect()),
         ("The picture begins", 2, full),
         ("The sound plays", 2, sound),
         ("Decoding the video", methods.len(), methods),
+        ("Copied text", 2, clipboard),
         (
             "Highest bitrate in Mbit/s, if the host allows it",
             most.len(),

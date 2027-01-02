@@ -197,6 +197,9 @@ struct Options {
     /// Do not play the sound of the host. Its own speakers play it then.
     #[arg(long)]
     no_sound: bool,
+    /// Do not share copied text with the host.
+    #[arg(long)]
+    no_clipboard: bool,
     /// Started by the window with the machines, which hears how it goes: see `start::News`.
     #[arg(long, hide = true)]
     from_list: bool,

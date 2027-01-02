@@ -6,11 +6,13 @@ use flow_core::input::Hands;
 use flow_core::place::Place;
 use flow_decode::Method;
 use flow_encode::nvidia::{Error, Wish, ask_driver};
+pub use flow_platform_windows::clipboard::{Clipboard, Rules};
 use flow_platform_windows::{area, clipboard, refresh::Refreshes, shortcuts, tray};
 pub use flow_platform_windows::{
     clipboard::open_link, menu, private_files::*, sound::Speaker, system::host_name, system::now,
     system::system_details, tray::tell,
 };
+use flow_proto::clipboard::Copied;
 use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
@@ -44,6 +46,14 @@ pub fn copy(window: &Window, text: &str) -> Result<(), Box<dyn std::error::Error
         RawWindowHandle::Win32(handle) => Ok(clipboard::copy(handle.hwnd.get(), text)?),
         _ => Err("this is not a window of Windows".into()),
     }
+}
+
+/// Watches what is copied here, until the result is dropped.
+pub fn clipboard(
+    rules: Rules,
+    changed: impl FnMut(Option<Copied>) + Send + 'static,
+) -> Result<Clipboard, Box<dyn std::error::Error>> {
+    Ok(Clipboard::start(rules, changed)?)
 }
 
 /// Closes the terminal that Windows opens for a program that is started with the mouse.

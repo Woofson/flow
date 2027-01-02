@@ -8,6 +8,7 @@ use std::{env, time::Duration};
 
 use flow_proto::{
     assemble::{Assembler, MAX_PENDING},
+    clipboard::{Clip, Copied, MAX_COPY},
     control::{
         Capability, Cover, HostTimes, MAX_CAPABILITIES, MAX_POINTER, MAX_TEXT, MAX_TIMES, Message,
         Mode, Numbers, Pointer, Special, System, VERSION,
@@ -288,6 +289,47 @@ fn input_messages() {
     );
 }
 
+/// Something short or too long, and sometimes as long as it can be.
+fn copied(random: &mut Random) -> Copied {
+    let count = match random.below(500) {
+        0 => MAX_COPY / 2,
+        1 => MAX_COPY / 2 + 1,
+        _ => 1 + random.below(99),
+    };
+    Copied::new("ø".repeat(count)).unwrap()
+}
+
+#[test]
+fn copied_texts() {
+    let (mut random, rounds) = start();
+    let mut parsed = 0_u64;
+    for _ in 0..rounds {
+        let clip = match random.below(3) {
+            0 => Clip::Wanted(random.below(2) == 0),
+            _ => Clip::Copied(copied(&mut random)),
+        };
+        let mut data = clip.to_bytes().unwrap();
+        assert_eq!(Clip::parse(&data), Ok(Some((clip, data.len()))));
+        // It comes in pieces.
+        let part = random.below(data.len());
+        assert_eq!(Clip::parse(&data[..part]), Ok(None));
+        random.damage(&mut data, 60);
+        if let Ok(Some((clip, len))) = Clip::parse(&data) {
+            assert!(len <= data.len() && len <= 6 + MAX_COPY);
+            if let Clip::Copied(Copied::Text(text)) = &clip {
+                assert!((1..=MAX_COPY).contains(&text.as_str().len()));
+                assert!(!text.as_str().contains('\0'));
+            }
+            if !matches!(clip, Clip::Unknown(_)) {
+                parsed += 1;
+                let written = clip.to_bytes().unwrap();
+                assert_eq!(Clip::parse(&written), Ok(Some((clip, written.len()))));
+            }
+        }
+    }
+    assert!(parsed > rounds / 10, "{parsed} parsed");
+}
+
 /// Reads one message like the other part of the host does.
 fn read<T>(
     data: &[u8],
@@ -315,7 +357,11 @@ fn messages_between_the_parts_of_the_host() {
             number: number as u32,
             at: At::Moved { x: -1, y: 1 },
         };
-        let message = match random.below(10) {
+        let message = match random.below(11) {
+            9 => match copied(&mut random) {
+                Copied::Text(text) => ToScreen::Paste(text),
+                Copied::TooLong => ToScreen::Ready,
+            },
             8 => ToScreen::Special(special(odd)),
             0 => ToScreen::Ready,
             1 => ToScreen::Failed(text.clone()),
@@ -328,6 +374,7 @@ fn messages_between_the_parts_of_the_host() {
                 bits: number as u32,
                 input: odd,
                 sound: !odd,
+                clipboard: odd,
                 name: text.clone(),
             }),
             3 => ToScreen::State(State {
@@ -360,7 +407,8 @@ fn messages_between_the_parts_of_the_host() {
         }
 
         let len = 1 + random.below(300);
-        let message = match random.below(7) {
+        let message = match random.below(8) {
+            7 => ToNetwork::Copied(copied(&mut random)),
             5 => ToNetwork::Showing(Mode {
                 width: number as u16,
                 height: 1,

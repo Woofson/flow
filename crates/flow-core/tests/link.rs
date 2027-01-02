@@ -938,6 +938,7 @@ fn start() -> Vec<u8> {
         bits: 1_000_000,
         input: true,
         sound: false,
+        clipboard: false,
         name: "a client".into(),
     };
     ToScreen::Start(start).to_bytes().unwrap()

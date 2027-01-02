@@ -22,6 +22,7 @@ use flow_encode::nvidia::NvencEncoder;
 use flow_platform_linux::{
     awake::Awake,
     capture::ScreenCapture,
+    clipboard::{Clipboard, Rules},
     controls::DesktopControls,
     guard::Guard,
     headless::{HeadlessBackend, HeadlessDisplay},
@@ -54,7 +55,7 @@ use flow_proto::control::{Capability, Special};
 use crate::{
     Command as HostCommand, display, input_failed, may_fall_asleep,
     network::Network,
-    no_sound,
+    no_clipboard, no_sound,
     record::{Memory, Options, System, record},
     recording::Recording,
     say,
@@ -71,6 +72,7 @@ pub fn capabilities() -> Vec<Capability> {
         Capability::RESIZE,
         Capability::LIMIT,
         Capability::CTRL_ALT_DEL,
+        Capability::CLIPBOARD,
     ];
     if lock::is_installed() {
         all.push(Capability::LOCK);
@@ -107,10 +109,12 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
                 )?;
                 let mut display = display::create(&backend, client.mode)?;
                 let sound = sound(args.speakers, client);
+                let copies = clipboard(options.view_only, client);
                 let result = show(&mut display, &options, client, &mut lock, stop);
                 if let Some(sound) = sound {
                     say(&format!("sound: {} samples missed", sound.missed()));
                 }
+                drop(copies);
                 display::remove(&mut display)?;
                 result
             })
@@ -269,6 +273,29 @@ fn sound(speakers: bool, client: &Show) -> Option<HostSound> {
     HostSound::start(sender, speakers, no_sound)
         .inspect_err(|e| no_sound(e))
         .ok()
+}
+
+/// Lets the client have what is copied here, and the other way round, if it may, until the
+/// result is dropped.
+fn clipboard(view_only: bool, client: &Show) -> Option<Clipboard> {
+    if view_only || !client.copies() {
+        return None;
+    }
+    let hyprland = Hyprland::from_env().inspect_err(|e| no_clipboard(e)).ok()?;
+    let rules = Rules {
+        before: false,
+        // The desktop would allow it even then.
+        allowed: Box::new({
+            let hyprland = hyprland.clone();
+            move || lock::is_open(&hyprland)
+        }),
+    };
+    let news = client.news();
+    let changed = move |copied| news.copied(copied);
+    let clipboard = Clipboard::start(Some(&hyprland), rules, changed, |e| no_clipboard(&e));
+    let clipboard = clipboard.inspect_err(|e| no_clipboard(e)).ok()?;
+    client.paste(clipboard.paste());
+    Some(clipboard)
 }
 
 /// Lets the client use the mouse and keyboard, if it can and may, until the result is

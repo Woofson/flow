@@ -38,6 +38,7 @@ impl Rights {
             | Capability::RESIZE
             | Capability::LIMIT => true,
             Capability::INPUT | Capability::LOCK | Capability::CTRL_ALT_DEL => self.control,
+            Capability::CLIPBOARD => self.clipboard,
             // Whoever adds something new has to say here who may use it.
             _ => false,
         });
@@ -130,8 +131,12 @@ mod tests {
             Capability::LOCK,
             Capability::CTRL_ALT_DEL,
         ];
-        let all = Offer::new([&watch[..], &control[..]].concat());
+        let clipboard = [Capability::CLIPBOARD];
+        let all = Offer::new([&watch[..], &control[..], &clipboard[..]].concat());
         assert_eq!(Rights::WATCH.limit(&all).capabilities, watch);
+        let only = |control, clipboard| Rights { control, clipboard }.limit(&all).capabilities;
+        assert_eq!(only(true, false), [&watch[..], &control[..]].concat());
+        assert_eq!(only(false, true), [&watch[..], &clipboard[..]].concat());
         assert_eq!(Rights::ALL.limit(&all).capabilities, all.capabilities);
         let new = Offer::new(vec![Capability(60_000)]);
         assert!(Rights::ALL.limit(&new).capabilities.is_empty());

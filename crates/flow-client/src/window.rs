@@ -14,6 +14,7 @@ use std::{
 };
 
 use flow_core::{
+    clipboard::{Sharing, TooLong},
     connection::{self, Datagrams, Offer},
     display::DisplayMode,
     identity::Identity,
@@ -22,7 +23,10 @@ use flow_core::{
     view::{Event, Trouble, Wishes, view},
 };
 use flow_decode::{Bar, Method, Pane, Tone, Tool, Wish};
-use flow_proto::control::{Capability, Cover, Mode, Pointer, Special};
+use flow_proto::{
+    clipboard::Copied,
+    control::{Capability, Cover, Mode, Pointer, Special},
+};
 use tokio::{runtime::Runtime, sync::oneshot, task::AbortHandle, time};
 use winit::{
     application::ApplicationHandler,
@@ -51,7 +55,7 @@ use crate::{
     size::{self, Choice, Keep, Line, Sizes},
     special::{Specials, Way},
     start,
-    system::{self, Speaker, now},
+    system::{self, Clipboard, Rules, Speaker, now},
     toolbar::{Press, Status, Toolbar},
 };
 
@@ -170,6 +174,9 @@ pub fn open((address, key): (SocketAddr, HostKey), args: Options) -> Result<(), 
             .then(|| Toolbar::new(Some(folder.join("toolbar")))),
         drawn: None,
         sound: (system::SOUND && !args.no_sound && !wants.sound_there).then(Arc::default),
+        // A measurement needs no clipboard.
+        sharing: (args.key_test.is_none() && !args.no_clipboard)
+            .then(|| Arc::new(Sharing::new(!wants.own_clipboard))),
         control: None,
         window: None,
         opened: Instant::now(),
@@ -267,6 +274,8 @@ struct App {
     drawn: Option<Bar>,
     /// `None` if this client plays no sound.
     sound: Option<Sound>,
+    /// `None` if copied text is not shared, whatever the settings say.
+    sharing: Option<Arc<Sharing>>,
     /// Uses the window, so it goes first.
     control: Option<Control>,
     window: Option<Arc<Window>>,
@@ -301,6 +310,7 @@ impl App {
         self.size.set_scale(window.scale_factor());
         let pane = Pane::new(window.clone())?;
         self.control = Some(Control::new(&window));
+        self.focus_clipboard(window.has_focus());
         self.window = Some(window);
         self.read_settings();
         self.opened = Instant::now();
@@ -348,6 +358,7 @@ impl App {
         let (quit, link) = (self.quit.clone(), self.link.clone());
         let (explain, measures) = (self.fullscreen, self.key_test.is_some());
         let (meter, sound) = (self.meter.clone(), self.sound.clone());
+        let sharing = self.sharing.clone();
         let known = meter.clone();
         let (window, from_list) = (self.size.clone(), self.from_list);
         let (machine, machines) = (self.machine, Machines::new(&self.folder));
@@ -360,6 +371,7 @@ impl App {
             about::remember(&folder, &known);
             let mut offer = vec![Capability::HEVC, Capability::INPUT];
             offer.extend(sound.is_some().then_some(Capability::SOUND));
+            offer.extend(sharing.is_some().then_some(Capability::CLIPBOARD));
             let offer = Offer::new(offer);
             let session = match connection::connect(address, key, &own, &offer).await {
                 Ok(session) => session,
@@ -418,6 +430,13 @@ impl App {
             if player.is_some() {
                 let _ = quit.send_event(News::Sound);
             }
+            let can_copy = session.peer.capabilities.contains(&Capability::CLIPBOARD);
+            let sharing = sharing.filter(|_| can_copy);
+            // Until the end of the session.
+            let _clipboard = sharing.and_then(|sharing| {
+                let clipboard = start_clipboard(&sharing, &board, &session.datagrams);
+                clipboard.inspect_err(no_clipboard).ok()
+            });
             let mut receiver = Receiver {
                 frames,
                 pace,
@@ -492,7 +511,18 @@ impl App {
             let all = Machines::new(&self.folder).all().unwrap_or_default();
             if let Some(machine) = all.iter().find(|machine| machine.key == key) {
                 self.wishes.limit(machine.wants.bits());
+                if let Some(sharing) = &self.sharing {
+                    sharing.switch(!machine.wants.own_clipboard);
+                }
             }
+        }
+    }
+
+    /// Copied text only goes to the host while the window is in use.
+    fn focus_clipboard(&self, focused: bool) {
+        let result = self.sharing.as_ref().map(|sharing| sharing.focus(focused));
+        if self.connected && matches!(result, Some(Err(TooLong))) {
+            self.board.stays_here();
         }
     }
 
@@ -829,6 +859,12 @@ impl Board {
     fn explain(&self) {
         self.say_keys(Tone::Info, FULLSCREEN_KEYS, "leaves full screen", now());
     }
+
+    /// For a copied text that is too long.
+    fn stays_here(&self) {
+        let text = "The copied text is longer than 1 MB, so the host does not get it";
+        self.say(Tone::Warning, text, now());
+    }
 }
 
 fn monitor_mode(monitor: MonitorHandle) -> Option<DisplayMode> {
@@ -885,6 +921,45 @@ fn start_sound(sound: &Sound) -> Result<(Arc<Player>, Speaker), Box<dyn Error + 
 /// Everything else works without it.
 fn no_sound(error: &impl std::fmt::Display) {
     say(&format!("the sound of the host cannot be played: {error}"));
+}
+
+/// Shares copied text with the host, until the result is dropped.
+fn start_clipboard(
+    sharing: &Arc<Sharing>,
+    board: &Arc<Board>,
+    datagrams: &Datagrams,
+) -> Result<Clipboard, Box<dyn Error>> {
+    let (may, ours, here) = (sharing.clone(), sharing.clone(), board.clone());
+    let rules = Rules {
+        before: true,
+        allowed: Box::new(move || may.is_on()),
+    };
+    let clipboard = system::clipboard(rules, move |copied| {
+        if ours.copied(copied) == Err(TooLong) {
+            here.stays_here();
+        }
+    })?;
+    let (paste, sharing) = (clipboard.paste(), sharing.clone());
+    let (board, datagrams) = (board.clone(), datagrams.clone());
+    tokio::spawn(async move {
+        let arrived = |copied| match copied {
+            Copied::Text(text) if sharing.arrived(&text) => paste(text),
+            Copied::TooLong if sharing.is_on() => {
+                let text = "A text longer than 1 MB was copied on the host, so it stays there";
+                board.say(Tone::Warning, text, now());
+            }
+            _ => {}
+        };
+        // It ends with the connection, and `view` says why that ended.
+        sharing.run(&datagrams, arrived).await;
+        datagrams.close();
+    });
+    Ok(clipboard)
+}
+
+/// Everything else works without it.
+pub fn no_clipboard(error: &impl std::fmt::Display) {
+    say(&format!("copied text is not shared with the host: {error}"));
 }
 
 /// Passes on what comes from the host, without ever waiting.
@@ -1177,6 +1252,7 @@ impl ApplicationHandler<News> for App {
                 if let Some(control) = &mut self.control {
                     control.focus(focused);
                 }
+                self.focus_clipboard(focused);
                 let room = self.room();
                 if let Some(toolbar) = self.toolbar.as_mut().filter(|_| !focused) {
                     toolbar.lost_focus(room);

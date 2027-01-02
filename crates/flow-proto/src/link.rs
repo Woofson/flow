@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use crate::{
     Error,
+    clipboard::{Copied, MAX_COPY, Text},
     control::{Cover, MAX_TEXT, Message, Mode, Pointer, Special},
     input::{Input, Motion},
     read::Reader,
@@ -18,8 +19,8 @@ use crate::{
 };
 
 pub const HEADER_LEN: usize = 5;
-/// The longest message to the part with the screen.
-pub const MAX_TO_SCREEN: usize = 4096;
+/// The longest message to the part with the screen: a copied text.
+pub const MAX_TO_SCREEN: usize = MAX_COPY;
 /// The longest message to the network part.
 pub const MAX_TO_NETWORK: usize = FRAME_LEN + MAX_FRAME;
 /// A sound packet has to fit into one packet of the network.
@@ -35,6 +36,7 @@ const HEARD: u8 = 7;
 const GONE: u8 = 8;
 const RESIZE: u8 = 9;
 const SPECIAL: u8 = 10;
+const PASTE: u8 = 11;
 
 const FRAME: u8 = 1;
 const SOUND: u8 = 2;
@@ -43,6 +45,8 @@ const HELD: u8 = 4;
 const END: u8 = 5;
 const SHOWING: u8 = 6;
 const COVERED: u8 = 7;
+const COPIED: u8 = 8;
+const TOO_LONG: u8 = 9;
 
 /// What the network part says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +70,8 @@ pub enum ToScreen {
     Resize(Mode),
     /// The client wants this once, and is allowed to.
     Special(Special),
+    /// The client has copied this, and it may be pasted here.
+    Paste(Text),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +83,8 @@ pub struct Start {
     pub input: bool,
     /// The client plays sound.
     pub sound: bool,
+    /// The client may have what is copied here, and the other way round.
+    pub clipboard: bool,
     /// What the user calls the client.
     pub name: String,
 }
@@ -111,6 +119,8 @@ pub enum ToNetwork {
     Showing(Mode),
     /// Something is there that this part can neither show nor control.
     Covered(Option<Cover>),
+    /// Somebody has copied this here. Only for clients that may have it.
+    Copied(Copied),
     /// The session is over on this side, and why. Always the last word about a client.
     End(String),
 }
@@ -214,7 +224,7 @@ impl ToScreen {
                 let mode = [width, height, refresh_hz];
                 body.extend(mode.into_iter().flat_map(u16::to_be_bytes));
                 body.extend(start.bits.to_be_bytes());
-                body.extend([u8::from(start.input), u8::from(start.sound)]);
+                body.extend([start.input, start.sound, start.clipboard].map(u8::from));
                 body.extend(text(&start.name));
                 message(START, &body)
             }
@@ -232,6 +242,7 @@ impl ToScreen {
             Self::Gone(why) => message(GONE, text(why)),
             Self::Resize(mode) => message(RESIZE, &mode.to_bytes().collect::<Vec<_>>()),
             Self::Special(special) => message(SPECIAL, &[special.to_byte()]),
+            Self::Paste(text) => message(PASTE, text.as_str().as_bytes()),
         })
     }
 
@@ -242,6 +253,7 @@ impl ToScreen {
             READY => Self::Ready,
             FAILED => return read_text(body).map(Self::Failed),
             GONE => return read_text(body).map(Self::Gone),
+            PASTE => return Text::read(body).map(Self::Paste),
             START => {
                 return Ok(Self::Start(Start {
                     mode: Mode {
@@ -252,6 +264,7 @@ impl ToScreen {
                     bits: reader.u32()?,
                     input: yes(&mut reader)?,
                     sound: yes(&mut reader)?,
+                    clipboard: yes(&mut reader)?,
                     name: read_text(reader.0)?,
                 }));
             }
@@ -347,6 +360,8 @@ impl ToNetwork {
                 message(SHOWING, &body)
             }
             Self::Covered(cover) => message(COVERED, &[Cover::to_byte(*cover)]),
+            Self::Copied(Copied::Text(text)) => message(COPIED, text.as_str().as_bytes()),
+            Self::Copied(Copied::TooLong) => message(TOO_LONG, &[]),
             Self::End(why) => message(END, text(why)),
         })
     }
@@ -393,6 +408,8 @@ impl ToNetwork {
                 empty(&reader)?;
                 Ok(Self::Covered(cover))
             }
+            COPIED => Text::read(&body).map(|text| Self::Copied(Copied::Text(text))),
+            TOO_LONG => empty(&Reader(&body)).map(|()| Self::Copied(Copied::TooLong)),
             END => read_text(&body).map(Self::End),
             _ => Err(Error::Invalid("message type")),
         }

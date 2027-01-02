@@ -56,7 +56,8 @@ One protocol serves every client. Native clients use raw QUIC and the web client
 
 | Channel | Transport | Carries |
 | --- | --- | --- |
-| Control | Reliable stream | Handshake, capabilities, display mode, bitrate, clipboard, errors |
+| Control | Reliable stream | Handshake, capabilities, display mode, bitrate, errors |
+| Clipboard | Reliable stream | Copied text, behind everything else |
 | Video | Datagrams | Encoded frames, split into packets with error correction |
 | Audio | Datagrams | Opus frames of 5 ms; each packet repeats the one before |
 | Input, critical | Reliable stream | Keys, mouse buttons, gamepad buttons |
@@ -70,6 +71,7 @@ One protocol serves every client. Native clients use raw QUIC and the web client
 - **Size:** the client may ask for another screen size while video runs, if the host says that it can do that. Only the newest wish counts, and the host answers with the size it really has.
 - **Highest bitrate:** the client may name a limit for the video, before the video starts and at any time while it runs, if the host says that it knows this. The lower of this limit and the one of the host counts, and the host never goes below 1 Mbit/s because of a client. It is a limit for the encoder: error correction and sound come on top.
 - **Lock and Ctrl+Alt+Del:** the computer in front of the user keeps these keys for itself, so the client asks the host with a message. The host says which of them it can do, and ignores clients that may only watch.
+- **Clipboard:** text only, up to 1 MB, on a stream that the client opens if both sides offer this. The client says first, and whenever that changes, whether it wants the texts of the host. A long text goes in small pieces with pauses, so that pictures, keys and sound are not late. The host tells what is copied during the session, and the client only while its window is in use. Nothing is read or pasted while the host is locked or shows a permission prompt, and texts that are marked as secret stay where they are. The network part sends nothing to clients without the right, and never reads what they send.
 - **Video packet header:** stream ID, frame number, packet index, packet counts, frame type, capture timestamp and profile flags.
 - **Packet size:** start at 1,100 bytes of payload so packets fit inside NetBird's WireGuard tunnel, then raise it if the path allows.
 - **Loss:** Reed-Solomon error correction first. If a frame is still lost, the client asks for recovery and the host encodes from an older good frame, or sends a keyframe.

@@ -47,6 +47,8 @@ pub struct Wants {
     pub full_screen: bool,
     /// Its own speakers play its sound, and not those of this computer.
     pub sound_there: bool,
+    /// What is copied on one side cannot be pasted on the other.
+    pub own_clipboard: bool,
     /// The one that suits the graphics chip, if nothing was chosen.
     pub decoder: Option<Method>,
     /// The most that the video may use, in Mbit/s. What the host allows, if nothing was chosen.
@@ -66,7 +68,8 @@ impl Wants {
         let sound = self.sound_there.then(|| ("sound", "there".into()));
         let decoder = self.decoder.map(|method| ("decoder", method.to_string()));
         let most = self.most.map(|most| ("bitrate", most.to_string()));
-        [size, full, sound, decoder, most]
+        let clipboard = self.own_clipboard.then(|| ("clipboard", "own".into()));
+        [size, full, sound, decoder, most, clipboard]
             .into_iter()
             .flatten()
             .collect()
@@ -78,6 +81,7 @@ impl Wants {
             "size" => self.size = Choice::read(value),
             "start" => self.full_screen = value == "full-screen",
             "sound" => self.sound_there = value == "there",
+            "clipboard" => self.own_clipboard = value == "own",
             "decoder" => self.decoder = value.parse().ok(),
             "bitrate" => self.most = value.parse().ok().filter(|most| (1..=500).contains(most)),
             _ => {}
@@ -441,6 +445,7 @@ mod tests {
                         size,
                         full_screen: on,
                         sound_there: !on,
+                        own_clipboard: on,
                         decoder,
                         most: None,
                     };

@@ -18,13 +18,15 @@ use std::sync::Arc;
 
 use flow_core::input::Hands;
 use flow_decode::Method;
+pub use flow_platform_linux::clipboard::{Clipboard, Rules};
 use flow_platform_linux::{hyprland::Hyprland, shortcuts};
+use flow_proto::clipboard::Copied;
 use winit::{
     dpi::PhysicalSize,
     window::{Window, WindowAttributes},
 };
 
-use crate::{hold::Clock, say};
+use crate::{hold::Clock, say, window::no_clipboard};
 
 /// Lets a program of ours go on without the terminal of this one.
 pub fn keep_apart(command: &mut std::process::Command) {
@@ -34,6 +36,16 @@ pub fn keep_apart(command: &mut std::process::Command) {
 /// Copies this text.
 pub fn copy(_: &Window, text: &str) -> Result<(), Box<dyn std::error::Error>> {
     Ok(flow_platform_linux::clipboard::copy(text)?)
+}
+
+/// Watches what is copied here, until the result is dropped.
+pub fn clipboard(
+    rules: Rules,
+    changed: impl FnMut(Option<Copied>) + Send + 'static,
+) -> Result<Clipboard, Box<dyn std::error::Error>> {
+    Ok(Clipboard::start(None, rules, changed, |e| {
+        no_clipboard(&e)
+    })?)
 }
 
 /// There is no terminal that belongs to this program alone.

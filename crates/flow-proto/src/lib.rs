@@ -5,6 +5,7 @@
 //! and is untrusted, so every length is checked against a limit first.
 
 pub mod assemble;
+pub mod clipboard;
 pub mod control;
 mod error;
 pub mod input;

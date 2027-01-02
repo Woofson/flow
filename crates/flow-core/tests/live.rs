@@ -6,6 +6,7 @@ use std::{
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU32, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
@@ -13,6 +14,7 @@ use std::{
 
 use flow_core::{
     capture::{Capture, CapturedFrame, FrameInfo},
+    clipboard::Sharing,
     connection::{Error, Host, Offer, connect},
     encode::{Encoded, Encoder},
     identity::Identity,
@@ -20,7 +22,10 @@ use flow_core::{
     show::{End, stream},
     view::{Event, Trouble, Wishes, view},
 };
-use flow_proto::control::{Capability, HostTimes, Mode, System};
+use flow_proto::{
+    clipboard::{Copied, MAX_COPY},
+    control::{Capability, HostTimes, Mode, System},
+};
 use tokio::{task, time};
 
 mod network;
@@ -196,6 +201,23 @@ async fn run<F: Future<Output = ()>>(
     run_with(Arc::default(), rate, max, last, during).await
 }
 
+/// How often somebody copies the longest possible text on both sides.
+const COPIES: Duration = Duration::from_millis(500);
+
+/// Copies other texts again and again until the other side of the channel is gone.
+fn copy_all_the_time(copy: impl Fn(Option<Copied>) + Send + 'static) -> mpsc::Sender<()> {
+    let (going, stopped) = mpsc::channel();
+    thread::spawn(move || {
+        for letter in ["a", "b"].iter().cycle() {
+            if stopped.recv_timeout(COPIES) != Err(mpsc::RecvTimeoutError::Timeout) {
+                return;
+            }
+            copy(Copied::new(letter.repeat(MAX_COPY)));
+        }
+    });
+    going
+}
+
 /// The same with a client that has wishes.
 async fn run_with<F: Future<Output = ()>>(
     wishes: Arc<Wishes>,
@@ -204,19 +226,46 @@ async fn run_with<F: Future<Output = ()>>(
     last: u32,
     during: impl FnOnce(Arc<AtomicBool>, Arc<AtomicU32>) -> F,
 ) -> Outcome {
+    run_and_copy(None, wishes, rate, max, last, during).await
+}
+
+/// The same while both sides copy long texts, if there is a counter for those that arrive.
+async fn run_and_copy<F: Future<Output = ()>>(
+    texts: Option<Arc<AtomicU32>>,
+    wishes: Arc<Wishes>,
+    rate: f64,
+    max: u32,
+    last: u32,
+    during: impl FnOnce(Arc<AtomicBool>, Arc<AtomicU32>) -> F,
+) -> Outcome {
     let (host_id, client_id) = [(); 2].map(|()| Identity::generate().unwrap().0).into();
-    let offer = Offer::new(vec![Capability::HEVC, Capability::LIMIT]);
+    let can = [Capability::HEVC, Capability::LIMIT, Capability::CLIPBOARD];
+    let offer = Offer::new(can.to_vec());
     let host = Host::listen(LOCAL, host_id.clone(), offer.clone(), |_| true).unwrap();
     let network = bad_network(host.address().unwrap(), rate).await;
     let (at_host, at_client) = tokio::join!(
         async { host.next().await.unwrap().finish().await },
         connect(network.address, host_id.fingerprint(), &client_id, &offer)
     );
+    let at_client = at_client.unwrap();
+    if let Some(texts) = texts.clone() {
+        let sharing = Arc::new(Sharing::new(true));
+        sharing.focus(true).unwrap();
+        let datagrams = at_client.datagrams.clone();
+        tokio::spawn(async move {
+            let ours = sharing.clone();
+            let _going = copy_all_the_time(move |copied| ours.copied(copied).unwrap());
+            let arrived = |_| {
+                texts.fetch_add(1, Ordering::Relaxed);
+            };
+            sharing.run(&datagrams, arrived).await
+        });
+    }
     let seen = Arc::new(Mutex::new(Seen::default()));
     let client = tokio::spawn({
         let seen = seen.clone();
         async move {
-            view(at_client.unwrap(), MODE, now, &wishes, |event| {
+            view(at_client, MODE, now, &wishes, |event| {
                 seen.lock().unwrap().event(event);
             })
             .await
@@ -241,6 +290,15 @@ async fn run_with<F: Future<Output = ()>>(
         move || {
             let show = screen_end.next(Duration::from_secs(5)).unwrap().unwrap();
             assert_eq!(show.name, "a client");
+            let going = texts.map(|texts| {
+                let news = show.news();
+                let paste = move |_| {
+                    texts.fetch_add(1, Ordering::Relaxed);
+                };
+                assert!(show.copies());
+                show.paste(paste);
+                copy_all_the_time(move |copied| news.copied(copied))
+            });
             let mut screen = Screen {
                 next: now(),
                 last,
@@ -255,6 +313,7 @@ async fn run_with<F: Future<Output = ()>>(
             };
             let stopped = || stop.load(Ordering::Relaxed);
             let end = stream(&show, &mut screen, &mut encoder, stopped).unwrap();
+            drop(going);
             show.end("that was all");
             end
         }
@@ -409,6 +468,33 @@ async fn a_fast_network_carries_the_full_bitrate() {
     assert!(matches!(outcome.reason, Error::Refused(why) if why == "that was all"));
     assert!(outcome.report.last > 40_000_000);
     assert!(outcome.seen.pictures.len() as u64 >= outcome.report.frames * 85 / 100);
+}
+
+/// The network has room for the video and for some of the texts.
+#[tokio::test(flavor = "multi_thread")]
+async fn long_texts_do_not_disturb_the_video() {
+    let mut delays = Vec::new();
+    for copies in [false, true] {
+        let texts = Arc::new(AtomicU32::new(0));
+        let counter = copies.then(|| texts.clone());
+        let wishes = Arc::default();
+        let outcome = run_and_copy(counter, wishes, 12.5e6, 20_000_000, u32::MAX, |_, _| {
+            time::sleep(Duration::from_secs(6))
+        })
+        .await;
+        let mut all: Vec<_> = outcome.seen.pictures.iter().map(|p| p.2).collect();
+        all.sort_unstable();
+        delays.push((all[all.len() / 2], all[all.len() * 95 / 100], all.len()));
+        let texts = texts.load(Ordering::Relaxed);
+        println!("{texts} long texts arrived");
+        assert!(!copies || texts >= 10);
+    }
+    println!("median, p95 and pictures: {delays:?}");
+    let [alone, with_texts] = delays[..] else {
+        unreachable!();
+    };
+    assert!(with_texts.2 * 10 >= alone.2 * 9);
+    assert!(with_texts.1 < alone.1 + Duration::from_millis(10));
 }
 
 #[tokio::test(flavor = "multi_thread")]

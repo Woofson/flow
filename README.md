@@ -45,7 +45,8 @@ goes directly between your two computers.
 | Clients for Linux and Windows | Done |
 | Mouse and keyboard on Linux and Windows hosts | Done |
 | Sound from Linux and Windows hosts | Done |
-| Pairing, saved machines, permissions and clipboard text | Next |
+| Pairing, saved machines and permissions | Done |
+| Clipboard text | Done, final test of this step is next |
 | Gamepad, SpaceMouse, web client | Planned |
 | AMD and Intel graphics on the host | Planned |
 
@@ -104,7 +105,7 @@ name and says what it may do.
 The settings have a list at the left: mouse and keyboard, appearance, this computer, and each of your
 machines. The three dots beside a machine open them at its page, which has everything about it: its
 name, address and icon, the size of its screen, full screen, where its sound plays, how the video is
-decoded, the highest bitrate, and a button to delete it. The arrow at the top left goes back. What you
+decoded, whether copied text is shared, the highest bitrate, and a button to delete it. The arrow at the top left goes back. What you
 say in the terminal comes before these.
 
 The highest bitrate is for slow or expensive connections. It cannot go above what the host allows
@@ -138,6 +139,22 @@ Ctrl+Alt+Shift+S shows how the
 stream is doing: first small, then with all numbers, then not at all.
 
 After disconnecting, a window that was started from the terminal stays, and its last button closes it.
+
+### Copied text
+
+Text that you copy on one side can be pasted on the other. It needs Hyprland or another desktop that
+lets programs in the background do that, or Windows, and protocol 0.12 on both sides.
+
+- What is copied on the host comes to you at once. What was copied there before you connected does not.
+- What you copy goes to the host only while the window of the client is in use. If you copy something for
+  another program, it stays on your computer until you go back to that window; then the latest text goes
+  along, also if it is from before you connected.
+- A text can have up to 1 MB. The client says so if one is too long. Pictures and files are not copied.
+- While the host is locked, or Windows asks for permission, nothing is read there, and your text waits.
+- What a password manager marks as secret is never sent. Not every one does that.
+- "Copied text" in the settings of a machine switches it off, and so does `--no-clipboard` for one
+  session. On the host, take the clipboard away from a client in the "Access list" or with `--may`.
+- No copied text is ever written to a log.
 
 ### Icon of the host
 
@@ -252,11 +269,13 @@ opens the Xbox Game Bar unless you remove that. The client cannot catch these tw
 
 If the connection is lost, the host lets go of every key and button after one second.
 
-Every client that you have approved can use the mouse and keyboard, unless you say otherwise:
+Every client that you have approved can use the mouse, the keyboard and the clipboard, unless you say
+otherwise:
 
 ```sh
 remote-host approve CLIENT_KEY --may watch      # it can only watch
 remote-host approve CLIENT_KEY --may control    # it can use the mouse and keyboard
+remote-host approve CLIENT_KEY --may clipboard  # it can share copied text, but not control
 remote-host clients                             # who may do what
 remote-host forget CLIENT_KEY                   # it may not connect any more
 ```

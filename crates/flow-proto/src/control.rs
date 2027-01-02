@@ -8,7 +8,7 @@ use crate::{Error, read::Reader};
 
 pub const VERSION: Version = Version {
     major: 0,
-    minor: 11,
+    minor: 12,
 };
 pub const MAX_BODY: usize = 64 * 1024;
 pub const MAX_CAPABILITIES: usize = 256;
@@ -83,6 +83,8 @@ impl Capability {
     pub const CTRL_ALT_DEL: Self = Self(9);
     /// The host keeps the video below a bitrate that the client names.
     pub const LIMIT: Self = Self(10);
+    /// Text that is copied on one side can be pasted on the other, see [`crate::clipboard`].
+    pub const CLIPBOARD: Self = Self(11);
 }
 
 /// Size and refresh rate of a picture. Any numbers can come from the network, so check

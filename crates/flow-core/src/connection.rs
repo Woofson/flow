@@ -12,6 +12,7 @@ use std::{
 };
 
 use flow_proto::{
+    clipboard::Clip,
     control::{Capability, MAX_TEXT, Message, VERSION, Version},
     input::Input,
 };
@@ -39,7 +40,7 @@ use rustls::{
     version::TLS13,
 };
 use socket2::SockRef;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use crate::{
     bitrate::Path,
@@ -623,6 +624,34 @@ impl Datagrams {
         })
     }
 
+    /// Opens the stream for copied texts. Only for clients, and only if both sides have
+    /// offered that.
+    pub(crate) async fn open_clips(&self) -> Result<(ClipSender, ClipReceiver), Error> {
+        Ok(self.clips(self.0.open_bi().await?))
+    }
+
+    /// Waits until the client opens that stream.
+    pub(crate) async fn accept_clips(&self) -> Result<(ClipSender, ClipReceiver), Error> {
+        Ok(self.clips(self.0.accept_bi().await?))
+    }
+
+    fn clips(
+        &self,
+        (send, receive): (quinn::SendStream, quinn::RecvStream),
+    ) -> (ClipSender, ClipReceiver) {
+        // Everything else comes first: a long text can wait.
+        let _ = send.set_priority(-1);
+        let sender = ClipSender {
+            stream: send,
+            network: self.clone(),
+        };
+        let receiver = ClipReceiver {
+            stream: receive,
+            buffer: Vec::new(),
+        };
+        (sender, receiver)
+    }
+
     /// The largest datagram that fits now. It can change while connected.
     pub fn max_len(&self) -> usize {
         self.0.max_datagram_size().unwrap_or(0)
@@ -711,6 +740,79 @@ impl InputReceiver {
     }
 }
 
+/// So much of a long text leaves at once.
+const CLIP_PIECE: usize = 8 * 1024;
+/// The longest text takes about half a second with this many bytes per second.
+const CLIP_RATE: f64 = 2e6;
+const SLOWEST_CLIP_RATE: f64 = 5e4;
+
+/// How long to wait after a piece of a long text. All of it at once would fill the network,
+/// and the pictures would be late.
+fn pause(path: Path) -> Duration {
+    let possible = path.window as f64 / path.travel.as_secs_f64().max(1e-6);
+    let rate = (possible / 4.0).clamp(SLOWEST_CLIP_RATE, CLIP_RATE);
+    Duration::from_secs_f64(CLIP_PIECE as f64 / rate)
+}
+
+/// Sends what was copied.
+pub(crate) struct ClipSender {
+    stream: quinn::SendStream,
+    network: Datagrams,
+}
+
+impl ClipSender {
+    pub async fn send(&mut self, clip: &Clip) -> Result<(), Error> {
+        let bytes = clip.to_bytes().map_err(|_| Error::Protocol("own text"))?;
+        for (number, piece) in bytes.chunks(CLIP_PIECE).enumerate() {
+            if number > 0 {
+                sleep(pause(self.network.path())).await;
+            }
+            let sent = self.stream.write_all(piece).await;
+            sent.map_err(|error| match error {
+                quinn::WriteError::ConnectionLost(error) => error.into(),
+                _ => Error::Protocol("the stream for copied texts was stopped"),
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// Receives what was copied.
+pub(crate) struct ClipReceiver {
+    stream: quinn::RecvStream,
+    /// At most one message and one read more.
+    buffer: Vec<u8>,
+}
+
+impl ClipReceiver {
+    /// The next one. Nothing is lost if this is cancelled.
+    pub async fn next(&mut self) -> Result<Clip, Error> {
+        loop {
+            match Clip::parse(&self.buffer) {
+                Ok(Some((clip, len))) => {
+                    self.buffer.drain(..len);
+                    if self.buffer.is_empty() {
+                        // A long text does not keep its memory.
+                        self.buffer = Vec::new();
+                    }
+                    return Ok(clip);
+                }
+                Ok(None) => {
+                    let mut data = [0; 16 * 1024];
+                    let count = self.stream.read(&mut data).await;
+                    let count = count.map_err(|error| match error {
+                        quinn::ReadError::ConnectionLost(error) => error.into(),
+                        _ => Error::Protocol("the stream for copied texts was reset"),
+                    })?;
+                    let ended = Error::Protocol("the stream for copied texts ended");
+                    self.buffer.extend_from_slice(&data[..count.ok_or(ended)?]);
+                }
+                Err(_) => return Err(Error::Protocol("copied text")),
+            }
+        }
+    }
+}
+
 fn transport() -> Arc<TransportConfig> {
     let mut config = TransportConfig::default();
     config.congestion_controller_factory(Arc::new(congestion::Config));
@@ -720,7 +822,8 @@ fn transport() -> Arc<TransportConfig> {
     // slightly irregular network look like a full one.
     config.packet_threshold(REORDERED);
     config.time_threshold(1.5);
-    config.max_concurrent_bidi_streams(VarInt::from_u32(1));
+    // The control messages and the copied texts.
+    config.max_concurrent_bidi_streams(VarInt::from_u32(2));
     // The client's keys and buttons. Clients ignore streams from a host.
     config.max_concurrent_uni_streams(VarInt::from_u32(1));
     config.keep_alive_interval(Some(KEEP_ALIVE));

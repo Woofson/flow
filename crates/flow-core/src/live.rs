@@ -13,6 +13,7 @@ use std::{
 };
 
 use flow_proto::{
+    clipboard::{Copied, Text},
     control::{
         Capability, HostTimes, MAX_TEXT, MAX_TIMES, Message, Mode, Numbers, Pointer, Special,
         System,
@@ -30,6 +31,7 @@ use tokio::{
 
 use crate::{
     bitrate::Bitrate,
+    clipboard,
     connection::{Datagrams, Error, Peer, Receiver, Sender, Session},
     display::DisplayMode,
     input::{self, Arrived, Heard, Inputs},
@@ -100,6 +102,10 @@ pub struct Live {
     new_size: NewSize,
     /// What the client wants done, until it was passed on.
     specials: Specials,
+    /// `None` if the client may not have the clipboard.
+    copied: Option<watch::Sender<Option<Copied>>>,
+    /// The newest text that the client has copied, until it was passed on.
+    pasted: Pasted,
     packetizer: Packetizer,
     next: u32,
     last_key: Option<u32>,
@@ -119,6 +125,7 @@ pub struct Live {
 /// Says why the client may not stay, if that is so.
 type Check = Box<dyn FnMut() -> Option<String> + Send>;
 
+type Pasted = Arc<Mutex<Option<Text>>>;
 type NewSize = Arc<Mutex<Option<Mode>>>;
 /// Each at most once.
 type Specials = Arc<Mutex<Vec<Special>>>;
@@ -202,6 +209,25 @@ impl Live {
         } else {
             Vec::new()
         };
+        let pasted = Pasted::default();
+        let copies = [&offered, &peer.capabilities]
+            .iter()
+            .all(|side| side.contains(&Capability::CLIPBOARD));
+        // Others can open the stream too, but nobody ever reads it.
+        let copied = copies.then(|| {
+            let (copied, news) = watch::channel(None);
+            let (datagrams, pasted, nudge) = (datagrams.clone(), pasted.clone(), nudge.clone());
+            tokio::spawn(async move {
+                let paste = |text| {
+                    *lock(&pasted) = Some(text);
+                    nudge.wake();
+                };
+                if clipboard::serve(&datagrams, news, paste).await.is_err() {
+                    datagrams.close();
+                }
+            });
+            copied
+        });
         let (orders, inbox) = mpsc::channel(8);
         let (look, looks) = watch::channel(None);
         let (held, holds) = watch::channel(None);
@@ -259,6 +285,8 @@ impl Live {
             most,
             new_size,
             specials,
+            copied,
+            pasted,
             packetizer: Packetizer::default(),
             next: 0,
             last_key: None,
@@ -439,6 +467,8 @@ impl Live {
         // Its pictures cannot be used before a keyframe.
         let mut stale = false;
         let mut covered = false;
+        // What the client has copied last, for a new first part. Somebody may just sign in.
+        let mut copied: Option<Text> = None;
         let mut bits = self.bitrate.current();
         report.lowest = bits;
         let mut start = Start {
@@ -446,6 +476,7 @@ impl Live {
             bits,
             input: self.inputs.is_some(),
             sound: self.peer.capabilities.contains(&Capability::SOUND),
+            clipboard: self.copied.is_some(),
             name: name.to_owned(),
         };
         let mut screen = None;
@@ -523,6 +554,16 @@ impl Live {
                             covered = cover.is_some();
                             self.say(Message::Covered(cover));
                         }
+                        ToNetwork::Copied(new) => {
+                            copied = None;
+                            // Not what programs copy while somebody types a password.
+                            if let Some(news) = &self.copied
+                                && ended.is_none()
+                                && other.is_none()
+                            {
+                                news.send_replace(Some(new));
+                            }
+                        }
                         ToNetwork::End(reason) => break reason,
                     }
                 }
@@ -537,6 +578,10 @@ impl Live {
                     if came && writer.to_screen(&ToScreen::Start(start.clone())).is_ok() {
                         screen = Some(Side::new(writer.clone(), start.bits));
                         alone = None;
+                        if let Some(text) = copied.clone() {
+                            // If this fails, we hear soon that it is gone.
+                            let _ = writer.to_screen(&ToScreen::Paste(text));
+                        }
                         self.shows(start.mode, &mut mode);
                     } else {
                         screen = None;
@@ -575,9 +620,11 @@ impl Live {
                     start.bits = self.bitrate.current();
                     // It always comes from the first part.
                     start.sound = false;
+                    let clipboard = false;
                     // The screen has this size, whatever the client would like.
                     let start = Start {
                         mode,
+                        clipboard,
                         ..start.clone()
                     };
                     let bits = start.bits;
@@ -603,8 +650,10 @@ impl Live {
                             }
                             ToNetwork::Look(look) => put(&self.mouse.look, look),
                             ToNetwork::Held(held) => put(&self.mouse.held, held),
-                            ToNetwork::Sound(_) | ToNetwork::Showing(_) | ToNetwork::Covered(_) => {
-                            }
+                            ToNetwork::Sound(_)
+                            | ToNetwork::Showing(_)
+                            | ToNetwork::Covered(_)
+                            | ToNetwork::Copied(_) => {}
                             ToNetwork::End(_) => left = true,
                         }
                     }
@@ -633,6 +682,7 @@ impl Live {
             if ended.is_some() {
                 lock(&self.specials).clear();
                 lock(&self.new_size).take();
+                lock(&self.pasted).take();
             }
             if ended.is_some_and(|since| time.saturating_sub(since) > FAREWELL) {
                 self.datagrams.close();
@@ -675,6 +725,17 @@ impl Live {
             }
             if alone.is_some_and(|since| time.saturating_sub(since) > ALONE) {
                 break "nothing shows the screen of that computer any more".into();
+            }
+            // It waits while Windows asks for something, and until somebody has signed in.
+            if other.is_none()
+                && let Some(side) = &screen
+                && let Some(text) = lock(&self.pasted).take()
+            {
+                let told = side.writer.to_screen(&ToScreen::Paste(text.clone()));
+                if !end.is_changing() {
+                    told?;
+                }
+                copied = Some(text);
             }
             // Not while another part has the screen, which would lose it.
             let new_size = other.is_none().then(|| lock(&self.new_size).take());

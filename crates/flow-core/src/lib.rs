@@ -2,6 +2,7 @@
 
 pub mod bitrate;
 pub mod capture;
+pub mod clipboard;
 pub mod clock;
 mod congestion;
 pub mod connection;

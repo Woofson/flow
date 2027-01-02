@@ -285,7 +285,11 @@ impl ServeArgs {
     /// `capabilities` are those of this computer.
     fn network(&self, mut capabilities: Vec<Capability>) -> network::Options {
         if self.view_only {
-            let hands = [Capability::LOCK, Capability::CTRL_ALT_DEL];
+            let hands = [
+                Capability::LOCK,
+                Capability::CTRL_ALT_DEL,
+                Capability::CLIPBOARD,
+            ];
             capabilities.retain(|one| !hands.contains(one));
         } else {
             capabilities.push(Capability::INPUT);
@@ -511,6 +515,11 @@ fn input_failed(error: impl std::fmt::Display) {
 /// The stream works without it.
 fn no_sound(error: impl std::fmt::Display) {
     say(&format!("the client hears nothing: {error}"));
+}
+
+/// The stream works without it.
+fn no_clipboard(error: impl std::fmt::Display) {
+    say(&format!("copied text stays where it is: {error}"));
 }
 
 /// The stream works without it.

@@ -115,6 +115,11 @@ impl LockWatch {
     }
 }
 
+/// Whether the desktop is surely not locked.
+pub fn is_open(hyprland: &Hyprland) -> bool {
+    matches!(hyprland.is_locked(), Ok(false))
+}
+
 /// Whether there is a lock screen to start.
 pub fn is_installed() -> bool {
     std::env::var_os("PATH").is_some_and(|path| has_lock_screen(&path))

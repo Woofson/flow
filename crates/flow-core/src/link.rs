@@ -21,6 +21,7 @@ use std::{
 };
 
 use flow_proto::{
+    clipboard::{Copied, Text},
     control::{Cover, Mode, Pointer, Special},
     input::Input,
     link::{
@@ -29,6 +30,7 @@ use flow_proto::{
 };
 
 use crate::{
+    clipboard::Common,
     display::DisplayMode,
     input::{self, Arrived, Heard, Inputs},
     live::Now,
@@ -380,6 +382,14 @@ impl ScreenEnd {
     }
 }
 
+impl Drop for Show {
+    fn drop(&mut self) {
+        if let Some(paste) = &self.paste {
+            *lock(paste) = Paste::default();
+        }
+    }
+}
+
 impl Drop for ScreenEnd {
     fn drop(&mut self) {
         // Threads that hang may still hold on to the other clones.
@@ -399,6 +409,16 @@ struct Client {
     state: Arc<Mutex<Shared>>,
     inputs: Option<Arc<SyncSender<Arrived>>>,
     heard: Heard,
+    /// `None` if it may not have the clipboard.
+    paste: Option<Arc<Mutex<Paste>>>,
+}
+
+/// What the client has copied, on its way to this desktop.
+#[derive(Default)]
+struct Paste {
+    /// The newest one, while nobody takes it.
+    waiting: Option<Text>,
+    to: Option<Box<dyn Fn(Text) + Send>>,
 }
 
 struct Shared {
@@ -447,6 +467,15 @@ fn arrived(
             let specials = &mut lock(&client.state).specials;
             if !specials.contains(&special) {
                 specials.push(special);
+            }
+        }
+        (ToScreen::Paste(text), Some(client)) => {
+            if let Some(paste) = &client.paste {
+                let mut paste = lock(paste);
+                match &paste.to {
+                    Some(to) => to(text),
+                    None => paste.waiting = Some(text),
+                }
             }
         }
         (ToScreen::Input(input), Some(client)) => client.pass(Arrived::Input(input)),
@@ -499,6 +528,7 @@ pub struct Show {
     /// For keys that the client only asks for. Gone when the client is.
     keys: Weak<SyncSender<Arrived>>,
     said: News,
+    paste: Option<Arc<Mutex<Paste>>>,
 }
 
 impl Show {
@@ -525,6 +555,7 @@ impl Show {
             state: shared.clone(),
             inputs: start.input.then_some(sender),
             heard: heard.clone(),
+            paste: start.clipboard.then(Arc::default),
         };
         let inputs = Inputs {
             arrived,
@@ -541,11 +572,13 @@ impl Show {
             said: News {
                 writer: writer.clone(),
                 last: Arc::default(),
+                common: Arc::default(),
             },
             writer,
             shared,
             inputs: start.input.then_some(inputs),
             keys,
+            paste: client.paste.clone(),
         };
         (client, show)
     }
@@ -586,6 +619,30 @@ impl Show {
         // This fails only if the network part is gone.
         let send = move |packet| drop(writer.to_network(&ToNetwork::Sound(packet)));
         self.sound.then(|| SoundSender::new(send))
+    }
+
+    /// Whether the client may have what is copied here, and the other way round. If not, nobody
+    /// may read the clipboard for it.
+    pub fn copies(&self) -> bool {
+        self.paste.is_some()
+    }
+
+    /// Gives `to` what the client copies, from now on and until this is dropped. It must return
+    /// quickly.
+    pub fn paste(&self, to: impl Fn(Text) + Send + 'static) {
+        let Some(paste) = &self.paste else {
+            return;
+        };
+        let common = self.said.common.clone();
+        let to = move |text: Text| {
+            common.arrived(&text);
+            to(text);
+        };
+        let mut paste = lock(paste);
+        if let Some(text) = paste.waiting.take() {
+            to(text);
+        }
+        paste.to = Some(Box::new(to));
     }
 
     /// The size that the client wants the screen in now, once for each wish. Of several,
@@ -640,6 +697,7 @@ impl Show {
 pub struct News {
     writer: Writer,
     last: Arc<Mutex<Last>>,
+    common: Arc<Common>,
 }
 
 #[derive(Default)]
@@ -665,6 +723,14 @@ impl News {
         let mut last = lock(&self.last);
         if last.held.replace(held) != Some(held) {
             let _ = self.writer.to_network(&ToNetwork::Held(held));
+        }
+    }
+
+    /// Somebody has copied this here during the session, or something that is no text or may
+    /// not be sent.
+    pub fn copied(&self, copied: Option<Copied>) {
+        if let Some(copied) = self.common.copied(copied) {
+            let _ = self.writer.to_network(&ToNetwork::Copied(copied));
         }
     }
 

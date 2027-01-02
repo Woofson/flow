@@ -80,8 +80,8 @@ const HAND_OVER: &str = "Ctrl+Alt+Shift+Z or the pointer in the toolbar takes th
                          host. The host gets them again with:";
 const BARS_NOTE: &str = "\"Always\" is for desktops without title bars. Machines and the settings \
                          get one then. The picture of a machine has the toolbar for that.";
-const WANTS_NOTE: &str = "The highest bitrate counts at once, and the rest from the next \
-                          connection. The toolbar can change the size at any time.";
+const WANTS_NOTE: &str = "Copied text and the highest bitrate count at once, the rest from \
+                          the next connection. The toolbar can change the size at any time.";
 const TOO_OLD: &str = "Highest bitrate: this machine needs a newer Remote Host for it";
 const KEY_NOTE: &str = "Machines recognise this computer by its key. The part above is not \
                         secret. The secret part is in a file that only you can read. If somebody \
@@ -257,11 +257,14 @@ fn wants_places() -> (Titles, Vec<(Want, Area)>) {
     const HIGH: f32 = 28.0;
     const BETWEEN: f32 = 6.0;
     let half = (INNER - 12.0) / 2.0;
+    // There are up to four ways to decode, and two for the clipboard.
+    let most = (INNER - 12.0) * 0.64;
     let places = [
         (LEFT, WANTS, INNER),
         (LEFT, WANTS + 128.0, half),
         (LEFT + half + 12.0, WANTS + 128.0, half),
-        (LEFT, WANTS + 188.0, INNER),
+        (LEFT, WANTS + 188.0, most),
+        (LEFT + most + 12.0, WANTS + 188.0, INNER - most - 12.0),
         (LEFT, WANTS + 246.0, INNER),
     ];
     let (mut titles, mut buttons) = (Vec::new(), Vec::new());

@@ -27,6 +27,7 @@ use flow_encode::nvidia::{NvencEncoder, Wish, ask_driver};
 use flow_platform_windows::{
     awake::Awake,
     capture::{DesktopCapture, ScreenCapture},
+    clipboard::{Clipboard, Rules},
     controls::{DesktopControls, LastMove, ScreenSize},
     desktop::{self, CoverWatch, Lock, LockWatch, Watch, session_ends},
     duplicate::Duplicate,
@@ -55,7 +56,7 @@ use flow_proto::control::{Capability, Pointer, Special};
 use crate::{
     Command as HostCommand, LinkArgs, ServeArgs, display, input_failed, manage, may_fall_asleep,
     network::Network,
-    no_sound,
+    no_clipboard, no_sound,
     record::{Memory, Options, System, record},
     recording::Recording,
     say,
@@ -80,7 +81,12 @@ pub fn is_light(window: &winit::window::Window) -> bool {
 /// Besides video, and input unless the user does not want that.
 /// `managed` is for the installed host, and only that can press Ctrl+Alt+Del.
 pub fn capabilities(managed: bool, ctrl_alt_del: bool) -> Vec<Capability> {
-    let mut all = vec![Capability::SOUND, Capability::LOCK, Capability::LIMIT];
+    let mut all = vec![
+        Capability::SOUND,
+        Capability::LOCK,
+        Capability::LIMIT,
+        Capability::CLIPBOARD,
+    ];
     if ctrl_alt_del {
         all.push(Capability::CTRL_ALT_DEL);
     }
@@ -185,10 +191,11 @@ fn serve_main_screen(args: &ServeArgs) -> Result<(), Box<dyn Error>> {
         let _awake = Awake::start().inspect_err(may_fall_asleep);
         let session = main_screen::Session::start(guard_command(&["--main-screen"])?)?;
         let sound = sound(args.speakers, client);
+        let copies = clipboard(options.view_only, client);
         let covers = client.news();
         let watch = CoverWatch::start(!options.view_only, move |cover| covers.covered(cover))?;
         let result = show_main_screen(&options, client, stop);
-        drop(watch);
+        drop((watch, copies));
         if let Some(sound) = sound {
             say(&format!("sound: {} samples missed", sound.missed()));
         }
@@ -551,6 +558,7 @@ fn serve_with(
             Err(end) => return Ok(end),
         };
         let sound = sound(args.speakers, client);
+        let copies = clipboard(options.view_only, client);
         let watch = manager.filter(|_| !args.no_prompts).map(|manager| {
             Watch::start(manager.clone(), |e| {
                 say(&format!("the client cannot see what Windows asks: {e}"));
@@ -567,7 +575,7 @@ fn serve_with(
             })
         });
         let result = show(&mut display, &options, client, (manager, patience), stop);
-        drop((watch, covers));
+        drop((watch, covers, copies));
         if let Some(sound) = sound {
             say(&format!("sound: {} samples missed", sound.missed()));
         }
@@ -703,6 +711,24 @@ const SIGNING_IN: Duration = Duration::from_secs(20);
 const NOBODY_CAME: Duration = Duration::from_secs(15);
 /// Windows locks the computer in this time.
 const LOCKS: Duration = Duration::from_secs(3);
+
+/// Lets the client have what is copied here, and the other way round, if it may, until the
+/// result is dropped.
+fn clipboard(view_only: bool, client: &Show) -> Option<Clipboard> {
+    if view_only || !client.copies() {
+        return None;
+    }
+    let rules = Rules {
+        before: false,
+        // Windows would allow it even while it asks for permission.
+        allowed: Box::new(desktop::is_open),
+    };
+    let news = client.news();
+    let clipboard = Clipboard::start(rules, move |copied| news.copied(copied));
+    let clipboard = clipboard.inspect_err(|e| no_clipboard(e)).ok()?;
+    client.paste(clipboard.paste());
+    Some(clipboard)
+}
 
 /// Without this, it still works, but every frame may take longer to encode.
 pub fn avoid_power_saving(say: impl Fn(&str)) {

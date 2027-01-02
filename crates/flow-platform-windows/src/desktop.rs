@@ -130,6 +130,12 @@ pub(crate) fn is_out_of_reach() -> bool {
     matches!(Desktop::current(DESKTOP_READOBJECTS), Err(e) if e.code() == E_ACCESSDENIED)
 }
 
+/// Whether the user of this program has the desktop: it is not locked, and Windows does not ask
+/// for permission.
+pub fn is_open() -> bool {
+    !is_out_of_reach() && is_locked() != Some(true)
+}
+
 /// Something that is done again and again in a thread of its own, until this is dropped.
 struct Repeated {
     stop: Arc<AtomicBool>,
