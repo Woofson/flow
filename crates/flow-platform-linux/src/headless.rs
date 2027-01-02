@@ -97,9 +97,7 @@ impl DisplayBackend for HeadlessBackend {
                 continue;
             };
             remove_output(&self.hyprland, &name)?;
-            let at = free_position(&self.hyprland.monitors()?);
-            self.hyprland
-                .set_monitor_rule(&name, &mode.to_string(), at)?;
+            self.hyprland.set_monitor_rule(&name, &mode.to_string())?;
             // Built before the output exists, so every error below removes it.
             let display = HeadlessDisplay {
                 hyprland: self.hyprland.clone(),
@@ -146,12 +144,8 @@ impl HeadlessDisplay {
     }
 
     fn change(&self, mode: DisplayMode) -> Result<(), Error> {
-        // A larger one must not cover a screen to its right.
-        let mut others = self.hyprland.monitors()?;
-        others.retain(|m| m.name != self.name);
-        let at = free_position(&others);
         self.hyprland
-            .set_monitor_rule(&self.name, &mode.to_string(), at)?;
+            .set_monitor_rule(&self.name, &mode.to_string())?;
         self.wait_until_it_has(mode)
     }
 
@@ -265,16 +259,6 @@ fn has_mode(m: &Monitor, mode: DisplayMode) -> bool {
         && (m.refresh_rate - f64::from(mode.refresh_hz())).abs() < 1.0
 }
 
-/// A place to the right of every monitor, so nothing overlaps or moves.
-fn free_position(monitors: &[Monitor]) -> Point {
-    let right = |m: &Monitor| m.x.saturating_add(m.logical_size().0);
-    let x = monitors.iter().filter(|m| !m.disabled).map(right).max();
-    Point {
-        x: x.unwrap_or(0),
-        y: 0,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::{
@@ -294,6 +278,8 @@ mod tests {
         refuse_pointer: bool,
         /// Of our output, once it was set.
         size: Option<(u32, u32)>,
+        /// What it was asked for our output.
+        rules: Vec<String>,
     }
 
     fn json(name: &str, x: i32, width: u32, height: u32) -> String {
@@ -329,6 +315,7 @@ mod tests {
                 }
                 self.cursor = (numbers[0], numbers[1]);
             } else if let Some(rest) = request.strip_prefix("/eval hl.monitor(") {
+                self.rules.push(rest.into());
                 let mode = rest.split('"').nth(3).unwrap();
                 let mode: DisplayMode = mode.parse().unwrap();
                 if mode.width() != 666 {
@@ -476,12 +463,12 @@ mod tests {
     }
 
     #[test]
-    fn new_displays_go_to_the_right() {
-        let monitors: Vec<Monitor> = [json("A", -1920, 1920, 1080), json("B", 0, 2560, 1440)]
-            .iter()
-            .map(|t| serde_json::from_str(t).unwrap())
-            .collect();
-        assert_eq!(free_position(&monitors), Point { x: 2560, y: 0 });
-        assert_eq!(free_position(&[]), Point { x: 0, y: 0 });
+    fn hyprland_chooses_the_place() {
+        let (backend, fake) = start("place", Fake::default());
+        let mut display = backend.create(mode()).unwrap();
+        display.resize("1280x720@120".parse().unwrap()).unwrap();
+        let rules = fake.lock().unwrap().rules.clone();
+        assert_eq!(rules.len(), 2);
+        assert!(rules.iter().all(|r| r.contains(r#"position = "auto""#)));
     }
 }

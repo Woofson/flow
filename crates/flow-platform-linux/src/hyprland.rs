@@ -293,10 +293,11 @@ impl Hyprland {
 
     /// Sets the mode and position an output gets when it appears. `name` and
     /// `mode` must not contain quotes; callers only pass text they made themselves.
-    pub(crate) fn set_monitor_rule(&self, name: &str, mode: &str, at: Point) -> Result<(), Error> {
-        let Point { x, y } = at;
+    /// The place is up to Hyprland, which puts the newest monitor to the right of all others.
+    /// With a fixed place, monitors without one would have to move out of its way.
+    pub(crate) fn set_monitor_rule(&self, name: &str, mode: &str) -> Result<(), Error> {
         self.command(&format!(
-            "eval hl.monitor({{ output = \"{name}\", mode = \"{mode}\", position = \"{x}x{y}\", scale = 1 }})"
+            "eval hl.monitor({{ output = \"{name}\", mode = \"{mode}\", position = \"auto\", scale = 1 }})"
         ))
     }
 
