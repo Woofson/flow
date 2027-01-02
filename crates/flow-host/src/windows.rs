@@ -123,6 +123,8 @@ fn act(client: &Show, options: &serve::Options, manager: Option<&Manager>) {
 }
 
 pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
+    // Every part that looks at a screen starts here.
+    see_real_pixels();
     let command = match command {
         HostCommand::Service(_) => return Ok(service::run(manage::run)?),
         HostCommand::Desktop(args) => return desktop(&args),
@@ -179,7 +181,6 @@ fn serve_main_screen(args: &ServeArgs) -> Result<(), Box<dyn Error>> {
     if args.from_menu {
         tray::leave_terminal();
     }
-    see_real_pixels();
     avoid_power_saving(say);
     main_screen::clean_up();
     let stopped = display::stop_signal()?;

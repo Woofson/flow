@@ -18,7 +18,7 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{
-            DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_PIPE_CONNECTED, HANDLE,
+            DUPLICATE_SAME_ACCESS, DuplicateHandle, E_INVALIDARG, ERROR_PIPE_CONNECTED, HANDLE,
             HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_TIMEOUT,
         },
         Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX},
@@ -270,6 +270,10 @@ fn start(
     }
 }
 
+/// What Windows 10 knows of `JOB_OBJECT_UILIMIT_ALL`. It refuses all of them together with the
+/// newest one, which is about typing in other scripts (measured on build 19045).
+const WINDOWS_10_LIMITS: u32 = 0xff;
+
 /// It can start no programs, and it ends when we do. It can also use no windows if
 /// `no_windows` says so.
 fn confine(process: HANDLE, no_windows: bool) -> io::Result<Owned<HANDLE>> {
@@ -277,9 +281,10 @@ fn confine(process: HANDLE, no_windows: bool) -> io::Result<Owned<HANDLE>> {
     limits.BasicLimitInformation.LimitFlags =
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
     limits.BasicLimitInformation.ActiveProcessLimit = 1;
-    let windows = JOBOBJECT_BASIC_UI_RESTRICTIONS {
-        UIRestrictionsClass: JOB_OBJECT_UILIMIT(JOB_OBJECT_UILIMIT_ALL),
+    let windows = |limits| JOBOBJECT_BASIC_UI_RESTRICTIONS {
+        UIRestrictionsClass: JOB_OBJECT_UILIMIT(limits),
     };
+    let (all, known) = (windows(JOB_OBJECT_UILIMIT_ALL), windows(WINDOWS_10_LIMITS));
     // SAFETY: both structures belong to the numbers next to them, and have that size.
     unsafe {
         let job = Owned::new(CreateJobObjectW(None, PCWSTR::null())?);
@@ -290,12 +295,18 @@ fn confine(process: HANDLE, no_windows: bool) -> io::Result<Owned<HANDLE>> {
             size_of_val(&limits) as u32,
         )?;
         if no_windows {
-            SetInformationJobObject(
-                *job,
-                JobObjectBasicUIRestrictions,
-                (&raw const windows).cast(),
-                size_of_val(&windows) as u32,
-            )?;
+            let limit = |windows: &JOBOBJECT_BASIC_UI_RESTRICTIONS| {
+                SetInformationJobObject(
+                    *job,
+                    JobObjectBasicUIRestrictions,
+                    (&raw const *windows).cast(),
+                    size_of_val(windows) as u32,
+                )
+            };
+            match limit(&all) {
+                Err(e) if e.code() == E_INVALIDARG => limit(&known)?,
+                result => result?,
+            }
         }
         AssignProcessToJobObject(*job, process)?;
         Ok(job)
