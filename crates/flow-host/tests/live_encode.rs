@@ -1,5 +1,5 @@
-//! Records a test picture on a real Hyprland desktop with an NVIDIA card, and
-//! checks the video by decoding it with ffmpeg:
+//! Records a test picture on a real Hyprland desktop, and checks the video by decoding
+//! it with ffmpeg:
 //!
 //!     cargo test --release -p flow-host --test live_encode -- --ignored --nocapture
 #![cfg(target_os = "linux")]
@@ -35,7 +35,7 @@ fn off(a: [u8; 3], b: [u8; 3]) -> u8 {
 }
 
 #[test]
-#[ignore = "needs a live Hyprland desktop and an NVIDIA card"]
+#[ignore = "needs a live Hyprland desktop and a card that encodes"]
 fn the_recording_shows_every_picture() {
     let dir = std::env::temp_dir().join(format!("flow-live-encode-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
@@ -76,12 +76,14 @@ fn the_recording_shows_every_picture() {
         "width=1920",
         "height=1080",
         "has_b_frames=0",
-        "color_space=smpte170m",
         "color_range=tv",
         "r_frame_rate=120/1",
     ] {
         assert!(about.lines().any(|l| l == line), "{line} is missing");
     }
+    // NVENC has a fixed way to convert colours. The others use the newer standard.
+    let colours = ["color_space=smpte170m", "color_space=bt709"];
+    assert!(about.lines().any(|l| colours.contains(&l)));
 
     let table = fs::read_to_string(video.with_extension("csv")).unwrap();
     let rows: Vec<Vec<&str>> = table

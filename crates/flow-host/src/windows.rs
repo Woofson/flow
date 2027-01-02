@@ -63,7 +63,7 @@ use crate::{
     serve::{self, SHOWN, serve},
 };
 
-pub use flow_platform_windows::{clipboard::open_link, gpu::nvidia_cards, system::system_details};
+pub use flow_platform_windows::{clipboard::open_link, system::system_details};
 
 /// What runs on this computer.
 pub fn about() -> flow_proto::control::System {
@@ -998,4 +998,13 @@ pub fn copy(window: &winit::window::Window, text: &str) -> Result<(), Box<dyn Er
 pub fn known_window(about: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
     let picture = flow_core::logo::icon(32, false);
     about.with_window_icon(winit::window::Icon::from_rgba(picture, 32, 32).ok())
+}
+
+/// The graphics cards, and how they encode.
+pub fn graphics() -> String {
+    let cards = flow_platform_windows::gpu::nvidia_cards();
+    match cards.is_empty() {
+        true => "No NVIDIA card, which the host needs".into(),
+        false => format!("{}, encodes with NVENC", cards.join(", ")),
+    }
 }

@@ -63,8 +63,8 @@ full plan, and the [decision documents](docs/adr/) have the details of the tests
 
 ## Try it
 
-This is only interesting for developers so far. You need Rust and an NVIDIA graphics
-card, and either Hyprland on Linux or Windows 11.
+This is only interesting for developers so far. You need Rust, and either
+Hyprland on Linux with an NVIDIA or AMD graphics card, or Windows 11 with one from NVIDIA.
 Building also needs CMake and, on Linux, clang and the development files of PipeWire.
 In the code, the parts are called `flow`, which is the internal name.
 
@@ -353,4 +353,4 @@ and the icons are drawn after [Lucide](https://lucide.dev). Their licences are i
 Logos of operating systems belong to their owners, so none are part of this program.
 
 `crates/flow-encode/src/nvidia/ffi.rs` is generated from NVIDIA and Khronos
-headers and keeps their notices.
+headers and keeps their notices, and `crates/flow-encode/src/vaapi/ffi.rs` from those of libva.

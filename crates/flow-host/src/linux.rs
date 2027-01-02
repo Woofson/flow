@@ -18,12 +18,13 @@ use flow_core::{
     link::Show,
     show::{End, stream},
 };
-use flow_encode::nvidia::NvencEncoder;
+use flow_encode::card::CardEncoder;
 use flow_platform_linux::{
     awake::Awake,
     capture::ScreenCapture,
     clipboard::{Clipboard, Rules},
     controls::DesktopControls,
+    graphics::{Card, desktop_card},
     guard::Guard,
     headless::{HeadlessBackend, HeadlessDisplay},
     hyprland::Hyprland,
@@ -34,7 +35,8 @@ use flow_platform_linux::{
     test_picture::TestPicture,
 };
 pub use flow_platform_linux::{
-    host_name, menu, now, nvidia_cards, private_files::*, system_details, tray, tray::open_link,
+    graphics::graphics, host_name, menu, now, private_files::*, system_details, tray,
+    tray::open_link,
 };
 
 /// What runs on this computer.
@@ -150,7 +152,9 @@ fn show(
 ) -> Result<End, Box<dyn Error>> {
     let hyprland = Hyprland::from_env()?;
     let name = display.name().to_owned();
-    let mut encoder = NvencEncoder::new(settings(client.mode, client))?;
+    let card = desktop_card(&hyprland)?;
+    let mut encoder = CardEncoder::new(&card, settings(client.mode, client))?;
+    say(&format!("encoding with {}", encoder.name()));
     let mut picture = test_picture(&hyprland, &name, options)?;
     let mut capture = ScreenCapture::start(&hyprland, &name)?;
     let failed = |e| {
@@ -191,7 +195,7 @@ fn show(
         }
         let stopped = start.elapsed();
         let screen;
-        (encoder, screen) = change(display, encoder, mode, client)?;
+        (encoder, screen) = change(display, &card, encoder, mode, client)?;
         if let Some(screen) = screen {
             client.shows(mode)?;
             let all = start.elapsed();
@@ -230,10 +234,11 @@ fn act(special: Special, client: &Show, lock: &mut LockWatch) {
 /// screen took, or nothing if both have their old size because it did not work.
 fn change(
     display: &mut HeadlessDisplay,
-    old: NvencEncoder,
+    card: &Card,
+    old: CardEncoder,
     mode: DisplayMode,
     client: &Show,
-) -> Result<(NvencEncoder, Option<Duration>), Box<dyn Error>> {
+) -> Result<(CardEncoder, Option<Duration>), Box<dyn Error>> {
     let failed = |e: &dyn Error| say(&format!("the screen cannot change to {mode}: {e}"));
     let start = Instant::now();
     if let Err(e) = display.resize(mode) {
@@ -246,7 +251,7 @@ fn change(
         Err(e) => {
             failed(&e);
             display.resize(client.mode)?;
-            Ok((NvencEncoder::new(settings(client.mode, client))?, None))
+            Ok((CardEncoder::new(card, settings(client.mode, client))?, None))
         }
     }
 }
@@ -325,10 +330,12 @@ fn capture(display: &str, options: &Options, stopped: &Receiver<()>) -> Result<(
     let hyprland = Hyprland::from_env()?;
     let sink = match &options.output {
         Some(path) => {
-            let encoder = NvencEncoder::new(EncoderConfig {
+            let config = EncoderConfig {
                 mode: options.mode,
                 bits_per_second: options.bits_per_second,
-            })?;
+            };
+            let encoder = CardEncoder::new(&desktop_card(&hyprland)?, config)?;
+            say(&format!("encoding with {}", encoder.name()));
             Some((encoder, Recording::create(path)?))
         }
         None => None,
@@ -367,8 +374,12 @@ fn normal_memory_kb() -> Option<u64> {
     line.trim().strip_suffix("kB")?.trim().parse().ok()
 }
 
-/// Asks NVIDIA's own tool, which comes with the driver.
+/// Most drivers tell it about each open card. NVIDIA's own tool, which comes with the driver,
+/// tells it for its cards.
 fn graphics_memory_mib() -> Option<u64> {
+    if let Some(kib) = flow_platform_linux::graphics::own_memory_kib() {
+        return Some(kib / 1024);
+    }
     let query = [
         "--query-compute-apps=pid,used_memory",
         "--format=csv,noheader,nounits",

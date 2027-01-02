@@ -1,4 +1,4 @@
-//! Streams from a real Hyprland desktop with an NVIDIA card to a client in this test,
+//! Streams from a real Hyprland desktop to a client in this test,
 //! over a simulated network that loses 2% of the packets:
 //!
 //!     cargo test --release -p flow-host --test live_stream -- --ignored --nocapture
@@ -186,7 +186,7 @@ fn decode(video: &[u8], folder: &Path) -> usize {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs a live Hyprland desktop and an NVIDIA card"]
+#[ignore = "needs a live Hyprland desktop and a card that encodes"]
 async fn a_client_sees_the_desktop() {
     let hyprland = Hyprland::from_env().unwrap();
     assert!(!has_flow_display(&hyprland));
@@ -276,6 +276,11 @@ async fn a_client_sees_the_desktop() {
         "the display was gone after {:?}",
         wait_until_gone(&hyprland)
     );
-    assert!(matches!(task.await.unwrap(), Error::TimedOut));
+    let end = task.await.unwrap();
+    // Its network part is a program of its own, which can still say so.
+    assert!(
+        matches!(&end, Error::Refused(why) if why == "the host has stopped"),
+        "{end:?}"
+    );
     assert_eq!(places(&hyprland), before);
 }

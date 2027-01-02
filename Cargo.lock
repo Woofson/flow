@@ -826,6 +826,7 @@ dependencies = [
  "flow-core",
  "flow-platform-linux",
  "flow-platform-windows",
+ "gbm",
  "libloading",
  "windows",
 ]

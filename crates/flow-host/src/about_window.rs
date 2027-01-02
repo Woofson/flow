@@ -36,17 +36,12 @@ const HEIGHT: f32 = MESSAGE + 2.0 * LINE + 8.0;
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 
 fn facts() -> Facts {
-    let cards = system::nvidia_cards();
-    let graphics = match cards.is_empty() {
-        true => "No NVIDIA card, which the host needs".into(),
-        false => format!("{}, encodes with NVENC", cards.join(", ")),
-    };
     let Version { major, minor } = VERSION;
     let row = |name: &str, value: String| -> Row { (name.into(), value) };
     Facts {
         computer: vec![
             row("System", system::system_details()),
-            row("Graphics", graphics),
+            row("Graphics", system::graphics()),
             row("Protocol", format!("{major}.{minor}")),
         ],
         others: None,

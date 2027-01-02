@@ -444,6 +444,14 @@ fn allocate(
     }
     let id = state.device.ok_or_else(|| none("no graphics card named"))?;
     let device = Device::new(open_render_node(id)?).map_err(Error::Io)?;
+    // AMD cards also have layouts with extra parts for compression. Encoders do not take them.
+    let modifiers: Vec<Modifier> = modifiers
+        .into_iter()
+        .filter(|m| device.format_modifier_plane_count(format, *m) == Some(1))
+        .collect();
+    if modifiers.is_empty() {
+        return Err(none("every layout for XRGB8888 has several parts"));
+    }
 
     (0..BUFFERS)
         .map(|index| {

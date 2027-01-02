@@ -15,8 +15,8 @@ goes through these steps:
 | --- | --- | --- | --- |
 | 1. Virtual screen | An extra screen that exists only in software | Hyprland headless output | Virtual Display Driver |
 | 2. Capture | Get the finished picture | Wayland screen capture | Windows Graphics Capture |
-| 3. Hand over | Pass it to the encoder without leaving the graphics card | DMA-BUF, OpenGL, CUDA | Direct3D 11 |
-| 4. Encode | Make it small enough for the network | NVENC, as HEVC | NVENC, as HEVC |
+| 3. Hand over | Pass it to the encoder without leaving the graphics card | DMA-BUF, then OpenGL and CUDA with NVIDIA, or VAAPI with AMD | Direct3D 11 |
+| 4. Encode | Make it small enough for the network | NVENC or VAAPI, as HEVC | NVENC, as HEVC |
 | 5. Send | Cut it into packets, encrypt, protect against loss | QUIC, Reed-Solomon | The same |
 
 | Step | What happens | Client with NVIDIA, or with Windows | Linux client with AMD (the Z13) |
@@ -62,7 +62,7 @@ cannot decode HEVC 4:4:4.
 A separate part of NVIDIA cards that does nothing but encode video. It hardly slows a
 game down, because the game uses other parts of the card.
 
-In Flow: **in use** on every host. Encoding takes about 2.4 ms on the RTX 5090.
+In Flow: **in use** on hosts with NVIDIA. Encoding takes about 2.4 ms on the RTX 5090.
 
 ### NVDEC
 
@@ -86,8 +86,9 @@ clients do not use it.
 The usual way on Linux to reach the video parts of AMD and Intel graphics.
 
 In Flow: **in use** for decoding on Linux clients with AMD. In our tests it was steadier there than
-Vulkan Video. Intel should work the same way, but is not tested. **Planned** for encoding
-on AMD and Intel hosts with Linux.
+Vulkan Video. Intel should work the same way, but is not tested. Also **in use** for encoding
+on Linux hosts with AMD: about 4 ms for a 1080p picture on the Radeon 680M in the Z13. Flow
+talks to VAAPI itself there, because FFmpeg cannot change the bitrate during a stream. Encoding with Intel uses the same code, but is not tested.
 
 ### AMF and QSV
 
@@ -254,7 +255,7 @@ All of this is **planned** (milestone 8).
 | `flow-proto` | The messages, and Reed-Solomon |
 | `flow-core` | Connection, security, network speed and measurements |
 | `flow-platform-linux`, `flow-platform-windows` | Virtual screen and capture |
-| `flow-encode` | NVENC, CUDA and OpenGL |
+| `flow-encode` | NVENC with CUDA and OpenGL, and VAAPI |
 | `flow-decode` | FFmpeg, Vulkan and VAAPI |
 | `flow-host`, `flow-client` | The two programs that you start, called `remote-host` and `remote-client` |
 
@@ -271,8 +272,8 @@ All of this is **planned** (milestone 8).
 | Make | Encoding on the host | Decoding on a Linux client | Decoding on a Windows client |
 | --- | --- | --- | --- |
 | **NVIDIA** | NVENC, in use | Vulkan Video, in use | Vulkan Video, in use |
-| **AMD** | VAAPI on Linux and AMF on Windows, planned | VAAPI, in use | Vulkan Video, in use |
-| **Intel** | VAAPI on Linux and QSV on Windows, planned | VAAPI, built but not tested | Vulkan Video, not tested |
+| **AMD** | VAAPI on Linux, in use. AMF on Windows, planned | VAAPI, in use | Vulkan Video, in use |
+| **Intel** | VAAPI on Linux, built but not tested. QSV on Windows, planned | VAAPI, built but not tested | Vulkan Video, not tested |
 
 The measurements behind these choices are in [adr/](adr/): capture on
 [Linux](adr/0001-linux-capture-path.md) and [Windows](adr/0002-windows-capture-path.md),

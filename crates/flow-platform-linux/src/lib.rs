@@ -5,6 +5,7 @@ pub mod awake;
 pub mod capture;
 pub mod clipboard;
 pub mod controls;
+pub mod graphics;
 mod grip;
 pub mod guard;
 pub mod headless;
@@ -79,34 +80,6 @@ pub fn system_details() -> String {
         text += &format!(", {desktop}");
     }
     text
-}
-
-/// The names of the cards from NVIDIA, which the host can use, each one once. Its driver tells
-/// them.
-pub fn nvidia_cards() -> Vec<String> {
-    let cards = std::fs::read_dir("/proc/driver/nvidia/gpus");
-    let cards = cards.into_iter().flatten().flatten();
-    let texts =
-        cards.filter_map(|card| std::fs::read_to_string(card.path().join("information")).ok());
-    let mut names: Vec<_> = texts.filter_map(|text| model(&text)).collect();
-    names.sort();
-    names.dedup();
-    names
-}
-
-/// From lines such as "Model: \t\t NVIDIA GeForce RTX 5090".
-fn model(about: &str) -> Option<String> {
-    let name = about.lines().find_map(|line| line.strip_prefix("Model:"))?;
-    let name: String = name.trim().chars().filter(|c| !c.is_control()).collect();
-    Some(name).filter(|name| !name.is_empty())
-}
-
-#[test]
-fn the_driver_names_the_card() {
-    let text = "IRQ:   16\nModel: \t\t NVIDIA GeForce RTX 5090\nBus Type: \t PCIe\n";
-    assert_eq!(model(text).as_deref(), Some("NVIDIA GeForce RTX 5090"));
-    assert_eq!(model("Model: \n"), None);
-    assert_eq!(model(""), None);
 }
 
 /// The name of this computer.

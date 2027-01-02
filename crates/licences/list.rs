@@ -332,7 +332,7 @@ fn by_hand(root: &Path, target: &str, inside: &BTreeSet<(&str, &str)>) -> Result
         format!("{FONTS}/Inter-LICENSE.txt"),
         format!("{FONTS}/JetBrainsMono-OFL.txt"),
     );
-    let all: [(bool, &str, &str, &str, &[&str]); 9] = [
+    let all: [(bool, &str, &str, &str, &[&str]); 10] = [
         (
             true,
             "Remote",
@@ -376,6 +376,13 @@ fn by_hand(root: &Path, target: &str, inside: &BTreeSet<(&str, &str)>) -> Result
             "NVIDIA Corporation, The Khronos Group Inc.\n\
              https://github.com/FFmpeg/nv-codec-headers",
             &["NVIDIA.txt", "Apache-2.0.txt"],
+        ),
+        (
+            has("flow-encode") && !windows,
+            "libva headers",
+            "MIT",
+            "Intel Corporation\nhttps://github.com/intel/libva",
+            &["libva.txt"],
         ),
         (
             has("ffmpeg-sys-next"),
