@@ -419,6 +419,9 @@ impl Drop for Worker {
     }
 }
 
+/// In a picture that is stored row by row, every row takes a multiple of this, in bytes.
+const ROW: u32 = 256;
+
 fn allocate(
     state: &State,
     dmabuf: &ZwpLinuxDmabufV1,
@@ -448,37 +451,15 @@ fn allocate(
     let modifiers: Vec<Modifier> = modifiers
         .into_iter()
         .filter(|m| device.format_modifier_plane_count(format, *m) == Some(1))
+        .filter(|m| !compressed_by_intel((*m).into()))
         .collect();
     if modifiers.is_empty() {
-        return Err(none("every layout for XRGB8888 has several parts"));
+        return Err(none("every layout for XRGB8888 is compressed"));
     }
 
     (0..BUFFERS)
         .map(|index| {
-            let memory = device
-                .create_buffer_object_with_modifiers2::<()>(
-                    width,
-                    height,
-                    format,
-                    modifiers.iter().copied(),
-                    BufferObjectFlags::RENDERING,
-                )
-                .map_err(Error::Io)?;
-            if memory.plane_count() != 1 {
-                return Err(none("the driver split the buffer into several planes"));
-            }
-            let shared = DmaBuf {
-                fd: memory
-                    .fd_for_plane(0)
-                    .map_err(|e| Error::NoGpuBuffers(e.to_string()))?,
-                index,
-                width,
-                height,
-                fourcc,
-                modifier: memory.modifier().into(),
-                stride: memory.stride_for_plane(0),
-                offset: memory.offset(0),
-            };
+            let (shared, memory) = DmaBuf::allocate(&device, state.size, &modifiers, index)?;
             let params = dmabuf.create_params(handle, ());
             params.add(
                 shared.fd.as_fd(),
@@ -498,6 +479,67 @@ fn allocate(
             })
         })
         .collect()
+}
+
+/// Newer Intel cards keep what belongs to the compression elsewhere, so that these layouts
+/// look like one part too. Their encoder takes only the plain ones: X, Y and 4.
+fn compressed_by_intel(modifier: u64) -> bool {
+    const INTEL: u64 = 1;
+    modifier >> 56 == INTEL && !matches!(modifier & 0x00ff_ffff_ffff_ffff, 1 | 2 | 9)
+}
+
+#[test]
+fn only_compressed_layouts_of_intel_are_left_out() {
+    let intel = |n: u64| 1 << 56 | n;
+    assert!([1, 2, 9].iter().all(|n| !compressed_by_intel(intel(*n))));
+    assert!(
+        [4, 6, 10, 11, 12, 13, 17]
+            .iter()
+            .all(|n| compressed_by_intel(intel(*n)))
+    );
+    // Row by row, and a layout of AMD.
+    assert!(!compressed_by_intel(0) && !compressed_by_intel(2 << 56 | 0x1801));
+}
+
+impl DmaBuf {
+    /// Makes one in the memory of `device`, for XRGB8888 and in one of the layouts.
+    pub fn allocate(
+        device: &Device<File>,
+        (width, height): (u32, u32),
+        layouts: &[Modifier],
+        index: usize,
+    ) -> Result<(Self, BufferObject<()>), Error> {
+        let format = Format::Xrgb8888;
+        let make = |width: u32, layouts: &[Modifier]| {
+            let (layouts, usage) = (layouts.iter().copied(), BufferObjectFlags::RENDERING);
+            device
+                .create_buffer_object_with_modifiers2::<()>(width, height, format, layouts, usage)
+                .map_err(Error::Io)
+        };
+        let mut memory = make(width, layouts)?;
+        // Intel cards make rows of any length here, and their encoder reads some of them
+        // wrongly. The others already round up.
+        if memory.modifier() == Modifier::Linear && memory.stride_for_plane(0) % ROW != 0 {
+            memory = make(width.next_multiple_of(ROW / 4), &[Modifier::Linear])?;
+        }
+        if memory.plane_count() != 1 {
+            let why = "the driver split the buffer into several planes";
+            return Err(Error::NoGpuBuffers(why.to_owned()));
+        }
+        let shared = Self {
+            fd: memory
+                .fd_for_plane(0)
+                .map_err(|e| Error::NoGpuBuffers(e.to_string()))?,
+            index,
+            width,
+            height,
+            fourcc: format as u32,
+            modifier: memory.modifier().into(),
+            stride: memory.stride_for_plane(0),
+            offset: memory.offset(0),
+        };
+        Ok((shared, memory))
+    }
 }
 
 /// Opens the graphics card Hyprland renders on.

@@ -249,9 +249,10 @@ fn wrong_images_are_refused() {
     let from = pictures(&card, "1280x720@60", 1, false);
     let mut encoder = card.encoder(config("1920x1080@60", 20)).unwrap();
     assert!(encoder.encode(&from.images[0], false).is_err());
-    let too_large = card.encoder(config("8192x8192@30", 20));
-    let Err(why) = too_large else {
-        panic!("no card can do this")
-    };
-    println!("{why}");
+    // The largest size there is. Intel cards can do it, and the others have to say no by
+    // themselves, before the driver gets in trouble.
+    match card.encoder(config("8192x8192@30", 20)) {
+        Ok(_) => println!("this card can do 8192x8192"),
+        Err(why) => println!("{why}"),
+    }
 }

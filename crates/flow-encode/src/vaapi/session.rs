@@ -28,11 +28,15 @@ const MAX_IMPORTS: usize = 8;
 /// a Radeon 680M with pictures that change completely: from 100 on, it sends a quarter more than
 /// it should, all the time. With less, the first pictures after a change look worse.
 const SPARE_PERCENT: u32 = 75;
+/// Intel's driver fills only four fifths of it. Measured on an Arc A310: with 75, it sends 60
+/// percent of what it may, with 100, it sends 80.
+const SPARE_PERCENT_INTEL: u32 = 125;
 
 pub struct Session {
     display: Rc<Display>,
     stream: Stream,
     bits_per_second: u32,
+    spare_percent: u32,
     /// The card does not know this bitrate yet.
     new_bitrate: bool,
     converter: Part,
@@ -104,6 +108,10 @@ impl Session {
                 tools,
             },
             bits_per_second: config.bits_per_second,
+            spare_percent: match display.driver().contains("Intel") {
+                true => SPARE_PERCENT_INTEL,
+                false => SPARE_PERCENT,
+            },
             new_bitrate: true,
             converter: NO_PART,
             encoder: NO_PART,
@@ -275,7 +283,7 @@ impl Session {
 
     fn order_bitrate(&self, orders: &mut Orders<'_>) -> Result<(), Error> {
         let (bits, hz) = (self.bits_per_second, self.stream.refresh_hz);
-        let spare = (bits / hz / 100 * SPARE_PERCENT).max(1);
+        let spare = (bits / hz / 100 * self.spare_percent).max(1);
         let mut rate = VAEncMiscParameterRateControl {
             bits_per_second: bits,
             target_percentage: 100,

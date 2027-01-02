@@ -847,7 +847,12 @@ mod tests {
         memory.write(None).unwrap();
         assert_eq!(memory.read().unwrap().as_deref(), Some(""));
         drop(memory);
-        assert!(Memory::lock(&folder).is_ok());
+        // A program that another test starts right now has the file too, for a moment.
+        let start = std::time::Instant::now();
+        while Memory::lock(&folder).is_err() {
+            assert!(start.elapsed().as_secs() < 5, "the lock is still taken");
+            std::thread::yield_now();
+        }
         fs::remove_dir_all(&folder).unwrap();
     }
 }

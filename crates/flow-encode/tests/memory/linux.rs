@@ -6,7 +6,7 @@ use flow_core::encode::EncoderConfig;
 use flow_encode::vaapi::Error;
 pub use flow_encode::vaapi::VaapiEncoder as OtherEncoder;
 use flow_platform_linux::capture::DmaBuf;
-use gbm::{BufferObject, BufferObjectFlags, Device, Format};
+use gbm::{BufferObject, Device, Modifier};
 
 pub type Image = Arc<DmaBuf>;
 pub type Memory = BufferObject<()>;
@@ -33,11 +33,9 @@ impl Card {
     }
 
     pub fn picture(&self, index: usize, (w, h): (u32, u32), pixels: &[u8]) -> (Image, Memory) {
-        let usage = BufferObjectFlags::LINEAR | BufferObjectFlags::RENDERING;
-        let mut memory = self
-            .device
-            .create_buffer_object::<()>(w, h, Format::Xrgb8888, usage)
-            .unwrap();
+        // Row by row, as the host does when Hyprland offers nothing else.
+        let (image, mut memory) =
+            DmaBuf::allocate(&self.device, (w, h), &[Modifier::Linear], index).unwrap();
         memory
             .map_mut(0, 0, w, h, |map| {
                 let stride = map.stride() as usize;
@@ -47,16 +45,6 @@ impl Card {
                 }
             })
             .unwrap();
-        let image = Arc::new(DmaBuf {
-            fd: memory.fd().unwrap(),
-            index,
-            width: w,
-            height: h,
-            fourcc: Format::Xrgb8888 as u32,
-            modifier: memory.modifier().into(),
-            stride: memory.stride(),
-            offset: memory.offset(0),
-        });
-        (image, memory)
+        (Arc::new(image), memory)
     }
 }

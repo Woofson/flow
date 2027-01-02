@@ -15,7 +15,7 @@ goes through these steps:
 | --- | --- | --- | --- |
 | 1. Virtual screen | An extra screen that exists only in software | Hyprland headless output | Virtual Display Driver |
 | 2. Capture | Get the finished picture | Wayland screen capture | Windows Graphics Capture |
-| 3. Hand over | Pass it to the encoder without leaving the graphics card | DMA-BUF, then OpenGL and CUDA with NVIDIA, or VAAPI with AMD | Direct3D 11 |
+| 3. Hand over | Pass it to the encoder without leaving the graphics card | DMA-BUF, then OpenGL and CUDA with NVIDIA, or VAAPI with AMD and Intel | Direct3D 11 |
 | 4. Encode | Make it small enough for the network | NVENC or VAAPI, as HEVC | NVENC, as HEVC |
 | 5. Send | Cut it into packets, encrypt, protect against loss | QUIC, Reed-Solomon | The same |
 
@@ -86,9 +86,10 @@ clients do not use it.
 The usual way on Linux to reach the video parts of AMD and Intel graphics.
 
 In Flow: **in use** for decoding on Linux clients with AMD. In our tests it was steadier there than
-Vulkan Video. Intel should work the same way, but is not tested. Also **in use** for encoding
+Vulkan Video. Decoding with Intel should work the same way, but is not tested. Also **in use** for encoding
 on Linux hosts with AMD: about 4 ms for a 1080p picture on the Radeon 680M in the Z13. Flow
-talks to VAAPI itself there, because FFmpeg cannot change the bitrate during a stream. Encoding with Intel uses the same code, but is not tested.
+talks to VAAPI itself there, because FFmpeg cannot change the bitrate during a stream. Encoding with Intel uses the same code: about 3 ms
+for a 1080p picture on the Arc A310, with Resizable BAR on. Without it, Intel's driver crashed at times.
 
 ### AMF and QSV
 
@@ -274,7 +275,7 @@ All of this is **planned** (milestone 8).
 | --- | --- | --- | --- |
 | **NVIDIA** | NVENC, in use | Vulkan Video, in use | Vulkan Video, in use |
 | **AMD** | VAAPI on Linux, in use. AMF on Windows, in use | VAAPI, in use | Vulkan Video, in use |
-| **Intel** | VAAPI on Linux, built but not tested. QSV on Windows, planned | VAAPI, built but not tested | Vulkan Video, not tested |
+| **Intel** | VAAPI on Linux, in use. QSV on Windows, planned | VAAPI, built but not tested | Vulkan Video, not tested |
 
 The measurements behind these choices are in [adr/](adr/): capture on
 [Linux](adr/0001-linux-capture-path.md) and [Windows](adr/0002-windows-capture-path.md),

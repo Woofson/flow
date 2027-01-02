@@ -49,7 +49,7 @@ goes directly between your two computers.
 | Clipboard text | Done, final test of this step is next |
 | Gamepad, SpaceMouse, web client | Planned |
 | AMD graphics on the host | Works on Linux. First tests passed on Windows |
-| Intel graphics on the host | Planned |
+| Intel graphics on the host | Works on Linux, first tests passed. Windows is planned |
 
 Capturing and encoding passed a 10-minute test with a moving test picture at 1920x1080,
 without a dropped frame:
@@ -65,8 +65,9 @@ full plan, and the [decision documents](docs/adr/) have the details of the tests
 ## Try it
 
 This is only interesting for developers so far. You need Rust, and either
-Hyprland on Linux with an NVIDIA or AMD graphics card, or Windows with one from
+Hyprland on Linux with an NVIDIA, AMD or Intel graphics card, or Windows with one from
 NVIDIA. AMD on Windows is new, and only tested on Windows 10 so far.
+Intel Arc cards need Resizable BAR, which is a setting in the BIOS.
 Building also needs CMake and, on Linux, clang and the development files of PipeWire.
 In the code, the parts are called `flow`, which is the internal name.
 

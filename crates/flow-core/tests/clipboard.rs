@@ -257,6 +257,10 @@ async fn the_user_can_switch_it_off_and_on() {
     let mut session = Session::begin(Rights::ALL, 12.5e6).await;
     let session = task::spawn_blocking(move || {
         assert!(session.part.starts());
+        // The host sends nothing before it has heard that the client wants it. It hears that
+        // before this text.
+        session.client_copies("ready");
+        assert_eq!(session.part.paste(SOON).as_deref(), Some("ready"));
         session.part.copies("first");
         assert_eq!(session.came(), copied("first"));
         session.sharing.switch(false);
