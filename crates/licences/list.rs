@@ -332,7 +332,7 @@ fn by_hand(root: &Path, target: &str, inside: &BTreeSet<(&str, &str)>) -> Result
         format!("{FONTS}/Inter-LICENSE.txt"),
         format!("{FONTS}/JetBrainsMono-OFL.txt"),
     );
-    let all: [(bool, &str, &str, &str, &[&str]); 10] = [
+    let all: [(bool, &str, &str, &str, &[&str]); 11] = [
         (
             true,
             "Remote",
@@ -383,6 +383,14 @@ fn by_hand(root: &Path, target: &str, inside: &BTreeSet<(&str, &str)>) -> Result
             "MIT",
             "Intel Corporation\nhttps://github.com/intel/libva",
             &["libva.txt"],
+        ),
+        (
+            has("flow-encode") && windows,
+            "AMF headers",
+            "MIT",
+            "Advanced Micro Devices, Inc.\n\
+             https://github.com/GPUOpen-LibrariesAndSDKs/AMF",
+            &["AMF.txt"],
         ),
         (
             has("ffmpeg-sys-next"),

@@ -94,7 +94,8 @@ talks to VAAPI itself there, because FFmpeg cannot change the bitrate during a s
 
 The makers' own video systems: **AMF** from AMD, and **QSV** (Quick Sync) from Intel.
 
-In Flow: **planned**, for encoding on Windows hosts with AMD or Intel graphics.
+In Flow: AMF is **in use** on Windows hosts with AMD graphics: about 2 ms for a 1080p picture
+on the RX 7800 XT. QSV is **planned**, for Windows hosts with Intel graphics.
 
 ### FFmpeg
 
@@ -272,7 +273,7 @@ All of this is **planned** (milestone 8).
 | Make | Encoding on the host | Decoding on a Linux client | Decoding on a Windows client |
 | --- | --- | --- | --- |
 | **NVIDIA** | NVENC, in use | Vulkan Video, in use | Vulkan Video, in use |
-| **AMD** | VAAPI on Linux, in use. AMF on Windows, planned | VAAPI, in use | Vulkan Video, in use |
+| **AMD** | VAAPI on Linux, in use. AMF on Windows, in use | VAAPI, in use | Vulkan Video, in use |
 | **Intel** | VAAPI on Linux, built but not tested. QSV on Windows, planned | VAAPI, built but not tested | Vulkan Video, not tested |
 
 The measurements behind these choices are in [adr/](adr/): capture on

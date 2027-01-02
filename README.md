@@ -48,7 +48,8 @@ goes directly between your two computers.
 | Pairing, saved machines and permissions | Done |
 | Clipboard text | Done, final test of this step is next |
 | Gamepad, SpaceMouse, web client | Planned |
-| AMD and Intel graphics on the host | Planned |
+| AMD graphics on the host | Works on Linux. First tests passed on Windows |
+| Intel graphics on the host | Planned |
 
 Capturing and encoding passed a 10-minute test with a moving test picture at 1920x1080,
 without a dropped frame:
@@ -64,7 +65,8 @@ full plan, and the [decision documents](docs/adr/) have the details of the tests
 ## Try it
 
 This is only interesting for developers so far. You need Rust, and either
-Hyprland on Linux with an NVIDIA or AMD graphics card, or Windows 11 with one from NVIDIA.
+Hyprland on Linux with an NVIDIA or AMD graphics card, or Windows with one from
+NVIDIA. AMD on Windows is new, and only tested on Windows 10 so far.
 Building also needs CMake and, on Linux, clang and the development files of PipeWire.
 In the code, the parts are called `flow`, which is the internal name.
 
@@ -185,7 +187,8 @@ If you move the program, add it again.
 
 `remote-host serve` works with the rights of an ordinary user. Clients then see the main screen as it
 is, in its own size, and so does everybody who sits in front of it. If that screen changes, the
-picture follows. The main screen has to be connected to an NVIDIA graphics card.
+picture follows. The main screen has to be connected to a graphics card from
+NVIDIA or AMD.
 
 - There is no virtual display, so the picture does not have the size of the client's screen.
 - Clients cannot answer prompts for permission, unlock the computer or sign in. They are told what

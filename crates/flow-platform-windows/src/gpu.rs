@@ -35,11 +35,28 @@ pub struct Gpu {
     area: RECT,
 }
 
-/// The names of the cards from NVIDIA, which the host can use, each one once: while a client is
+/// Who made the card. It decides how we encode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Maker {
+    Nvidia,
+    Amd,
+    Other,
+}
+
+impl Maker {
+    /// From the number on the PCI bus.
+    fn of(number: u32) -> Self {
+        match number {
+            0x10de => Self::Nvidia,
+            0x1002 => Self::Amd,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// The makers and names of the cards that the host can use, each one once: while a client is
 /// connected, the virtual screen looks like a second card with the name of the real one.
-pub fn nvidia_cards() -> Vec<String> {
-    /// The number of NVIDIA on the PCI bus.
-    const NVIDIA: u32 = 0x10de;
+pub fn cards() -> Vec<(Maker, String)> {
     // SAFETY: takes no pointers.
     let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
         return Vec::new();
@@ -48,13 +65,16 @@ pub fn nvidia_cards() -> Vec<String> {
     let adapters = (0..).map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok());
     // SAFETY: the adapter is valid.
     let about = adapters.filter_map(|adapter| unsafe { adapter.GetDesc1() }.ok());
-    let ours = about.filter(|about| about.VendorId == NVIDIA);
-    let names = ours.map(|about| String::from_utf16_lossy(&about.Description));
-    let names = names.map(|name| name.trim_end_matches('\0').trim().to_owned());
-    let mut names: Vec<_> = names.filter(|name| !name.is_empty()).collect();
-    names.sort();
-    names.dedup();
-    names
+    let cards = about.map(|about| {
+        let name = String::from_utf16_lossy(&about.Description);
+        let name = name.trim_end_matches('\0').trim().to_owned();
+        (Maker::of(about.VendorId), name)
+    });
+    let ours = cards.filter(|(maker, name)| *maker != Maker::Other && !name.is_empty());
+    let mut cards: Vec<_> = ours.collect();
+    cards.sort();
+    cards.dedup();
+    cards
 }
 
 impl Gpu {
@@ -176,6 +196,12 @@ impl Gpu {
 
     pub fn context(&self) -> &ID3D11DeviceContext {
         &self.context
+    }
+
+    pub fn maker(&self) -> Maker {
+        // SAFETY: the adapter is valid.
+        let about = unsafe { self.adapter.GetDesc1() };
+        about.map_or(Maker::Other, |about| Maker::of(about.VendorId))
     }
 
     pub(crate) fn adapter(&self) -> &IDXGIAdapter1 {

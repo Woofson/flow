@@ -1,8 +1,12 @@
-//! Video encoders for HEVC: NVENC on Linux and Windows, and VA-API on Linux for the cards
-//! of others.
+//! Video encoders for HEVC: NVENC on Linux and Windows, and for the cards of others VA-API on
+//! Linux and AMF on Windows.
 
-#[cfg(target_os = "linux")]
+#[cfg(windows)]
+pub mod amf;
+#[cfg(any(target_os = "linux", windows))]
 pub mod card;
+#[cfg(windows)]
+mod input;
 #[cfg(any(target_os = "linux", windows))]
 pub mod nvidia;
 #[cfg(target_os = "linux")]

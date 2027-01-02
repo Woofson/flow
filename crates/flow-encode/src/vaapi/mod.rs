@@ -76,9 +76,9 @@ impl VaapiEncoder {
         Ok(Self { session, display })
     }
 
-    /// The name that the driver gives itself and the card.
-    pub fn driver(&self) -> String {
-        self.display.driver()
+    /// With the name that the driver gives itself and the card, for the log.
+    pub fn name(&self) -> String {
+        format!("VA-API: {}", self.display.driver())
     }
 }
 

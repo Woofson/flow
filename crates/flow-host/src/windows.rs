@@ -23,7 +23,10 @@ use flow_core::{
     link::{NetworkEnd, ScreenEnd, Show},
     show::{End, stream},
 };
-use flow_encode::nvidia::{NvencEncoder, Wish, ask_driver};
+use flow_encode::{
+    card::CardEncoder,
+    nvidia::{Wish, ask_driver},
+};
 use flow_platform_windows::{
     awake::Awake,
     capture::{DesktopCapture, ScreenCapture},
@@ -31,7 +34,7 @@ use flow_platform_windows::{
     controls::{DesktopControls, LastMove, ScreenSize},
     desktop::{self, CoverWatch, Lock, LockWatch, Watch, session_ends},
     duplicate::Duplicate,
-    gpu::Gpu,
+    gpu::{self, Gpu, Maker},
     installed,
     layout::use_only_virtual,
     main_screen,
@@ -304,7 +307,8 @@ fn main_screen_once(
         mode,
         bits_per_second: client.bits_per_second(),
     };
-    let mut encoder = NvencEncoder::new(&gpu, config)?;
+    let mut encoder = CardEncoder::new(&gpu, config)?;
+    say(&format!("encoding with {}", encoder.name()));
     let mut capture = DesktopCapture::start(&gpu, true)?;
     client.shows(mode)?;
     say(&format!("showing the main screen at {mode}"));
@@ -473,7 +477,8 @@ fn protected(args: &LinkArgs) -> Result<(), Box<dyn Error>> {
         mode: client.mode,
         bits_per_second: client.bits_per_second(),
     };
-    let mut encoder = NvencEncoder::new(&gpu, config)?;
+    let mut encoder = CardEncoder::new(&gpu, config)?;
+    say(&format!("encoding with {}", encoder.name()));
     let mut capture = Duplicate::start(&gpu)?;
     let drawn = capture.drawn();
     let look = move |look| drawn.look(look);
@@ -732,6 +737,9 @@ fn clipboard(view_only: bool, client: &Show) -> Option<Clipboard> {
 
 /// Without this, it still works, but every frame may take longer to encode.
 pub fn avoid_power_saving(say: impl Fn(&str)) {
+    if !gpu::cards().iter().any(|card| card.0 == Maker::Nvidia) {
+        return;
+    }
     match ask_driver(&[Wish::FullSpeed]) {
         Ok(true) => say("told the NVIDIA driver not to save power during a stream"),
         Ok(false) => {}
@@ -768,7 +776,8 @@ fn show(
             mode: client.mode,
             bits_per_second: client.bits_per_second(),
         };
-        let mut encoder = NvencEncoder::new(&gpu, config)?;
+        let mut encoder = CardEncoder::new(&gpu, config)?;
+        say(&format!("encoding with {}", encoder.name()));
         let picture = if options.test_picture {
             Some(TestPicture::show(display.name(), options.key_test)?)
         } else {
@@ -923,7 +932,9 @@ fn capture(screen: &str, options: &Options, stopped: &Receiver<()>) -> Result<()
                 mode: options.mode,
                 bits_per_second: options.bits_per_second,
             };
-            Some((NvencEncoder::new(&gpu, config)?, Recording::create(path)?))
+            let encoder = CardEncoder::new(&gpu, config)?;
+            say(&format!("encoding with {}", encoder.name()));
+            Some((encoder, Recording::create(path)?))
         }
         None => None,
     };
@@ -1002,9 +1013,13 @@ pub fn known_window(about: winit::window::WindowAttributes) -> winit::window::Wi
 
 /// The graphics cards, and how they encode.
 pub fn graphics() -> String {
-    let cards = flow_platform_windows::gpu::nvidia_cards();
+    let cards = gpu::cards().into_iter().map(|(maker, name)| {
+        let how = if maker == Maker::Amd { "AMF" } else { "NVENC" };
+        format!("{name}, encodes with {how}")
+    });
+    let cards: Vec<_> = cards.collect();
     match cards.is_empty() {
-        true => "No NVIDIA card, which the host needs".into(),
-        false => format!("{}, encodes with NVENC", cards.join(", ")),
+        true => "No card from NVIDIA or AMD, which the host needs".into(),
+        false => cards.join("; "),
     }
 }

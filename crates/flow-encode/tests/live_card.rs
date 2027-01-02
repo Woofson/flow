@@ -1,18 +1,20 @@
-//! Encodes demanding pictures on a real AMD or Intel card, and checks the video by decoding
-//! it with ffmpeg. Needs no desktop:
+//! Encodes demanding pictures on a real card that is not from NVIDIA, and checks the video by
+//! decoding it with ffmpeg:
 //!
-//!     cargo test --release -p flow-encode --test live_vaapi -- --ignored --nocapture
+//!     cargo test --release -p flow-encode --test live_card -- --ignored --nocapture
 //!
-//! `FLOW_CARD` chooses a card other than `/dev/dri/renderD128`.
-#![cfg(target_os = "linux")]
+//! On Linux it needs no desktop, and `FLOW_CARD` chooses a card other than
+//! `/dev/dri/renderD128`. On Windows somebody has to be signed in, and `ffmpeg.exe` may be next
+//! to the test.
+#![cfg(any(target_os = "linux", windows))]
+
+#[cfg_attr(target_os = "linux", path = "memory/linux.rs")]
+#[cfg_attr(windows, path = "memory/windows.rs")]
+mod memory;
 
 use std::{
-    env,
-    fs::File,
     io::Write,
-    path::PathBuf,
     process::{Command, Stdio},
-    sync::Arc,
     time::Instant,
 };
 
@@ -20,15 +22,9 @@ use flow_core::{
     display::DisplayMode,
     encode::{Encoder, EncoderConfig},
 };
-use flow_encode::vaapi::VaapiEncoder;
-use flow_platform_linux::capture::DmaBuf;
-use gbm::{BufferObject, BufferObjectFlags, Device, Format};
+use memory::{Card, Image, Memory, OtherEncoder};
 
 const MBIT: u32 = 1_000_000;
-
-fn card() -> PathBuf {
-    env::var_os("FLOW_CARD").map_or("/dev/dri/renderD128".into(), PathBuf::from)
-}
 
 fn config(mode: &str, mbit: u32) -> EncoderConfig {
     EncoderConfig {
@@ -41,27 +37,21 @@ fn config(mode: &str, mbit: u32) -> EncoderConfig {
 /// small squares in random colours, which move too, or are new ones in every picture if it
 /// shall be `hard`.
 struct Pictures {
-    images: Vec<Arc<DmaBuf>>,
+    images: Vec<Image>,
     /// Blue, green, red and nothing for every pixel, as they were drawn.
     pixels: Vec<Vec<u8>>,
-    _memory: Vec<BufferObject<()>>,
+    _memory: Vec<Memory>,
 }
 
-fn pictures(mode: &str, count: usize, hard: bool) -> Pictures {
+fn pictures(card: &Card, mode: &str, count: usize, hard: bool) -> Pictures {
     let mode: DisplayMode = mode.parse().unwrap();
     let (w, h) = (mode.width(), mode.height());
-    let file = File::options().read(true).write(true).open(card()).unwrap();
-    let device = Device::new(file).unwrap();
     let mut all = Pictures {
         images: Vec::new(),
         pixels: Vec::new(),
         _memory: Vec::new(),
     };
     for index in 0..count {
-        let usage = BufferObjectFlags::LINEAR | BufferObjectFlags::RENDERING;
-        let mut memory = device
-            .create_buffer_object::<()>(w, h, Format::Xrgb8888, usage)
-            .unwrap();
         let mut pixels = Vec::with_capacity((w * h * 4) as usize);
         for y in 0..h {
             for x in 0..w {
@@ -76,25 +66,8 @@ fn pictures(mode: &str, count: usize, hard: bool) -> Pictures {
                 });
             }
         }
-        memory
-            .map_mut(0, 0, w, h, |map| {
-                let stride = map.stride() as usize;
-                let rows = map.buffer_mut().chunks_mut(stride);
-                for (row, drawn) in rows.zip(pixels.chunks((w * 4) as usize)) {
-                    row[..drawn.len()].copy_from_slice(drawn);
-                }
-            })
-            .unwrap();
-        all.images.push(Arc::new(DmaBuf {
-            fd: memory.fd().unwrap(),
-            index,
-            width: w,
-            height: h,
-            fourcc: Format::Xrgb8888 as u32,
-            modifier: memory.modifier().into(),
-            stride: memory.stride(),
-            offset: memory.offset(0),
-        }));
+        let (image, memory) = card.picture(index, (w, h), &pixels);
+        all.images.push(image);
         all.pixels.push(pixels);
         all._memory.push(memory);
     }
@@ -136,17 +109,18 @@ fn off(a: &[u8], b: &[u8]) -> f64 {
 }
 
 #[test]
-#[ignore = "needs an AMD or Intel card"]
+#[ignore = "needs a card from AMD, or from Intel on Linux"]
 fn the_bitrate_changes_without_a_key_frame() {
+    let card = Card::open();
     for mode in ["1920x1080@60", "1920x1080@120", "2560x1440@60"] {
-        keeps_to_the_bitrate(mode);
+        keeps_to_the_bitrate(&card, mode);
     }
 }
 
-fn keeps_to_the_bitrate(mode: &str) {
-    let from = pictures(mode, 12, true);
-    let mut encoder = VaapiEncoder::new(&card(), config(mode, 30)).unwrap();
-    println!("{}", encoder.driver());
+fn keeps_to_the_bitrate(card: &Card, mode: &str) {
+    let from = pictures(card, mode, 12, true);
+    let mut encoder = card.encoder(config(mode, 30)).unwrap();
+    println!("{}", encoder.name());
     let (mut video, mut count, mut sent) = (Vec::new(), 0, Vec::new());
     let mut rates = Vec::new();
     let size = config(mode, 30).mode;
@@ -197,11 +171,12 @@ fn keeps_to_the_bitrate(mode: &str) {
 }
 
 #[test]
-#[ignore = "needs an AMD or Intel card"]
+#[ignore = "needs a card from AMD, or from Intel on Linux"]
 fn key_frames_come_when_asked_for() {
+    let card = Card::open();
     let mode = "1280x720@120";
-    let from = pictures(mode, 4, false);
-    let mut encoder = VaapiEncoder::new(&card(), config(mode, 20)).unwrap();
+    let from = pictures(&card, mode, 4, false);
+    let mut encoder = card.encoder(config(mode, 20)).unwrap();
     let mut video = Vec::new();
     // More than 256 pictures, because their numbers start again there.
     for count in 0..600 {
@@ -225,9 +200,10 @@ fn key_frames_come_when_asked_for() {
 }
 
 #[test]
-#[ignore = "needs an AMD or Intel card"]
+#[ignore = "needs a card from AMD, or from Intel on Linux"]
 fn every_size_comes_out_as_it_was() {
-    let mut encoder: Option<VaapiEncoder> = None;
+    let card = Card::open();
+    let mut encoder: Option<OtherEncoder> = None;
     for mode in [
         "640x480@60",
         "1366x768@60",
@@ -237,13 +213,13 @@ fn every_size_comes_out_as_it_was() {
         "3840x2160@60",
         "5120x1440@60",
     ] {
-        let from = pictures(mode, 2, false);
+        let from = pictures(&card, mode, 2, false);
         let config = config(mode, 80);
         let size = (config.mode.width() * config.mode.height() * 4) as usize;
         let start = Instant::now();
         let mut now = match encoder.take() {
-            Some(encoder) => encoder.resize(config).unwrap(),
-            None => VaapiEncoder::new(&card(), config).unwrap(),
+            Some(encoder) => card.resize(encoder, config).unwrap(),
+            None => card.encoder(config).unwrap(),
         };
         let started = start.elapsed();
         let (mut video, mut times) = (Vec::new(), Vec::new());
@@ -267,12 +243,13 @@ fn every_size_comes_out_as_it_was() {
 }
 
 #[test]
-#[ignore = "needs an AMD or Intel card"]
+#[ignore = "needs a card from AMD, or from Intel on Linux"]
 fn wrong_images_are_refused() {
-    let from = pictures("1280x720@60", 1, false);
-    let mut encoder = VaapiEncoder::new(&card(), config("1920x1080@60", 20)).unwrap();
+    let card = Card::open();
+    let from = pictures(&card, "1280x720@60", 1, false);
+    let mut encoder = card.encoder(config("1920x1080@60", 20)).unwrap();
     assert!(encoder.encode(&from.images[0], false).is_err());
-    let too_large = VaapiEncoder::new(&card(), config("8192x8192@30", 20));
+    let too_large = card.encoder(config("8192x8192@30", 20));
     let Err(why) = too_large else {
         panic!("no card can do this")
     };
