@@ -28,7 +28,7 @@ use crate::{
     capture,
     grip::{self, Grip},
     hyprland::{self, Hyprland, Monitor, Point},
-    now,
+    keyboard_rule, now,
     wayland::{self, wayland},
 };
 
@@ -54,7 +54,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Desktop(e) => write!(f, "{e}"),
-            Self::Keyboard(e) => write!(f, "cannot use /dev/uinput for a keyboard: {e}"),
+            Self::Keyboard(e) => f.write_str(&keyboard_rule::explain(e)),
         }
     }
 }

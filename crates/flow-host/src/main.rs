@@ -71,6 +71,15 @@ enum Command {
     AddToMenu(ServeArgs),
     /// Remove the host from the menu of programs.
     RemoveFromMenu,
+    /// Let the host make a virtual keyboard, which clients need to control this computer. Needed
+    /// once, and asks for the password of the administrator. Every program of whoever is signed
+    /// in at this computer may make one then.
+    #[cfg(target_os = "linux")]
+    AllowKeyboard {
+        /// Take it back.
+        #[arg(long)]
+        remove: bool,
+    },
     /// Started by the host itself: restores the screens if the host is killed.
     #[command(hide = true)]
     Guard {
@@ -357,6 +366,8 @@ fn main() -> ExitCode {
         Command::HandOut => flow_platform_linux::clipboard::hand_out_input().map_err(Into::into),
         Command::AddToMenu(args) => add_to_menu(&args),
         Command::RemoveFromMenu => remove_from_menu(),
+        #[cfg(target_os = "linux")]
+        Command::AllowKeyboard { remove } => allow_keyboard(!remove),
         Command::Tray(args) => icon::run(args.keys.settings, args.listen),
         Command::Network(args) => run_network(args),
         #[cfg(windows)]
@@ -498,6 +509,22 @@ fn remove_from_menu() -> Result<(), Box<dyn Error>> {
         return Err("it was not in the menu of programs".into());
     }
     say("removed from the menu of programs");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn allow_keyboard(allow: bool) -> Result<(), Box<dyn Error>> {
+    use flow_platform_linux::keyboard_rule::{is_allowed, set};
+    set(allow).map_err(|e| format!("the rule for the virtual keyboard was not changed: {e}"))?;
+    say(match (allow, is_allowed()) {
+        (true, true) => "the host may make a virtual keyboard now, also after a restart",
+        (true, false) => "the rule is there. Restart this computer, so that it counts",
+        (false, false) => "the host may not make a virtual keyboard any more",
+        (false, true) => {
+            "our rule is gone. The host may still make a virtual keyboard, because of another \
+             program such as Steam, or until this computer restarts"
+        }
+    });
     Ok(())
 }
 

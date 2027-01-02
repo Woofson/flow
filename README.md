@@ -283,8 +283,18 @@ remote-host forget CLIENT_KEY                   # it may not connect any more
 This also works while the client is connected. Its session ends within a second then, and it can
 connect again if it still may. Start the host with `--view-only` if nobody should do more than watch.
 
-A Linux host needs Hyprland, and your user must be allowed to write to `/dev/uinput`. The
-pointer is always an ordinary arrow for now, because Hyprland 0.57 does not tell what it
+A Linux host needs Hyprland, and the right to make a virtual keyboard. Without it, clients
+that may control the computer cannot connect. Give it once, on the host:
+
+```sh
+remote-host allow-keyboard           # asks for the administrator's password
+remote-host allow-keyboard --remove  # takes it back
+```
+
+This adds a small rule in `/etc/udev/rules.d`. Every program of whoever is signed in at the
+computer may then act as a keyboard. Steam brings the same rule, so with Steam it works already.
+
+The pointer is always an ordinary arrow for now, because Hyprland 0.57 does not tell what it
 looks like. Games started through Xwayland, which are most Windows games, choose their size
 from the virtual display. If one still has an old size saved, choose the right one once in
 its settings.

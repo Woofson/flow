@@ -10,6 +10,7 @@ mod grip;
 pub mod guard;
 pub mod headless;
 pub mod hyprland;
+pub mod keyboard_rule;
 pub mod lock;
 pub mod main_screen;
 pub mod menu;

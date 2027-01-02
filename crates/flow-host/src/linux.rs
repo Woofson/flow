@@ -28,6 +28,7 @@ use flow_platform_linux::{
     guard::Guard,
     headless::{HeadlessBackend, HeadlessDisplay},
     hyprland::Hyprland,
+    keyboard_rule,
     lock::{self, LockWatch},
     main_screen::MainScreen,
     pointer::PointerWatch,
@@ -96,6 +97,12 @@ pub fn run(command: HostCommand) -> Result<(), Box<dyn Error>> {
     match command {
         HostCommand::Serve(args) => {
             let options = args.options();
+            if !args.view_only && !keyboard_rule::is_allowed() {
+                say(
+                    "clients that may control this computer cannot connect yet, because the host \
+                     may not make a virtual keyboard. Run: remote-host allow-keyboard",
+                );
+            }
             let network = Network::start(now)?;
             serve(&options, network.end(), &stopped, |client, stop| {
                 let _awake = Hyprland::from_env()
