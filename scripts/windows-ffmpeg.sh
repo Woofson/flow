@@ -4,6 +4,8 @@
 #
 #   scripts/windows-ffmpeg.sh [FOLDER]        (usually ~/.cache/flow-ffmpeg-small)
 #
+# FOLDER is for this script alone: new, empty, or from the last time.
+#
 # It needs curl, gcc, make, tar, xz and x86_64-w64-mingw32-gcc.
 set -euo pipefail
 to=${1:-$HOME/.cache/flow-ffmpeg-small}
@@ -13,8 +15,14 @@ ffmpeg=9.1
 vulkan=1.4.360
 nasm=2.16.03
 
+ours=.made-by-windows-ffmpeg
+if [ -d "$to" ] && [ ! -e "$to/$ours" ] && [ -n "$(ls -A "$to")" ]; then
+    echo "$to has other things in it. Name a folder that is new or empty." >&2
+    exit 1
+fi
 mkdir -p "$to/sources"
 cd "$to"
+touch "$ours"
 to=$PWD
 fetch() { # NAME ADDRESS SHA256
     [ -f "sources/$1" ] || curl -sSfL -o "sources/$1" "$2"

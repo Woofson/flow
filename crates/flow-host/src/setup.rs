@@ -43,6 +43,9 @@ pub struct InstallArgs {
     /// its own already.
     #[arg(long)]
     keys_from: Option<PathBuf>,
+    /// Keep the options of the host that is installed already, if there is one.
+    #[arg(long, conflicts_with_all = ["listen", "bitrate", "view_only", "speakers", "no_prompts", "lock", "no_icon"])]
+    update: bool,
     #[command(flatten)]
     tell: Tell,
 }
@@ -149,6 +152,13 @@ fn try_install(args: &InstallArgs) -> Result<String> {
 
 /// While the installed host is stopped.
 fn replace(args: &InstallArgs) -> Result<String> {
+    // First, while the old one is still as it was. Without it, an update could give clients
+    // more rights than they had.
+    let kept = if args.update {
+        service::options()?
+    } else {
+        None
+    };
     installed::make_folders()?;
     let folder = installed::keys_folder()?;
     if let Some(from) = &args.keys_from {
@@ -167,8 +177,9 @@ fn replace(args: &InstallArgs) -> Result<String> {
     let keys = Keys::new(Some(folder.clone()))?;
     let key = keys.identity()?.fingerprint();
     let clients = keys.clients()?.len();
-    let allow = !args.view_only && !args.no_prompts;
-    installed::install(args.options(folder), env!("CARGO_PKG_VERSION"), allow)?;
+    let options = kept.unwrap_or_else(|| args.options(folder));
+    let allow = !options.iter().any(|o| o == VIEW_ONLY || o == NO_PROMPTS);
+    installed::install(options, env!("CARGO_PKG_VERSION"), allow)?;
     service::start()?;
     Ok(format!(
         "Remote Host is installed, and starts with Windows.\n\

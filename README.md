@@ -192,6 +192,7 @@ remote-host uninstall
 The host starts with Windows then, and listens on port 47600 of every network. It does not open the
 firewall of Windows: allow `C:\Program Files\Remote Host\remote-host.exe` there for the computers
 that should connect. `remote-host install --help` shows the options. To change them, install again.
+`remote-host install --update` keeps the ones that the installed host has.
 
 - The installed host has a key and a list of clients of its own. `--keys-from FOLDER` takes over those
   of another folder. Use the installed program to pair and to approve clients, in a terminal that runs as

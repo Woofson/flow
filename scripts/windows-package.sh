@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Makes the zip file with the installer for Windows, from programs that are built already:
-#   scripts/windows.sh build --release -p flow-client -p flow-host
-# FFMPEG_DIR is the folder that scripts/windows-ffmpeg.sh prints, as for that build.
+# Builds the programs for Windows, and makes the zip file with their installer.
+# FFMPEG_DIR is the folder that scripts/windows-ffmpeg.sh prints.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${FFMPEG_DIR:?}"
@@ -15,6 +14,8 @@ if grep -aq -- '--enable-lib' "$FFMPEG_DIR/bin/avcodec-63.dll"; then
     echo "this FFmpeg has other libraries inside, use scripts/windows-ffmpeg.sh" >&2
     exit 1
 fi
+# Here and not before, so that the programs are as new as the name of the zip file says.
+scripts/windows.sh build --release -p flow-client -p flow-host
 # Windows wants its own line ends.
 for file in Install.cmd Uninstall.cmd README.txt; do
     sed 's/$/\r/' "packaging/windows/$file" > "$to/$name/$file"

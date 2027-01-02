@@ -28,6 +28,8 @@ use windows_service::{
     service_manager::{ServiceManager, ServiceManagerAccess},
 };
 
+use crate::quote::words;
+
 const NAME: &str = "RemoteHost";
 const TITLE: &str = "Remote Host";
 const ABOUT: &str = "Lets your other computers use this one.";
@@ -109,6 +111,16 @@ fn tell(handle: Option<&ServiceStatusHandle>, state: ServiceState, code: u32) {
         // There is nobody to tell.
         let _ = handle.set_service_status(status);
     }
+}
+
+/// The options that the service starts with now, or `None` if there is no service.
+pub fn options() -> io::Result<Option<Vec<OsString>>> {
+    let Some(service) = open(ServiceAccess::QUERY_CONFIG)? else {
+        return Ok(None);
+    };
+    // The whole line, although it is called a path.
+    let line = service.query_config().map_err(plain)?.executable_path;
+    Ok(Some(words(line.as_os_str())?.into_iter().skip(1).collect()))
 }
 
 /// Registers the service, or changes the one that is there. It starts with Windows.
